@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/chart";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { api } from "@/lib/api";
+import { api, onSessionsChanged } from "@/lib/api";
 import {
   currentYearMonth,
   formatDuration,
@@ -51,13 +51,20 @@ export function MonthlyView() {
 
   useEffect(() => {
     let active = true;
+    let unlisten: (() => void) | undefined;
     setLoading(true);
     void api
       .getMonthlyView(yearMonth)
       .then((res) => active && setData(res))
       .finally(() => active && setLoading(false));
+    void onSessionsChanged(() => {
+      if (active) void api.getMonthlyView(yearMonth).then((res) => active && setData(res));
+    }).then((fn) => {
+      unlisten = fn;
+    });
     return () => {
       active = false;
+      unlisten?.();
     };
   }, [yearMonth]);
 

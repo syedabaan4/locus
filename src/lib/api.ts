@@ -21,9 +21,11 @@ export const api = {
   resumeTimer: () => invoke<TimerSnapshot>("resume_timer"),
   togglePause: () => invoke<TimerSnapshot>("toggle_pause"),
   stopTimer: () => invoke<TimerSnapshot>("stop_timer"),
+  discardSession: () => invoke<TimerSnapshot>("discard_session"),
+  restoreDiscardedSession: () => invoke<TimerSnapshot>("restore_discarded_session"),
   startBreakNow: () => invoke<TimerSnapshot>("start_break_now"),
   skipBreak: () => invoke<TimerSnapshot>("skip_break"),
-  resolveAway: (action: "keep_pre_lock" | "resume" | "count_offline") =>
+  resolveAway: (action: "keep_pre_lock" | "resume" | "count_offline" | "discard") =>
     invoke<TimerSnapshot>("resolve_away", { action }),
   selectPreset: (presetId: string) => invoke<TimerSnapshot>("select_preset", { presetId }),
   setActiveTask: (taskId: string | null) => invoke<TimerSnapshot>("set_active_task", { taskId }),
@@ -64,6 +66,7 @@ export const api = {
   getMonthlyView: (yearMonth: string) =>
     invoke<MonthlyAnalytics>("get_monthly_view", { yearMonth }),
   getPatternsView: () => invoke<PatternAnalytics>("get_patterns_view"),
+  removeSession: (sessionId: string) => invoke<void>("remove_session", { sessionId }),
 
   fetchSettings: () => invoke<AppSettings>("fetch_settings"),
   updateSettings: (settings: AppSettings) => invoke<AppSettings>("update_settings", { settings }),
@@ -102,6 +105,10 @@ export function onTasksChanged(cb: () => void): Promise<UnlistenFn> {
 
 export function onActivityChanged(cb: () => void): Promise<UnlistenFn> {
   return listen("locus:activity-changed", () => cb());
+}
+
+export function onSessionsChanged(cb: () => void): Promise<UnlistenFn> {
+  return listen("locus:sessions-changed", () => cb());
 }
 
 export function onSettingsChanged(cb: (s: AppSettings) => void): Promise<UnlistenFn> {

@@ -16,7 +16,7 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "@/components/ui/chart";
-import { api } from "@/lib/api";
+import { api, onSessionsChanged } from "@/lib/api";
 import { currentWeekStartStr, formatDuration, formatHumanWeekRange, minuteAxis, shiftDateStr } from "@/lib/format";
 import type { WeeklyAnalytics } from "@/lib/types";
 
@@ -40,13 +40,20 @@ export function WeeklyView() {
 
   useEffect(() => {
     let active = true;
+    let unlisten: (() => void) | undefined;
     setLoading(true);
     void api
       .getWeeklyView(weekStart)
       .then((res) => active && setData(res))
       .finally(() => active && setLoading(false));
+    void onSessionsChanged(() => {
+      if (active) void api.getWeeklyView(weekStart).then((res) => active && setData(res));
+    }).then((fn) => {
+      unlisten = fn;
+    });
     return () => {
       active = false;
+      unlisten?.();
     };
   }, [weekStart]);
 

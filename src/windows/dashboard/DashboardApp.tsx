@@ -7,8 +7,10 @@ import {
   Play,
   Settings2,
   Sun,
+  Trash2,
   type LucideIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Hint } from "@/components/locus/hint";
 import { LocusMark } from "@/components/locus/LocusMark";
 import { Button } from "@/components/ui/button";
@@ -256,19 +258,47 @@ function LiveSessionCard() {
           </div>
         </div>
         {!isAway && (
-          <Button
-            size="icon-sm"
-            variant={isIdle ? "default" : "secondary"}
-            aria-label={isIdle ? "Start focus" : isPaused ? "Resume" : "Pause"}
-            onClick={async () => {
-              const next = isIdle
-                ? await api.startFocus(snapshot?.presetId, snapshot?.activeTaskId)
-                : await api.togglePause();
-              setSnapshot(next);
-            }}
-          >
-            {isIdle || isPaused ? <Play className="fill-current" /> : <Pause className="fill-current" />}
-          </Button>
+          <div className="flex items-center gap-1">
+            {!isIdle && (
+              <Hint label="Discard session" side="top">
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  aria-label="Discard session"
+                  onClick={async () => {
+                    const label = isBreak ? "break" : "focus session";
+                    setSnapshot(await api.discardSession());
+                    toast(`Discarded ${label}`, {
+                      duration: 6000,
+                      action: {
+                        label: "Undo",
+                        onClick: async () => {
+                          setSnapshot(await api.restoreDiscardedSession());
+                          toast.success("Restored session", { duration: 2000 });
+                        },
+                      },
+                    });
+                  }}
+                >
+                  <Trash2 />
+                </Button>
+              </Hint>
+            )}
+            <Button
+              size="icon-sm"
+              variant={isIdle ? "default" : "secondary"}
+              aria-label={isIdle ? "Start focus" : isPaused ? "Resume" : "Pause"}
+              onClick={async () => {
+                const next = isIdle
+                  ? await api.startFocus(snapshot?.presetId, snapshot?.activeTaskId)
+                  : await api.togglePause();
+                setSnapshot(next);
+              }}
+            >
+              {isIdle || isPaused ? <Play className="fill-current" /> : <Pause className="fill-current" />}
+            </Button>
+          </div>
         )}
       </div>
       {snapshot?.activeTaskTitle && !isIdle && (

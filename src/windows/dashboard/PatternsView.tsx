@@ -11,7 +11,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart";
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { api } from "@/lib/api";
+import { api, onSessionsChanged } from "@/lib/api";
 import { formatDuration, minuteAxis } from "@/lib/format";
 import type { CircadianCell, InsightCard, PatternAnalytics } from "@/lib/types";
 
@@ -26,12 +26,19 @@ export function PatternsView() {
 
   useEffect(() => {
     let active = true;
+    let unlisten: (() => void) | undefined;
     void api
       .getPatternsView()
       .then((res) => active && setData(res))
       .finally(() => active && setLoading(false));
+    void onSessionsChanged(() => {
+      if (active) void api.getPatternsView().then((res) => active && setData(res));
+    }).then((fn) => {
+      unlisten = fn;
+    });
     return () => {
       active = false;
+      unlisten?.();
     };
   }, []);
 

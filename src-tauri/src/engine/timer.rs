@@ -44,6 +44,31 @@ pub struct CheckpointData {
     pub was_overtime: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct DiscardedSession {
+    pub phase: TimerPhase,
+    pub pre_pause_phase: Option<TimerPhase>,
+    pub session_id: String,
+    pub kind: String,
+    pub preset: Preset,
+    pub cycle_group_id: Option<String>,
+    pub round_index: i64,
+    pub active_task_id: Option<String>,
+    pub active_task_title: Option<String>,
+    pub planned_sec: Option<i64>,
+    pub accumulated_active_sec: i64,
+    pub accumulated_overtime_sec: i64,
+    pub accumulated_paused_sec: i64,
+    pub pause_count: i64,
+    pub idle_trimmed_sec: i64,
+    pub away_start_utc: Option<i64>,
+    pub away_sec: i64,
+    pub idle_pending_trim_sec: i64,
+    pub session_started_utc: i64,
+    pub segments: Vec<SessionSegmentRecord>,
+    pub activities: Vec<ActivityEventRecord>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TimerSideEffect {
     Chime(String),            // "focus_done" | "break_done" | "start"
@@ -90,6 +115,7 @@ pub struct TimerEngine {
     pub last_checkpoint_utc: i64,
     pub settings: AppSettings,
     pub rules: Vec<AppRule>,
+    pub last_discarded: Option<DiscardedSession>,
 }
 
 impl TimerEngine {
@@ -139,6 +165,7 @@ impl TimerEngine {
             last_checkpoint_utc: 0,
             settings,
             rules,
+            last_discarded: None,
         };
 
         engine.restore_from_checkpoint(db, chrono::Utc::now().timestamp());
@@ -294,6 +321,7 @@ impl TimerEngine {
         self.current_segment_task_id = self.active_task_id.clone();
         self.show_feel_prompt_until_utc = None;
         self.last_finished_session_id = None;
+        self.last_discarded = None;
         self.last_checkpoint_utc = now_utc;
         self.pre_pause_phase = None;
         self.phase = TimerPhase::RunningFocus;
@@ -345,6 +373,7 @@ impl TimerEngine {
         self.current_segment_start_utc = now_utc;
         self.current_segment_type = "active".to_string();
         self.current_segment_task_id = None;
+        self.last_discarded = None;
         self.pre_pause_phase = None;
         self.phase = TimerPhase::RunningBreak;
 
@@ -440,6 +469,9 @@ impl TimerEngine {
     ) -> Result<Vec<TimerSideEffect>, String> {
         if self.phase != TimerPhase::AwayPrompt {
             return Ok(Vec::new());
+        }
+        if action == "discard" {
+            return Ok(self.discard_session(db, now_unbiased_ms, now_utc));
         }
         let away = self.away_sec.max(0);
         let trim = self.idle_pending_trim_sec.max(0);
@@ -669,6 +701,160 @@ impl TimerEngine {
         self.current_activity = None;
         effects.push(TimerSideEffect::PhaseChanged(TimerPhase::Idle));
         Ok(effects)
+    }
+
+    pub fn discard_session(
+        &mut self,
+        db: &Database,
+        now_unbiased_ms: u64,
+        now_utc: i64,
+    ) -> Vec<TimerSideEffect> {
+        if self.phase == TimerPhase::Idle || self.session_id.is_none() {
+            return Vec::new();
+        }
+        let original_phase = self.phase;
+        let original_pre_pause = self.pre_pause_phase;
+        let original_away_start = self.away_start_utc;
+        let original_away_sec = self.away_sec;
+        let original_idle_trim = self.idle_pending_trim_sec;
+
+        self.flush_run_to_accumulated(now_unbiased_ms);
+        self.close_current_activity(now_unbiased_ms, now_utc);
+        if self.phase == TimerPhase::Paused {
+            if let Some(p_start) = self.pause_start_utc.take() {
+                self.accumulated_paused_sec += (now_utc - p_start).max(0);
+            }
+        }
+        self.close_current_segment(now_utc);
+
+        if let Some(sid) = self.session_id.take() {
+            self.last_discarded = Some(DiscardedSession {
+                phase: original_phase,
+                pre_pause_phase: original_pre_pause,
+                session_id: sid,
+                kind: self.kind.clone(),
+                preset: self.preset.clone(),
+                cycle_group_id: self.cycle_group_id.clone(),
+                round_index: self.round_index,
+                active_task_id: self.active_task_id.clone(),
+                active_task_title: self.active_task_title.clone(),
+                planned_sec: self.planned_sec,
+                accumulated_active_sec: self.accumulated_active_sec,
+                accumulated_overtime_sec: self.accumulated_overtime_sec,
+                accumulated_paused_sec: self.accumulated_paused_sec,
+                pause_count: self.pause_count,
+                idle_trimmed_sec: self.idle_trimmed_sec,
+                away_start_utc: original_away_start,
+                away_sec: original_away_sec,
+                idle_pending_trim_sec: original_idle_trim,
+                session_started_utc: self.session_started_utc,
+                segments: std::mem::take(&mut self.segments),
+                activities: std::mem::take(&mut self.activities),
+            });
+        }
+
+        let _ = clear_checkpoint(db);
+
+        self.phase = TimerPhase::Idle;
+        self.pre_pause_phase = None;
+        self.kind = "focus".to_string();
+        self.planned_sec = None;
+        self.accumulated_active_sec = 0;
+        self.accumulated_overtime_sec = 0;
+        self.accumulated_paused_sec = 0;
+        self.pause_count = 0;
+        self.idle_trimmed_sec = 0;
+        self.pause_start_utc = None;
+        self.away_start_utc = None;
+        self.away_sec = 0;
+        self.idle_pending_trim_sec = 0;
+        self.current_activity = None;
+        self.show_feel_prompt_until_utc = None;
+        self.last_finished_session_id = None;
+
+        vec![TimerSideEffect::PhaseChanged(TimerPhase::Idle)]
+    }
+
+    pub fn restore_discarded_session(
+        &mut self,
+        db: &Database,
+        now_unbiased_ms: u64,
+        now_utc: i64,
+    ) -> Vec<TimerSideEffect> {
+        if self.phase != TimerPhase::Idle {
+            return Vec::new();
+        }
+        let Some(d) = self.last_discarded.take() else {
+            return Vec::new();
+        };
+
+        self.session_id = Some(d.session_id);
+        self.kind = d.kind;
+        self.preset = d.preset;
+        self.cycle_group_id = d.cycle_group_id;
+        self.round_index = d.round_index;
+        self.active_task_id = d.active_task_id;
+        self.active_task_title = d.active_task_title;
+        self.planned_sec = d.planned_sec;
+        self.accumulated_active_sec = d.accumulated_active_sec;
+        self.accumulated_overtime_sec = d.accumulated_overtime_sec;
+        self.accumulated_paused_sec = d.accumulated_paused_sec;
+        self.pause_count = d.pause_count;
+        self.idle_trimmed_sec = d.idle_trimmed_sec;
+        self.session_started_utc = d.session_started_utc;
+        self.segments = d.segments;
+        self.activities = d.activities;
+        self.current_activity = None;
+        self.last_checkpoint_utc = now_utc;
+
+        match d.phase {
+            TimerPhase::AwayPrompt => {
+                self.phase = TimerPhase::AwayPrompt;
+                self.pre_pause_phase = d.pre_pause_phase;
+                self.away_start_utc = d.away_start_utc;
+                self.away_sec = d.away_sec;
+                self.idle_pending_trim_sec = d.idle_pending_trim_sec;
+                self.pause_start_utc = Some(now_utc);
+                self.current_segment_start_utc = now_utc;
+                self.current_segment_type = "paused".to_string();
+                self.current_segment_task_id = None;
+            }
+            TimerPhase::Paused => {
+                self.phase = TimerPhase::Paused;
+                self.pre_pause_phase = d.pre_pause_phase;
+                self.pause_start_utc = Some(now_utc);
+                self.away_start_utc = None;
+                self.away_sec = 0;
+                self.idle_pending_trim_sec = 0;
+                self.current_segment_start_utc = now_utc;
+                self.current_segment_type = "paused".to_string();
+                self.current_segment_task_id = None;
+            }
+            running => {
+                self.phase = running;
+                self.pre_pause_phase = None;
+                self.pause_start_utc = None;
+                self.away_start_utc = None;
+                self.away_sec = 0;
+                self.idle_pending_trim_sec = 0;
+                self.run_start_unbiased_ms = now_unbiased_ms;
+                self.run_start_utc = now_utc;
+                self.current_segment_start_utc = now_utc;
+                self.current_segment_type = if running == TimerPhase::OvertimeFocus {
+                    "overtime".to_string()
+                } else {
+                    "active".to_string()
+                };
+                self.current_segment_task_id = if self.kind == "focus" {
+                    self.active_task_id.clone()
+                } else {
+                    None
+                };
+            }
+        }
+
+        self.persist_checkpoint(db, now_unbiased_ms);
+        vec![TimerSideEffect::PhaseChanged(self.phase)]
     }
 
     pub fn tick(

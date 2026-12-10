@@ -85,6 +85,39 @@ pub fn stop_timer(app: AppHandle, state: State<'_, AppState>) -> Result<TimerSna
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
     let _ = app.emit("locus:tasks-changed", ());
+    let _ = app.emit("locus:activity-changed", ());
+    let _ = app.emit("locus:sessions-changed", ());
+    state.current_snapshot()
+}
+
+#[tauri::command]
+pub fn discard_session(app: AppHandle, state: State<'_, AppState>) -> Result<TimerSnapshot, String> {
+    let now_u = state.now_unbiased_ms();
+    let now_utc = state.now_utc();
+    let fx = {
+        let mut guard = state.timer.lock().map_err(|_| "Mutex poisoned".to_string())?;
+        guard.discard_session(&state.db, now_u, now_utc)
+    };
+    state.handle_side_effects(&app, fx);
+    state.emit_snapshot(&app);
+    let _ = app.emit("locus:activity-changed", ());
+    state.current_snapshot()
+}
+
+#[tauri::command]
+pub fn restore_discarded_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<TimerSnapshot, String> {
+    let now_u = state.now_unbiased_ms();
+    let now_utc = state.now_utc();
+    let fx = {
+        let mut guard = state.timer.lock().map_err(|_| "Mutex poisoned".to_string())?;
+        guard.restore_discarded_session(&state.db, now_u, now_utc)
+    };
+    state.handle_side_effects(&app, fx);
+    state.emit_snapshot(&app);
+    let _ = app.emit("locus:activity-changed", ());
     state.current_snapshot()
 }
 
@@ -99,6 +132,7 @@ pub fn start_break_now(app: AppHandle, state: State<'_, AppState>) -> Result<Tim
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
     let _ = app.emit("locus:tasks-changed", ());
+    let _ = app.emit("locus:sessions-changed", ());
     state.current_snapshot()
 }
 
@@ -112,6 +146,7 @@ pub fn skip_break(app: AppHandle, state: State<'_, AppState>) -> Result<TimerSna
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
+    let _ = app.emit("locus:sessions-changed", ());
     state.current_snapshot()
 }
 
@@ -129,6 +164,9 @@ pub fn resolve_away(
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
+    let _ = app.emit("locus:tasks-changed", ());
+    let _ = app.emit("locus:activity-changed", ());
+    let _ = app.emit("locus:sessions-changed", ());
     state.current_snapshot()
 }
 

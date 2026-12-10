@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Coffee, LayoutDashboard, Pause, Play, Settings2, SkipForward, Square, Target } from "lucide-react";
+import { Coffee, LayoutDashboard, Pause, Play, Settings2, SkipForward, Square, Target, Trash2 } from "lucide-react";
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/react";
+import { toast } from "sonner";
 import { Hint } from "@/components/locus/hint";
 import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { api, onActivityChanged, onPopoverVisibility, onSettingsChanged, onTasksChanged } from "@/lib/api";
+import { api, onActivityChanged, onPopoverVisibility, onSessionsChanged, onSettingsChanged, onTasksChanged } from "@/lib/api";
 import { formatClock, formatDuration } from "@/lib/format";
 import { isTypingTarget } from "@/lib/keyboard";
 import type { AppSettings, Preset, TaskItem, TodayActivitySummary } from "@/lib/types";
@@ -34,6 +35,7 @@ export function PopoverApp() {
   const [instant, setInstant] = useState(false);
   const [menusOpenKey, setMenusOpenKey] = useState(0);
   const visibilitySeen = useRef(false);
+  const discardUndoRef = useRef<{ toastId: string | number; active: boolean } | null>(null);
 
   const reloadAll = useCallback(async () => {
     const [p, t, a, s] = await Promise.all([api.listPresets(), api.getTasks(), api.getTodayActivity(), api.fetchSettings()]);
@@ -56,10 +58,43 @@ export function PopoverApp() {
 
   const startFocus = useCallback(
     async (taskId?: string | null) => {
+      if (discardUndoRef.current?.active) {
+        toast.dismiss(discardUndoRef.current.toastId);
+        discardUndoRef.current = null;
+      }
       setSnapshot(await api.startFocus(snapshot?.presetId, taskId ?? snapshot?.activeTaskId));
     },
     [snapshot?.presetId, snapshot?.activeTaskId, setSnapshot],
   );
+
+  const undoDiscard = useCallback(async () => {
+    const pending = discardUndoRef.current;
+    if (!pending?.active) return;
+    discardUndoRef.current = null;
+    toast.dismiss(pending.toastId);
+    setSnapshot(await api.restoreDiscardedSession());
+    void reloadAll();
+    toast.success("Restored session", { duration: 2000 });
+  }, [reloadAll, setSnapshot]);
+
+  const discardCurrentSession = useCallback(async () => {
+    const label = isBreak ? "break" : "focus session";
+    const next = isAway ? await api.resolveAway("discard") : await api.discardSession();
+    setSnapshot(next);
+    void reloadAll();
+    const clearPending = () => {
+      if (discardUndoRef.current?.toastId === toastId) {
+        discardUndoRef.current = null;
+      }
+    };
+    const toastId = toast(`Discarded ${label}`, {
+      duration: 6000,
+      action: { label: "Undo", onClick: () => void undoDiscard() },
+      onAutoClose: clearPending,
+      onDismiss: clearPending,
+    });
+    discardUndoRef.current = { toastId, active: true };
+  }, [isAway, isBreak, reloadAll, setSnapshot, undoDiscard]);
 
   useEffect(() => {
     const unsubs: Array<() => void> = [];
@@ -69,6 +104,7 @@ export function PopoverApp() {
     void reloadAll();
     track(onTasksChanged(() => void api.getTasks().then(setTasks)));
     track(onActivityChanged(() => void api.getTodayActivity().then(setActivity)));
+    track(onSessionsChanged(() => void reloadAll()));
     track(onSettingsChanged(setSettings));
     track(
       onPopoverVisibility((ev) => {
@@ -93,6 +129,11 @@ export function PopoverApp() {
       if (isTypingTarget()) return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && !e.altKey) {
+        if (!e.shiftKey && e.key.toLowerCase() === "z" && discardUndoRef.current?.active) {
+          e.preventDefault();
+          void undoDiscard();
+          return;
+        }
         const tabs: Record<string, PopoverTab> = { "1": "session", "2": "tasks", "3": "analytics" };
         if (tabs[e.key]) {
           e.preventDefault();
@@ -119,7 +160,7 @@ export function PopoverApp() {
       unsubs.forEach((u) => u());
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [init, reloadAll, setSnapshot]);
+  }, [init, reloadAll, setSnapshot, undoDiscard]);
 
   const seconds = isOvertime
     ? (snapshot?.overtimeSec ?? 0)
@@ -218,7 +259,7 @@ export function PopoverApp() {
 
                   {!isAway && (
                     <AnimatePresence mode="popLayout" initial={false}>
-                      <motion.div key={controlsKey} {...swap} className="flex items-center gap-2">
+                      <motion.div key={controlsKey} {...swap} className={cn("flex items-center", isOvertime || (isBreak && !isPaused) ? "gap-1.5" : "gap-2")}>
                         {isIdle ? (
                           <Button size="lg" className="rounded-full px-5 shadow-lg shadow-black/30" onClick={() => void startFocus()}>
                             <Play className="fill-current" />
@@ -227,12 +268,12 @@ export function PopoverApp() {
                         ) : (
                           <>
                             {isOvertime ? (
-                              <Button size="lg" className="rounded-full bg-overtime px-4 text-black hover:bg-overtime/90" onClick={async () => setSnapshot(await api.startBreakNow())}>
+                              <Button size="default" className="rounded-full bg-overtime px-3.5 text-black hover:bg-overtime/90" onClick={async () => setSnapshot(await api.startBreakNow())}>
                                 <Coffee />
                                 Start break
                               </Button>
                             ) : isBreak && !isPaused ? (
-                              <Button size="lg" variant="secondary" className="rounded-full px-4" onClick={async () => setSnapshot(await api.skipBreak())}>
+                              <Button size="default" variant="secondary" className="rounded-full px-3.5" onClick={async () => setSnapshot(await api.skipBreak())}>
                                 <SkipForward />
                                 Skip
                               </Button>
@@ -249,9 +290,9 @@ export function PopoverApp() {
                                 </Button>
                               </Hint>
                             )}
-                            <Hint label="Stop and save" side="bottom" align="end">
+                            <Hint label="Stop and save" side="bottom">
                               <Button
-                                size="icon-lg"
+                                size={isOvertime || (isBreak && !isPaused) ? "icon" : "icon-lg"}
                                 variant="secondary"
                                 className="rounded-full"
                                 aria-label="Stop and save session"
@@ -261,6 +302,17 @@ export function PopoverApp() {
                                 }}
                               >
                                 <Square className="size-3.5 fill-current" />
+                              </Button>
+                            </Hint>
+                            <Hint label="Discard session" side="bottom" align="end">
+                              <Button
+                                size={isOvertime || (isBreak && !isPaused) ? "icon" : "icon-lg"}
+                                variant="ghost"
+                                className="rounded-full text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                aria-label="Discard session"
+                                onClick={() => void discardCurrentSession()}
+                              >
+                                <Trash2 className="size-4" />
                               </Button>
                             </Hint>
                           </>
@@ -319,15 +371,23 @@ export function PopoverApp() {
                       <p className="text-sm font-medium">You were away for {formatDuration(snapshot?.awaySec ?? 0)}</p>
                       <p className="text-xs text-muted-foreground">What should happen to that time?</p>
                     </div>
-                    <div className="mt-3 grid grid-cols-3 gap-2">
-                      <Button size="sm" variant="secondary" onClick={async () => setSnapshot(await api.resolveAway("keep_pre_lock"))}>
-                        End & save
+                    <div className="mt-3 grid grid-cols-2 gap-2">
+                      <Button size="sm" onClick={async () => setSnapshot(await api.resolveAway("resume"))}>
+                        Resume
                       </Button>
                       <Button size="sm" variant="secondary" onClick={async () => setSnapshot(await api.resolveAway("count_offline"))}>
                         Count as focus
                       </Button>
-                      <Button size="sm" onClick={async () => setSnapshot(await api.resolveAway("resume"))}>
-                        Resume
+                      <Button size="sm" variant="secondary" onClick={async () => setSnapshot(await api.resolveAway("keep_pre_lock"))}>
+                        End & save
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                        onClick={() => void discardCurrentSession()}
+                      >
+                        Discard
                       </Button>
                     </div>
                   </Prompt>

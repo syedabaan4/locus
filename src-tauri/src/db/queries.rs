@@ -753,7 +753,52 @@ pub fn commit_session_tx(
     })
 }
 
+pub fn delete_session(db: &Database, session_id: &str) -> Result<Option<String>, String> {
+    db.with_conn(|conn| {
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+
+        let local_date: Option<String> = tx
+            .query_row(
+                "SELECT local_date FROM sessions WHERE id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let Some(date) = local_date else {
+            return Ok(None);
+        };
+
+        tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
+            .map_err(|e| format!("Failed deleting session: {e}"))?;
+
+        recompute_daily_rollup_tx(&tx, &date)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(Some(date))
+    })
+}
+
 pub fn recompute_daily_rollup_tx(conn: &Connection, local_date: &str) -> Result<(), String> {
+    let session_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sessions WHERE local_date = ?1",
+            params![local_date],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    if session_count == 0 {
+        conn.execute(
+            "DELETE FROM daily_rollups WHERE local_date = ?1",
+            params![local_date],
+        )
+        .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
     let (focus_sec, deep_sec, break_sec, completed, abandoned, avg_quality, min_start_utc): (
         i64,
         i64,

@@ -1,4 +1,4 @@
-use crate::db::queries::get_activity_summary_for_date;
+use crate::db::queries::{delete_session, get_activity_summary_for_date};
 use crate::engine::analytics::{
     get_daily_analytics, get_monthly_analytics, get_weekly_analytics,
 };
@@ -8,7 +8,7 @@ use crate::models::{
 };
 use crate::state::AppState;
 use chrono::Local;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 #[cfg(target_os = "windows")]
 use crate::platform::windows::icons::lookup_cached_icon_uri;
@@ -68,4 +68,25 @@ pub fn get_monthly_view(
 #[tauri::command]
 pub fn get_patterns_view(state: State<'_, AppState>) -> Result<PatternAnalytics, String> {
     get_pattern_analytics(&state.db)
+}
+
+#[tauri::command]
+pub fn remove_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    delete_session(&state.db, &session_id)?;
+    if let Ok(mut guard) = state.timer.lock() {
+        guard.refresh_today_cache(&state.db);
+        if guard.last_finished_session_id.as_deref() == Some(session_id.as_str()) {
+            guard.last_finished_session_id = None;
+            guard.show_feel_prompt_until_utc = None;
+        }
+    }
+    state.emit_snapshot(&app);
+    let _ = app.emit("locus:tasks-changed", ());
+    let _ = app.emit("locus:activity-changed", ());
+    let _ = app.emit("locus:sessions-changed", ());
+    Ok(())
 }

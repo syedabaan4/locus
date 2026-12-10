@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ArrowUpRight, Play } from "lucide-react";
 import { StateEmpty } from "@/components/locus/state-empty";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api } from "@/lib/api";
+import { api, onSessionsChanged } from "@/lib/api";
 import { formatDuration, todayDateStr } from "@/lib/format";
 import type { DailyAnalytics, PatternAnalytics } from "@/lib/types";
 
@@ -12,8 +12,16 @@ export function PulseTab({ onStartFocus }: { onStartFocus: () => void }) {
   const [patterns, setPatterns] = useState<PatternAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const reload = useCallback(() => {
+    return Promise.all([api.getDailyView(todayDateStr()), api.getPatternsView()]).then(([d, p]) => {
+      setDaily(d);
+      setPatterns(p);
+    });
+  }, []);
+
   useEffect(() => {
     let active = true;
+    let unlisten: (() => void) | undefined;
     Promise.all([api.getDailyView(todayDateStr()), api.getPatternsView()])
       .then(([d, p]) => {
         if (!active) return;
@@ -21,10 +29,16 @@ export function PulseTab({ onStartFocus }: { onStartFocus: () => void }) {
         setPatterns(p);
       })
       .finally(() => active && setLoading(false));
+    void onSessionsChanged(() => {
+      if (active) void reload();
+    }).then((fn) => {
+      unlisten = fn;
+    });
     return () => {
       active = false;
+      unlisten?.();
     };
-  }, []);
+  }, [reload]);
 
   if (loading) {
     return (

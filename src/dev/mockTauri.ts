@@ -137,6 +137,8 @@ function baseSnapshot(): TimerSnapshot {
 }
 
 let snapshot = baseSnapshot();
+let discardedSnapshot: TimerSnapshot | null = null;
+const deletedSessionIds = new Set<string>();
 
 function push() {
   void emit("locus:timer-state", snapshot);
@@ -176,41 +178,49 @@ function daily(date: string): DailyAnalytics {
     sessionId: id, kind, outcome, startMinute: start, endMinute: start + len + Math.round(overtime / 60), activeSec: len * 60, overtimeSec: overtime,
     qualityScore: kind === "focus" ? q : null, taskTitle: title, segments: [], distractionTicks: ticks,
   });
+  const allRibbon = [
+    block("a", "focus", 545, 25, "completed", 0, "Write architecture spec", 88),
+    block("b", "short_break", 570, 5),
+    block("c", "focus", 575, 25, "completed", 420, "Write architecture spec", 91),
+    block("d", "short_break", 607, 5),
+    block("e", "focus", 612, 25, "completed", 0, "Review onboarding PR", 74, [626]),
+    block("f", "long_break", 637, 15),
+    block("g", "focus", 700, 25, "abandoned", 0, null, 52, [708, 715]),
+    block("h", "focus", 810, 50, "completed", 600, "Write architecture spec", 86),
+    block("i", "short_break", 870, 10),
+    block("j", "focus", 880, 50, "completed", 0, "Refactor timer engine", 83, [902]),
+    block("k", "focus", 960, 25, "completed", 0, "Draft Q1 roadmap", 79),
+  ];
+  const ribbon = allRibbon.filter((b) => !deletedSessionIds.has(b.sessionId));
+  const focusBlocks = ribbon.filter((b) => b.kind === "focus");
+  const totalFocusSec = focusBlocks.reduce((s, b) => s + b.activeSec + b.overtimeSec, 0);
+  const breakSec = ribbon.filter((b) => b.kind !== "focus").reduce((s, b) => s + b.activeSec, 0);
+  const deepSec = Math.round(totalFocusSec * 0.745);
+  const scored = focusBlocks.filter((b) => b.qualityScore != null);
+  const avgQuality = scored.length > 0 ? Math.round((scored.reduce((s, b) => s + (b.qualityScore ?? 0), 0) / scored.length) * 10) / 10 : null;
   return {
     date,
-    totalFocusSec: 15060,
-    deepSec: 11220,
-    fragmentedSec: 3840,
-    breakSec: 2700,
-    completedCount: 7,
-    extendedCount: 2,
-    abandonedCount: 1,
-    avgQuality: 81.6,
-    qualityBreakdown: { score: 82, completionScore: 90, purityScore: 79, continuityScore: 84, switchingScore: 72, usedAppTracking: true, summaryLine: "Strong completion and continuity; two mid-session switches to YouTube cost a few points." },
+    totalFocusSec,
+    deepSec,
+    fragmentedSec: Math.max(0, totalFocusSec - deepSec),
+    breakSec,
+    completedCount: focusBlocks.filter((b) => b.outcome === "completed" || b.outcome === "extended").length,
+    extendedCount: focusBlocks.filter((b) => b.overtimeSec > 0).length,
+    abandonedCount: focusBlocks.filter((b) => b.outcome === "abandoned").length,
+    avgQuality,
+    qualityBreakdown: focusBlocks.length > 0 ? { score: avgQuality ?? 82, completionScore: 90, purityScore: 79, continuityScore: 84, switchingScore: 72, usedAppTracking: true, summaryLine: "Strong completion and continuity; two mid-session switches to YouTube cost a few points." } : null,
     weekdayBaselineFocusSec: 12600,
     weekdayBaselineQuality: 76,
     weekdaySampleDays: 6,
-    ribbon: [
-      block("a", "focus", 545, 25, "completed", 0, "Write architecture spec", 88),
-      block("b", "short_break", 570, 5),
-      block("c", "focus", 575, 25, "completed", 420, "Write architecture spec", 91),
-      block("d", "short_break", 607, 5),
-      block("e", "focus", 612, 25, "completed", 0, "Review onboarding PR", 74, [626]),
-      block("f", "long_break", 637, 15),
-      block("g", "focus", 700, 25, "abandoned", 0, null, 52, [708, 715]),
-      block("h", "focus", 810, 50, "completed", 600, "Write architecture spec", 86),
-      block("i", "short_break", 870, 10),
-      block("j", "focus", 880, 50, "completed", 0, "Refactor timer engine", 83, [902]),
-      block("k", "focus", 960, 25, "completed", 0, "Draft Q1 roadmap", 79),
-    ],
-    taskAllocations: [
+    ribbon,
+    taskAllocations: focusBlocks.length > 0 ? [
       { taskId: "t1", title: "Write architecture spec for sync engine", durationSec: 6600, percentage: 43.8 },
       { taskId: "t5", title: "Refactor timer engine state machine", durationSec: 3000, percentage: 19.9 },
       { taskId: "t2", title: "Review onboarding PR", durationSec: 1500, percentage: 10 },
       { taskId: "t3", title: "Draft Q1 roadmap narrative", durationSec: 1500, percentage: 10 },
       { taskId: null, title: "Unassigned", durationSec: 2460, percentage: 16.3 },
-    ],
-    appBreakdown: activity,
+    ] : [],
+    appBreakdown: focusBlocks.length > 0 ? activity : { totalTrackedSec: 0, focusedSec: 0, neutralSec: 0, distractingSec: 0, focusedPct: 0, apps: [] },
   };
 }
 
@@ -386,20 +396,74 @@ mockIPC(
       case "resume_timer":
         return snapshot;
       case "stop_timer":
+        discardedSnapshot = null;
         snapshot = { ...snapshot, phase: "idle", elapsedSec: 0, remainingSec: snapshot.plannedSec, overtimeSec: 0, showFeelPrompt: true, lastFinishedSessionId: "s-last" };
         push();
+        void emit("locus:sessions-changed", null);
+        return snapshot;
+      case "discard_session":
+        if (snapshot.phase !== "idle") {
+          discardedSnapshot = { ...snapshot };
+          const preset = presets.find((p) => p.id === snapshot.presetId) ?? presets[0];
+          snapshot = {
+            ...snapshot,
+            phase: "idle",
+            prePausePhase: null,
+            kind: "focus",
+            plannedSec: preset.mode === "free" ? null : preset.focusSec,
+            elapsedSec: 0,
+            remainingSec: preset.mode === "free" ? null : preset.focusSec,
+            overtimeSec: 0,
+            awaySec: 0,
+            showFeelPrompt: false,
+            lastFinishedSessionId: null,
+          };
+          push();
+          void emit("locus:activity-changed", null);
+        }
+        return snapshot;
+      case "restore_discarded_session":
+        if (snapshot.phase === "idle" && discardedSnapshot) {
+          snapshot = discardedSnapshot;
+          discardedSnapshot = null;
+          push();
+          void emit("locus:activity-changed", null);
+        }
         return snapshot;
       case "start_break_now":
+        discardedSnapshot = null;
         snapshot = { ...snapshot, phase: "runningBreak", kind: "short_break", plannedSec: 300, elapsedSec: 0, remainingSec: 300, overtimeSec: 0, showFeelPrompt: true, lastFinishedSessionId: "s-last" };
         push();
+        void emit("locus:sessions-changed", null);
         return snapshot;
       case "skip_break":
+        discardedSnapshot = null;
         snapshot = { ...snapshot, phase: "idle", kind: "focus", plannedSec: 1500, elapsedSec: 0, remainingSec: 1500, roundIndex: snapshot.roundIndex + 1 };
         push();
+        void emit("locus:sessions-changed", null);
         return snapshot;
       case "resolve_away":
-        snapshot = a.action === "resume" ? { ...snapshot, phase: "runningFocus", awaySec: 0 } : { ...snapshot, phase: "idle", awaySec: 0 };
+        if (a.action === "discard") {
+          discardedSnapshot = { ...snapshot };
+          const preset = presets.find((p) => p.id === snapshot.presetId) ?? presets[0];
+          snapshot = {
+            ...snapshot,
+            phase: "idle",
+            prePausePhase: null,
+            kind: "focus",
+            plannedSec: preset.mode === "free" ? null : preset.focusSec,
+            elapsedSec: 0,
+            remainingSec: preset.mode === "free" ? null : preset.focusSec,
+            overtimeSec: 0,
+            awaySec: 0,
+            showFeelPrompt: false,
+            lastFinishedSessionId: null,
+          };
+        } else {
+          snapshot = a.action === "resume" ? { ...snapshot, phase: "runningFocus", awaySec: 0 } : { ...snapshot, phase: "idle", awaySec: 0 };
+        }
         push();
+        void emit("locus:sessions-changed", null);
         return snapshot;
       case "select_preset": {
         const preset = presets.find((p) => p.id === a.presetId) ?? presets[0];
@@ -466,6 +530,12 @@ mockIPC(
         return monthly(String(a.yearMonth));
       case "get_patterns_view":
         return patterns();
+      case "remove_session":
+        deletedSessionIds.add(String(a.sessionId));
+        void emit("locus:tasks-changed", null);
+        void emit("locus:activity-changed", null);
+        void emit("locus:sessions-changed", null);
+        return null;
       case "fetch_settings":
         return settings;
       case "update_settings":

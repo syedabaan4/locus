@@ -1,6 +1,6 @@
 use crate::db::queries::{
-    classify_window, create_task, get_presets, list_app_rules, parse_task_inline_estimate,
-    set_session_subjective_feel,
+    classify_window, create_task, delete_session, get_presets, list_app_rules, load_checkpoint,
+    parse_task_inline_estimate, set_session_subjective_feel,
 };
 use crate::db::Database;
 use crate::engine::analytics::{
@@ -234,4 +234,75 @@ fn idle_guard_prompts_and_trims_idle_time_without_losing_prior_focus() {
     let today = Local::now().format("%Y-%m-%d").to_string();
     let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
     assert_eq!(daily.total_focus_sec, 600);
+}
+
+#[test]
+fn discard_and_restore_active_session_does_not_persist_or_pollute_rollups() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    let t0_utc = chrono::Utc::now().timestamp() - 900;
+
+    engine.start_focus(&db, None, None, 1_000, t0_utc).unwrap();
+    engine.on_foreground_change("code.exe", "main.rs - VS Code", 1_000, t0_utc);
+    assert!(load_checkpoint(&db).unwrap().is_some());
+
+    // Discard after 5 minutes of focus -> idle, no checkpoint, nothing committed
+    let fx = engine.discard_session(&db, 301_000, t0_utc + 300);
+    assert_eq!(engine.phase, TimerPhase::Idle);
+    assert!(fx.contains(&TimerSideEffect::PhaseChanged(TimerPhase::Idle)));
+    assert!(load_checkpoint(&db).unwrap().is_none());
+
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
+    assert_eq!(daily.total_focus_sec, 0);
+    assert!(daily.ribbon.is_empty());
+
+    // Undo discard -> restores session and checkpoint with accumulated 300s intact
+    let restore_fx = engine.restore_discarded_session(&db, 305_000, t0_utc + 304);
+    assert_eq!(engine.phase, TimerPhase::RunningFocus);
+    assert!(restore_fx.contains(&TimerSideEffect::PhaseChanged(TimerPhase::RunningFocus)));
+    assert!(load_checkpoint(&db).unwrap().is_some());
+    assert_eq!(engine.accumulated_active_sec, 300);
+
+    // Committing after restore records the full session
+    engine
+        .stop_and_commit(&db, 365_000, t0_utc + 364, false)
+        .unwrap();
+    let daily_after = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
+    assert_eq!(daily_after.total_focus_sec, 360);
+    assert_eq!(daily_after.ribbon.len(), 1);
+}
+
+#[test]
+fn delete_recorded_session_cascades_and_recomputes_rollups() {
+    let db = Database::open_in_memory().unwrap();
+    let t1 = create_task(&db, "Write docs ~30m", None, None, None).unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    let t0_utc = chrono::Utc::now().timestamp() - 1200;
+
+    engine
+        .start_focus(&db, None, Some(t1.id.clone()), 1_000, t0_utc)
+        .unwrap();
+    engine.on_foreground_change("code.exe", "docs.md - VS Code", 1_000, t0_utc);
+    engine
+        .stop_and_commit(&db, 601_000, t0_utc + 600, false)
+        .unwrap();
+
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let before = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
+    assert_eq!(before.total_focus_sec, 600);
+    assert_eq!(before.ribbon.len(), 1);
+    let sid = before.ribbon[0].session_id.clone();
+
+    let deleted_date = delete_session(&db, &sid).unwrap();
+    assert_eq!(deleted_date.as_deref(), Some(today.as_str()));
+
+    engine.refresh_today_cache(&db);
+    assert_eq!(engine.today_focus_sec_cached, 0);
+
+    let after = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
+    assert_eq!(after.total_focus_sec, 0);
+    assert!(after.ribbon.is_empty());
+    assert!(after.task_allocations.is_empty());
+    assert_eq!(after.app_breakdown.total_tracked_sec, 0);
 }

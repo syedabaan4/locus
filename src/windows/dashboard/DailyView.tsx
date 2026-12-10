@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { Play } from "lucide-react";
+import { Play, Trash2 } from "lucide-react";
 import { AppIcon, ClassificationBadge } from "@/components/locus/classification";
+import { Hint } from "@/components/locus/hint";
 import { PageHeader } from "@/components/locus/page-header";
 import { PeriodNav } from "@/components/locus/period-nav";
 import { ShareRow } from "@/components/locus/share-row";
@@ -10,9 +11,16 @@ import { StateEmpty } from "@/components/locus/state-empty";
 import { ViewSkeleton } from "@/components/locus/view-skeleton";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { api } from "@/lib/api";
+import { useUndoableDelete } from "@/hooks/use-undoable-delete";
+import { api, onSessionsChanged } from "@/lib/api";
 import {
   formatDuration,
   formatHumanDate,
@@ -28,20 +36,47 @@ function weekdayTitle(date: string) {
   return new Intl.DateTimeFormat(undefined, { weekday: "long" }).format(new Date(y, m - 1, d));
 }
 
+function sessionLabel(b: RibbonBlock) {
+  return b.taskTitle ?? (b.kind === "focus" ? "Focus session" : b.kind === "long_break" ? "Long break" : "Break");
+}
+
+function describeSession(b: RibbonBlock) {
+  const range = `${formatMinutesOfDay(b.startMinute)}–${formatMinutesOfDay(b.endMinute)}`;
+  return b.taskTitle ? `“${b.taskTitle}” (${range})` : `${sessionLabel(b).toLowerCase()} (${range})`;
+}
+
 export function DailyView() {
   const [date, setDate] = useState(todayDateStr);
   const [data, setData] = useState<DailyAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const reload = useCallback(() => {
+    void api.getDailyView(date).then(setData);
+  }, [date]);
+
+  const del = useUndoableDelete<RibbonBlock>({
+    getId: (b) => b.sessionId,
+    describe: describeSession,
+    commit: (b) => api.removeSession(b.sessionId),
+    onCommitted: reload,
+  });
+
   useEffect(() => {
     let active = true;
+    let unlisten: (() => void) | undefined;
     setLoading(true);
     void api
       .getDailyView(date)
       .then((res) => active && setData(res))
       .finally(() => active && setLoading(false));
+    void onSessionsChanged(() => {
+      if (active) void api.getDailyView(date).then((res) => active && setData(res));
+    }).then((fn) => {
+      unlisten = fn;
+    });
     return () => {
       active = false;
+      unlisten?.();
     };
   }, [date]);
 
@@ -50,11 +85,12 @@ export function DailyView() {
   const next = useCallback(() => setDate((d) => shiftDateStr(d, 1)), []);
   const reset = useCallback(() => setDate(todayDateStr()), []);
 
+  const visibleRibbon = (data?.ribbon ?? []).filter((b) => !del.isPending(b));
   const total = data?.totalFocusSec ?? 0;
   const deep = data?.deepSec ?? 0;
   const deepPct = total > 0 ? Math.round((deep / total) * 100) : 0;
-  const sessions = data?.ribbon.filter((r) => r.kind === "focus").length ?? 0;
-  const isEmpty = !loading && data !== null && data.ribbon.length === 0 && total === 0;
+  const sessions = visibleRibbon.filter((r) => r.kind === "focus").length;
+  const isEmpty = !loading && data !== null && visibleRibbon.length === 0 && total === 0;
 
   const baselineDelta =
     data?.weekdayBaselineFocusSec != null ? total - data.weekdayBaselineFocusSec : null;
@@ -153,7 +189,11 @@ export function DailyView() {
             />
           </StatGrid>
 
-          <Timeline ribbon={data.ribbon} />
+          <Timeline ribbon={visibleRibbon} onDelete={(b) => void del.stage(b)} />
+
+          {visibleRibbon.length > 0 && (
+            <SessionsCard ribbon={visibleRibbon} onDelete={(b) => void del.stage(b)} />
+          )}
 
           {data.qualityBreakdown && (
             <Card>
@@ -258,7 +298,7 @@ function blockStyle(b: RibbonBlock) {
   return "bg-focus";
 }
 
-function Timeline({ ribbon }: { ribbon: RibbonBlock[] }) {
+function Timeline({ ribbon, onDelete }: { ribbon: RibbonBlock[]; onDelete: (b: RibbonBlock) => void }) {
   const startMin = ribbon.length
     ? Math.max(0, Math.floor(Math.min(...ribbon.map((r) => r.startMinute)) / 60) * 60 - 60)
     : 480;
@@ -296,44 +336,54 @@ function Timeline({ ribbon }: { ribbon: RibbonBlock[] }) {
           {ribbon.map((b) => {
             const left = Math.max(0, pct(b.startMinute));
             const width = Math.max(0.5, (Math.max(1, b.endMinute - b.startMinute) / span) * 100);
-            const label = b.taskTitle ?? (b.kind === "focus" ? "Focus session" : b.kind === "long_break" ? "Long break" : "Break");
+            const label = sessionLabel(b);
             return (
-              <Tooltip key={b.sessionId}>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    role="listitem"
-                    aria-label={`${label}, ${formatMinutesOfDay(b.startMinute)} to ${formatMinutesOfDay(b.endMinute)}`}
-                    className={cn(
-                      "absolute inset-y-2.5 overflow-hidden rounded-[5px] outline-none transition-[filter] hover:brightness-110 focus-visible:ring-2 focus-visible:ring-ring",
-                      blockStyle(b),
-                    )}
-                    style={{ left: `${left}%`, width: `${width}%` }}
-                  >
-                    {b.kind === "focus" && b.overtimeSec > 0 && b.outcome !== "abandoned" && (
-                      <span
-                        aria-hidden="true"
-                        className="stripes absolute inset-y-0 right-0 rounded-r-[5px] bg-overtime"
-                        style={{ width: `${(b.overtimeSec / (b.activeSec + b.overtimeSec)) * 100}%` }}
-                      />
-                    )}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent className="flex-col items-start gap-1 py-2">
-                  <span className="font-medium">{label}</span>
-                  <span className="text-muted-foreground tabular">
-                    {formatMinutesOfDay(b.startMinute)}–{formatMinutesOfDay(b.endMinute)} ·{" "}
-                    {formatDuration(b.activeSec + b.overtimeSec)}
-                    {b.overtimeSec > 0 && ` (${formatDuration(b.overtimeSec)} overtime)`}
-                  </span>
-                  {b.kind === "focus" && (
-                    <span className="text-muted-foreground">
-                      {b.outcome === "abandoned" ? "Abandoned" : "Completed"}
-                      {b.qualityScore != null && ` · Quality ${Math.round(b.qualityScore)}`}
+              <ContextMenu key={b.sessionId}>
+                <Tooltip>
+                  <ContextMenuTrigger asChild>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        role="listitem"
+                        aria-label={`${label}, ${formatMinutesOfDay(b.startMinute)} to ${formatMinutesOfDay(b.endMinute)}`}
+                        className={cn(
+                          "absolute inset-y-2.5 overflow-hidden rounded-[5px] outline-none transition-[filter] hover:brightness-110 focus-visible:ring-2 focus-visible:ring-ring",
+                          blockStyle(b),
+                        )}
+                        style={{ left: `${left}%`, width: `${width}%` }}
+                      >
+                        {b.kind === "focus" && b.overtimeSec > 0 && b.outcome !== "abandoned" && (
+                          <span
+                            aria-hidden="true"
+                            className="stripes absolute inset-y-0 right-0 rounded-r-[5px] bg-overtime"
+                            style={{ width: `${(b.overtimeSec / (b.activeSec + b.overtimeSec)) * 100}%` }}
+                          />
+                        )}
+                      </button>
+                    </TooltipTrigger>
+                  </ContextMenuTrigger>
+                  <TooltipContent className="flex-col items-start gap-1 py-2">
+                    <span className="font-medium">{label}</span>
+                    <span className="text-muted-foreground tabular">
+                      {formatMinutesOfDay(b.startMinute)}–{formatMinutesOfDay(b.endMinute)} ·{" "}
+                      {formatDuration(b.activeSec + b.overtimeSec)}
+                      {b.overtimeSec > 0 && ` (${formatDuration(b.overtimeSec)} overtime)`}
                     </span>
-                  )}
-                </TooltipContent>
-              </Tooltip>
+                    {b.kind === "focus" && (
+                      <span className="text-muted-foreground">
+                        {b.outcome === "abandoned" ? "Abandoned" : "Completed"}
+                        {b.qualityScore != null && ` · Quality ${Math.round(b.qualityScore)}`}
+                      </span>
+                    )}
+                  </TooltipContent>
+                </Tooltip>
+                <ContextMenuContent className="w-44">
+                  <ContextMenuItem variant="destructive" onSelect={() => onDelete(b)}>
+                    <Trash2 />
+                    Delete session
+                  </ContextMenuItem>
+                </ContextMenuContent>
+              </ContextMenu>
             );
           })}
           {ribbon.flatMap((b) =>
@@ -357,6 +407,79 @@ function Timeline({ ribbon }: { ribbon: RibbonBlock[] }) {
             ) : null,
           )}
         </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function SessionsCard({ ribbon, onDelete }: { ribbon: RibbonBlock[]; onDelete: (b: RibbonBlock) => void }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Sessions</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <ul className="-mx-2 divide-y divide-border/50" aria-label="Recorded sessions">
+          {ribbon.map((b) => {
+            const label = sessionLabel(b);
+            const dotClass =
+              b.kind !== "focus"
+                ? "bg-break"
+                : b.outcome === "abandoned"
+                  ? "bg-muted-foreground/50"
+                  : b.overtimeSec > 0
+                    ? "bg-overtime"
+                    : "bg-focus";
+            const metaParts: string[] = [];
+            if (b.kind === "focus") {
+              if (b.outcome === "abandoned") metaParts.push("Abandoned");
+              else if (b.overtimeSec > 0) metaParts.push(`+${formatDuration(b.overtimeSec)} overtime`);
+              if (b.qualityScore != null) metaParts.push(`Quality ${Math.round(b.qualityScore)}`);
+            } else if (b.outcome === "skipped") {
+              metaParts.push("Skipped");
+            }
+            return (
+              <ContextMenu key={b.sessionId}>
+                <ContextMenuTrigger asChild>
+                  <li className="group flex items-center gap-3 rounded-md px-2 py-2 text-sm transition-colors hover:bg-accent/40 data-[state=open]:bg-accent/40">
+                    <span className={cn("size-1.5 shrink-0 rounded-full", dotClass)} aria-hidden="true" />
+                    <span className="w-24 shrink-0 text-xs text-muted-foreground tabular">
+                      {formatMinutesOfDay(b.startMinute)}–{formatMinutesOfDay(b.endMinute)}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate" title={label}>
+                      {label}
+                    </span>
+                    {metaParts.length > 0 && (
+                      <span className="hidden shrink-0 text-xs text-muted-foreground tabular sm:inline">
+                        {metaParts.join(" · ")}
+                      </span>
+                    )}
+                    <span className="w-14 shrink-0 text-right text-muted-foreground tabular">
+                      {formatDuration(b.activeSec + b.overtimeSec)}
+                    </span>
+                    <Hint label="Delete session" side="left">
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Delete ${describeSession(b)}`}
+                        className="touch-reveal text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100"
+                        onClick={() => onDelete(b)}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </Hint>
+                  </li>
+                </ContextMenuTrigger>
+                <ContextMenuContent className="w-44">
+                  <ContextMenuItem variant="destructive" onSelect={() => onDelete(b)}>
+                    <Trash2 />
+                    Delete session
+                  </ContextMenuItem>
+                </ContextMenuContent>
+              </ContextMenu>
+            );
+          })}
+        </ul>
       </CardContent>
     </Card>
   );
