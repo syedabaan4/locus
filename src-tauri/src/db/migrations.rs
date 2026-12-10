@@ -1,0 +1,288 @@
+use rusqlite::{params, Connection};
+
+const LATEST_VERSION: i64 = 1;
+
+pub fn run_migrations(conn: &Connection) -> Result<(), String> {
+    let current_version: i64 = conn
+        .query_row("PRAGMA user_version;", [], |row| row.get(0))
+        .map_err(|e| format!("Failed reading schema version: {e}"))?;
+
+    if current_version < 1 {
+        migrate_v1(conn)?;
+        seed_defaults(conn)?;
+        conn.execute(&format!("PRAGMA user_version = {LATEST_VERSION};"), [])
+            .map_err(|e| format!("Failed updating user_version: {e}"))?;
+    }
+
+    Ok(())
+}
+
+fn migrate_v1(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS presets (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            mode TEXT NOT NULL CHECK (mode IN ('pomodoro', 'free')),
+            focus_sec INTEGER NOT NULL,
+            short_break_sec INTEGER NOT NULL,
+            long_break_sec INTEGER NOT NULL,
+            rounds_before_long INTEGER NOT NULL DEFAULT 4,
+            allow_overtime INTEGER NOT NULL DEFAULT 1,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            sort_order INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS tasks (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            notes TEXT,
+            tag TEXT,
+            estimated_sec INTEGER,
+            status TEXT NOT NULL CHECK (status IN ('today', 'backlog', 'done', 'archived')),
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at_utc INTEGER NOT NULL,
+            completed_at_utc INTEGER
+        );
+
+        CREATE TABLE IF NOT EXISTS sessions (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL CHECK (kind IN ('focus', 'short_break', 'long_break')),
+            mode TEXT NOT NULL CHECK (mode IN ('pomodoro', 'free')),
+            preset_id TEXT REFERENCES presets(id) ON DELETE SET NULL,
+            cycle_group_id TEXT,
+            round_index INTEGER,
+            planned_sec INTEGER,
+            active_sec INTEGER NOT NULL,
+            overtime_sec INTEGER NOT NULL DEFAULT 0,
+            paused_sec INTEGER NOT NULL DEFAULT 0,
+            pause_count INTEGER NOT NULL DEFAULT 0,
+            idle_trimmed_sec INTEGER NOT NULL DEFAULT 0,
+            outcome TEXT NOT NULL CHECK (outcome IN ('completed', 'extended', 'abandoned', 'skipped')),
+            subjective_feel INTEGER CHECK (subjective_feel IN (1, 2, 3)),
+            quality_score REAL,
+            deep_sec INTEGER NOT NULL DEFAULT 0,
+            longest_span_sec INTEGER NOT NULL DEFAULT 0,
+            context_switches INTEGER NOT NULL DEFAULT 0,
+            started_at_utc INTEGER NOT NULL,
+            ended_at_utc INTEGER NOT NULL,
+            local_date TEXT NOT NULL,
+            local_hour INTEGER NOT NULL,
+            local_dow INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS session_segments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+            segment_type TEXT NOT NULL CHECK (segment_type IN ('active', 'paused', 'idle', 'overtime')),
+            started_at_utc INTEGER NOT NULL,
+            ended_at_utc INTEGER NOT NULL,
+            duration_sec INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS activity_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            app_exe TEXT NOT NULL,
+            app_name TEXT NOT NULL,
+            title_hint TEXT,
+            classification TEXT NOT NULL CHECK (classification IN ('focused', 'neutral', 'distracting')),
+            started_at_utc INTEGER NOT NULL,
+            duration_sec INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS app_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            app_exe TEXT NOT NULL,
+            title_pattern TEXT,
+            display_label TEXT,
+            classification TEXT NOT NULL CHECK (classification IN ('focused', 'neutral', 'distracting')),
+            priority INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS active_checkpoint (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            state_json TEXT NOT NULL,
+            updated_at_utc INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS daily_rollups (
+            local_date TEXT PRIMARY KEY,
+            focus_sec INTEGER NOT NULL DEFAULT 0,
+            deep_sec INTEGER NOT NULL DEFAULT 0,
+            break_sec INTEGER NOT NULL DEFAULT 0,
+            sessions_completed INTEGER NOT NULL DEFAULT 0,
+            sessions_abandoned INTEGER NOT NULL DEFAULT 0,
+            avg_quality REAL,
+            first_session_minute_of_day INTEGER,
+            distracted_sec INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sessions_date ON sessions(local_date, kind);
+        CREATE INDEX IF NOT EXISTS idx_sessions_dow_hour ON sessions(local_dow, local_hour) WHERE kind = 'focus';
+        CREATE INDEX IF NOT EXISTS idx_segments_task ON session_segments(task_id);
+        CREATE INDEX IF NOT EXISTS idx_segments_session ON session_segments(session_id);
+        CREATE INDEX IF NOT EXISTS idx_activity_session ON activity_events(session_id);
+        ",
+    )
+    .map_err(|e| format!("Failed running v1 migration: {e}"))?;
+    Ok(())
+}
+
+fn seed_defaults(conn: &Connection) -> Result<(), String> {
+    let presets = [
+        ("preset_free", "Free Focus", "free", 0, 300, 900, 4, 0, 0, 0),
+        (
+            "preset_25_5",
+            "25 min focus, 5 break",
+            "pomodoro",
+            1500,
+            300,
+            900,
+            4,
+            1,
+            1,
+            1,
+        ),
+        (
+            "preset_50_10",
+            "50 min focus, 10 break",
+            "pomodoro",
+            3000,
+            600,
+            1200,
+            4,
+            1,
+            0,
+            2,
+        ),
+        (
+            "preset_90_20",
+            "90 min focus, 20 break",
+            "pomodoro",
+            5400,
+            1200,
+            1800,
+            2,
+            1,
+            0,
+            3,
+        ),
+    ];
+
+    for (id, name, mode, focus_sec, short_break, long_break, rounds, overtime, is_def, sort_order) in
+        presets
+    {
+        conn.execute(
+            "
+            INSERT OR IGNORE INTO presets (
+                id, name, mode, focus_sec, short_break_sec, long_break_sec,
+                rounds_before_long, allow_overtime, is_default, sort_order
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ",
+            params![
+                id,
+                name,
+                mode,
+                focus_sec,
+                short_break,
+                long_break,
+                rounds,
+                overtime,
+                is_def,
+                sort_order
+            ],
+        )
+        .map_err(|e| format!("Failed seeding preset {id}: {e}"))?;
+    }
+
+    let settings = [
+        ("app_tracking_enabled", "true"),
+        ("privacy_mode", "false"),
+        ("gentle_overtime", "true"),
+        ("idle_threshold_sec", "300"),
+        ("fullscreen_behavior", "\"hide\""),
+        ("sound_enabled", "true"),
+        ("sound_volume", "0.65"),
+        ("pill_offset_x", "0"),
+        ("global_hotkey_start_pause", "\"Ctrl+Alt+S\""),
+        ("global_hotkey_toggle_popover", "\"Ctrl+Alt+L\""),
+        ("autostart_enabled", "false"),
+    ];
+
+    for (k, v) in settings {
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
+            params![k, v],
+        )
+        .map_err(|e| format!("Failed seeding setting {k}: {e}"))?;
+    }
+
+    let rule_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM app_rules", [], |row| row.get(0))
+        .unwrap_or(0);
+
+    if rule_count == 0 {
+        let default_rules: &[(&str, Option<&str>, Option<&str>, &str, i64)] = &[
+            // Browsers: title-level classification rules (higher priority than fallback)
+            ("*", Some(r"(?i)\b(claude|chatgpt|anthropic|openai)\b"), Some("AI Workspace"), "focused", 90),
+            ("*", Some(r"(?i)\b(github|gitlab|vercel|linear|jira|localhost|127\.0\.0\.1)\b"), Some("Dev Tools"), "focused", 85),
+            ("*", Some(r"(?i)\b(figma|notion|obsidian|google docs|docs\.google|sheets\.google)\b"), Some("Docs & Design"), "focused", 80),
+            ("*", Some(r"(?i)\b(youtube|netflix|twitch|tiktok)\b"), Some("Video / Stream"), "distracting", 95),
+            ("*", Some(r"(?i)(twitter|x\.com|reddit|instagram|facebook|threads)"), Some("Social Feed"), "distracting", 95),
+            // Focused native apps
+            ("code.exe", None, Some("VS Code"), "focused", 50),
+            ("cursor.exe", None, Some("Cursor"), "focused", 50),
+            ("zed.exe", None, Some("Zed"), "focused", 50),
+            ("idea64.exe", None, Some("IntelliJ IDEA"), "focused", 50),
+            ("rustrover64.exe", None, Some("RustRover"), "focused", 50),
+            ("pycharm64.exe", None, Some("PyCharm"), "focused", 50),
+            ("webstorm64.exe", None, Some("WebStorm"), "focused", 50),
+            ("devenv.exe", None, Some("Visual Studio"), "focused", 50),
+            ("windowsterminal.exe", None, Some("Windows Terminal"), "focused", 50),
+            ("powershell.exe", None, Some("PowerShell"), "focused", 50),
+            ("pwsh.exe", None, Some("PowerShell"), "focused", 50),
+            ("obsidian.exe", None, Some("Obsidian"), "focused", 50),
+            ("figma.exe", None, Some("Figma"), "focused", 50),
+            ("notion.exe", None, Some("Notion"), "focused", 50),
+            ("excel.exe", None, Some("Excel"), "focused", 50),
+            ("winword.exe", None, Some("Word"), "focused", 50),
+            ("claude.exe", None, Some("Claude"), "focused", 50),
+            // Neutral communication / OS utilities
+            ("slack.exe", None, Some("Slack"), "neutral", 40),
+            ("ms-teams.exe", None, Some("Teams"), "neutral", 40),
+            ("teams.exe", None, Some("Teams"), "neutral", 40),
+            ("olk.exe", None, Some("Outlook"), "neutral", 40),
+            ("outlook.exe", None, Some("Outlook"), "neutral", 40),
+            ("explorer.exe", None, Some("File Explorer"), "neutral", 40),
+            ("chrome.exe", None, Some("Chrome"), "neutral", 10),
+            ("msedge.exe", None, Some("Edge"), "neutral", 10),
+            ("firefox.exe", None, Some("Firefox"), "neutral", 10),
+            ("brave.exe", None, Some("Brave"), "neutral", 10),
+            ("arc.exe", None, Some("Arc"), "neutral", 10),
+            // Distracting apps
+            ("discord.exe", None, Some("Discord"), "distracting", 45),
+            ("steam.exe", None, Some("Steam"), "distracting", 55),
+            ("spotify.exe", None, Some("Spotify"), "neutral", 35),
+        ];
+
+        for (exe, pat, label, class, prio) in default_rules {
+            conn.execute(
+                "
+                INSERT INTO app_rules (app_exe, title_pattern, display_label, classification, priority)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                ",
+                params![exe, pat, label, class, prio],
+            )
+            .map_err(|e| format!("Failed seeding app rule {exe}: {e}"))?;
+        }
+    }
+
+    Ok(())
+}

@@ -1,0 +1,237 @@
+use crate::db::queries::{
+    classify_window, create_task, get_presets, list_app_rules, parse_task_inline_estimate,
+    set_session_subjective_feel,
+};
+use crate::db::Database;
+use crate::engine::analytics::{
+    compute_session_stats, get_daily_analytics, get_monthly_analytics, get_weekly_analytics,
+    DEEP_SPAN_MIN_SEC,
+};
+use crate::engine::insights::{compute_kaplan_meier, get_pattern_analytics};
+use crate::engine::timer::{TimerEngine, TimerSideEffect};
+use crate::models::{ActivityEventRecord, SessionSegmentRecord, TimerPhase};
+use chrono::{Duration, Local};
+
+#[test]
+fn task_inline_estimate_parser_handles_rounds_minutes_and_hours() {
+    assert_eq!(
+        parse_task_inline_estimate("Write API spec ~2", 1500),
+        ("Write API spec".to_string(), Some(3000))
+    );
+    assert_eq!(
+        parse_task_inline_estimate("Fix auth bug ~45m", 1500),
+        ("Fix auth bug".to_string(), Some(2700))
+    );
+    assert_eq!(
+        parse_task_inline_estimate("Deep refactor ~1.5h", 1500),
+        ("Deep refactor".to_string(), Some(5400))
+    );
+    assert_eq!(
+        parse_task_inline_estimate("Plain task title", 1500),
+        ("Plain task title".to_string(), None)
+    );
+}
+
+#[test]
+fn app_rule_classification_matches_browser_titles_before_browser_fallback() {
+    let db = Database::open_in_memory().unwrap();
+    let rules = list_app_rules(&db).unwrap();
+
+    let (name_gh, cls_gh, _) =
+        classify_window(&rules, "chrome.exe", "Pull Request #42 · GitHub - Google Chrome");
+    assert_eq!(cls_gh, "focused");
+    assert_eq!(name_gh, "Dev Tools");
+
+    let (name_yt, cls_yt, _) =
+        classify_window(&rules, "msedge.exe", "Lo-fi Beats - YouTube - Microsoft Edge");
+    assert_eq!(cls_yt, "distracting");
+    assert_eq!(name_yt, "Video / Stream");
+
+    let (name_code, cls_code, _) = classify_window(&rules, "code.exe", "lib.rs - Visual Studio Code");
+    assert_eq!(cls_code, "focused");
+    assert_eq!(name_code, "VS Code");
+}
+
+#[test]
+fn timer_gentle_overtime_and_task_switching_commits_segments_and_rollups() {
+    let db = Database::open_in_memory().unwrap();
+    let t1 = create_task(&db, "Build backend ~2", Some("core".into()), None, None).unwrap();
+    let t2 = create_task(&db, "Write tests ~30m", Some("qa".into()), None, None).unwrap();
+
+    let mut engine = TimerEngine::new(&db).unwrap();
+    let presets = get_presets(&db).unwrap();
+    let pomo = presets.iter().find(|p| p.id == "preset_25_5").unwrap().clone();
+    engine.preset = pomo;
+
+    let t0_utc = chrono::Utc::now().timestamp() - 2000;
+    let fx = engine
+        .start_focus(&db, None, Some(t1.id.clone()), 1_000, t0_utc)
+        .unwrap();
+    assert!(fx.contains(&TimerSideEffect::PhaseChanged(TimerPhase::RunningFocus)));
+
+    // Switch tasks at +600s
+    engine
+        .set_active_task(&db, Some(t2.id.clone()), t0_utc + 600)
+        .unwrap();
+
+    // Simulate foreground activity
+    engine.on_foreground_change("code.exe", "timer.rs - VS Code", 1_000, t0_utc);
+    engine.on_foreground_change("code.exe", "timer.rs - VS Code", 1_501_000, t0_utc + 1500);
+
+    // Tick at exact 1500s mark -> enters Gentle Overtime
+    let tick_fx = engine.tick(&db, 1_501_000, t0_utc + 1500, 0).unwrap();
+    assert_eq!(engine.phase, TimerPhase::OvertimeFocus);
+    assert!(tick_fx.contains(&TimerSideEffect::Chime("focus_done".to_string())));
+
+    // Run 300s of overtime, then transition to break
+    let brk_fx = engine
+        .transition_overtime_to_break(&db, 1_801_000, t0_utc + 1800)
+        .unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningBreak);
+    assert!(brk_fx.contains(&TimerSideEffect::PhaseChanged(TimerPhase::RunningBreak)));
+
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
+    assert_eq!(daily.total_focus_sec, 1800);
+    assert_eq!(daily.extended_count, 1);
+    assert_eq!(daily.completed_count, 1);
+    assert_eq!(daily.task_allocations.len(), 2);
+}
+
+#[test]
+fn timer_unbiased_clock_ignores_sleep_and_prompts_when_away_long() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    let t0_utc = chrono::Utc::now().timestamp() - 1000;
+
+    engine.start_focus(&db, None, None, 10_000, t0_utc).unwrap();
+
+    // 120s active before sleep
+    engine.on_power_suspend_or_lock(&db, 130_000, t0_utc + 120);
+    assert_eq!(engine.phase, TimerPhase::Paused);
+
+    // 600s wall-clock elapsed during sleep, unbiased clock stays at 130_000!
+    engine.on_power_resume_or_unlock(&db, 130_000, t0_utc + 720);
+    assert_eq!(engine.phase, TimerPhase::AwayPrompt);
+
+    let snap = engine.snapshot(130_000, t0_utc + 720);
+    assert_eq!(snap.away_sec, 600);
+
+    // User picks "keep_pre_lock": commits exact 120s pre-lock focus without inflating by 600s sleep
+    engine
+        .resolve_away(&db, "keep_pre_lock", 130_000, t0_utc + 720)
+        .unwrap();
+    assert_eq!(engine.phase, TimerPhase::Idle);
+
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
+    assert_eq!(daily.total_focus_sec, 120);
+}
+
+#[test]
+fn focus_quality_and_deep_span_calculations_work_with_and_without_tracking() {
+    let segs = vec![SessionSegmentRecord {
+        id: None,
+        session_id: "s1".into(),
+        task_id: None,
+        segment_type: "active".into(),
+        started_at_utc: 0,
+        ended_at_utc: 1500,
+        duration_sec: 1500,
+    }];
+    let acts = vec![
+        ActivityEventRecord {
+            id: None,
+            session_id: "s1".into(),
+            app_exe: "code.exe".into(),
+            app_name: "VS Code".into(),
+            title_hint: None,
+            classification: "focused".into(),
+            started_at_utc: 0,
+            duration_sec: 1300,
+        },
+        ActivityEventRecord {
+            id: None,
+            session_id: "s1".into(),
+            app_exe: "youtube".into(),
+            app_name: "YouTube".into(),
+            title_hint: None,
+            classification: "distracting".into(),
+            started_at_utc: 1300,
+            duration_sec: 200,
+        },
+    ];
+
+    let tracked = compute_session_stats(Some(1500), 1500, 0, 0, "completed", None, &segs, &acts);
+    assert!(tracked.breakdown.used_app_tracking);
+    assert_eq!(tracked.longest_span_sec, 1300);
+    assert_eq!(tracked.deep_sec, 1300);
+    assert_eq!(tracked.context_switches, 1);
+    assert!(tracked.breakdown.score > 80.0 && tracked.breakdown.score < 98.0);
+
+    // Without app tracking (tracking disabled)
+    let untracked =
+        compute_session_stats(Some(1500), 1500, 0, 0, "completed", Some(3), &segs, &[]);
+    assert!(!untracked.breakdown.used_app_tracking);
+    assert_eq!(untracked.deep_sec, 1500);
+    assert_eq!(untracked.breakdown.score, 100.0);
+    assert!(DEEP_SPAN_MIN_SEC == 1200);
+}
+
+#[test]
+fn kaplan_meier_and_pattern_analytics_gate_properly_and_compute_metrics() {
+    let samples = vec![
+        (15, true),
+        (25, false),
+        (25, false),
+        (30, true),
+        (45, false),
+        (50, false),
+    ];
+    let curve = compute_kaplan_meier(&samples);
+    assert!(!curve.is_empty());
+    let p15 = curve.iter().find(|p| p.minute == 15).unwrap();
+    assert!((p15.survival_prob - (5.0 / 6.0)).abs() < 0.01);
+
+    // Empty / sparse database -> calibrating insight card instead of fake claims
+    let db = Database::open_in_memory().unwrap();
+    let patterns = get_pattern_analytics(&db).unwrap();
+    assert_eq!(patterns.total_focus_sessions, 0);
+    assert_eq!(patterns.insights.len(), 1);
+    assert_eq!(patterns.insights[0].confidence, "calibrating");
+
+    // Weekly and Monthly queries on empty DB succeed cleanly
+    let today = Local::now().date_naive();
+    let week_start = (today - Duration::days(6)).format("%Y-%m-%d").to_string();
+    let ym = today.format("%Y-%m").to_string();
+    let weekly = get_weekly_analytics(&db, &week_start).unwrap();
+    assert_eq!(weekly.days.len(), 7);
+    let monthly = get_monthly_analytics(&db, &ym).unwrap();
+    assert!(!monthly.days.is_empty());
+    let _ = set_session_subjective_feel;
+}
+
+#[test]
+fn idle_guard_prompts_and_trims_idle_time_without_losing_prior_focus() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    engine.settings.idle_threshold_sec = 300;
+    let t0_utc = chrono::Utc::now().timestamp() - 1200;
+
+    engine.start_focus(&db, None, None, 1_000, t0_utc).unwrap();
+
+    // Simulate 900s elapsed, of which the last 300s had no user input
+    let fx = engine.tick(&db, 901_000, t0_utc + 900, 300_000).unwrap();
+    assert_eq!(engine.phase, TimerPhase::AwayPrompt);
+    assert!(fx.contains(&TimerSideEffect::PhaseChanged(TimerPhase::AwayPrompt)));
+
+    // User opts to save pre-away work (trims the 300s idle span -> commits 600s)
+    engine
+        .resolve_away(&db, "keep_pre_lock", 901_000, t0_utc + 900)
+        .unwrap();
+    assert_eq!(engine.phase, TimerPhase::Idle);
+
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
+    assert_eq!(daily.total_focus_sec, 600);
+}

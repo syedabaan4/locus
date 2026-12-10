@@ -1,0 +1,134 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AppRule,
+  AppSettings,
+  DailyAnalytics,
+  MonthlyAnalytics,
+  PatternAnalytics,
+  Preset,
+  TaskItem,
+  TimerSnapshot,
+  TodayActivitySummary,
+  WeeklyAnalytics,
+} from "./types";
+
+export const api = {
+  getTimerState: () => invoke<TimerSnapshot>("get_timer_state"),
+  startFocus: (presetId?: string | null, taskId?: string | null) =>
+    invoke<TimerSnapshot>("start_focus", { presetId: presetId ?? null, taskId: taskId ?? null }),
+  pauseTimer: () => invoke<TimerSnapshot>("pause_timer"),
+  resumeTimer: () => invoke<TimerSnapshot>("resume_timer"),
+  togglePause: () => invoke<TimerSnapshot>("toggle_pause"),
+  stopTimer: () => invoke<TimerSnapshot>("stop_timer"),
+  startBreakNow: () => invoke<TimerSnapshot>("start_break_now"),
+  skipBreak: () => invoke<TimerSnapshot>("skip_break"),
+  resolveAway: (action: "keep_pre_lock" | "resume" | "count_offline") =>
+    invoke<TimerSnapshot>("resolve_away", { action }),
+  selectPreset: (presetId: string) => invoke<TimerSnapshot>("select_preset", { presetId }),
+  setActiveTask: (taskId: string | null) => invoke<TimerSnapshot>("set_active_task", { taskId }),
+  submitSubjectiveFeel: (sessionId: string, feel: 1 | 2 | 3) =>
+    invoke<void>("submit_subjective_feel", { sessionId, feel }),
+  listPresets: () => invoke<Preset[]>("list_presets"),
+  savePreset: (preset: Preset) => invoke<Preset>("save_preset", { preset }),
+  removePreset: (id: string) => invoke<void>("remove_preset", { id }),
+
+  getTasks: (status?: string | null) =>
+    invoke<TaskItem[]>("get_tasks", { status: status ?? null }),
+  addTask: (
+    title: string,
+    tag?: string | null,
+    estimatedSec?: number | null,
+    status?: string | null,
+  ) =>
+    invoke<TaskItem>("add_task", {
+      title,
+      tag: tag ?? null,
+      estimatedSec: estimatedSec ?? null,
+      status: status ?? null,
+    }),
+  editTask: (payload: {
+    id: string;
+    title?: string;
+    notes?: string;
+    tag?: string | null;
+    estimatedSec?: number | null;
+    status?: string;
+  }) => invoke<TaskItem>("edit_task", payload),
+  reorderTaskList: (orderedIds: string[]) => invoke<void>("reorder_task_list", { orderedIds }),
+  removeTask: (id: string) => invoke<void>("remove_task", { id }),
+
+  getTodayActivity: () => invoke<TodayActivitySummary>("get_today_activity"),
+  getDailyView: (date: string) => invoke<DailyAnalytics>("get_daily_view", { date }),
+  getWeeklyView: (weekStart: string) => invoke<WeeklyAnalytics>("get_weekly_view", { weekStart }),
+  getMonthlyView: (yearMonth: string) =>
+    invoke<MonthlyAnalytics>("get_monthly_view", { yearMonth }),
+  getPatternsView: () => invoke<PatternAnalytics>("get_patterns_view"),
+
+  fetchSettings: () => invoke<AppSettings>("fetch_settings"),
+  updateSettings: (settings: AppSettings) => invoke<AppSettings>("update_settings", { settings }),
+  getAppRules: () => invoke<AppRule[]>("get_app_rules"),
+  saveAppRule: (rule: AppRule) => invoke<AppRule>("save_app_rule", { rule }),
+  reclassifyApp: (
+    appExe: string,
+    displayLabel: string | null,
+    classification: "focused" | "neutral" | "distracting",
+  ) => invoke<void>("reclassify_app", { appExe, displayLabel, classification }),
+  removeAppRule: (id: number) => invoke<void>("remove_app_rule", { id }),
+  exportData: (format: "json" | "csv") => invoke<string>("export_data", { format }),
+
+  togglePopover: () => invoke<boolean>("toggle_popover"),
+  hidePopover: () => invoke<void>("hide_popover"),
+  setPillOffset: (offsetX: number, persist: boolean) =>
+    invoke<number>("set_pill_offset", { offsetX, persist }),
+  setPillHitWidth: (width: number) => invoke<void>("set_pill_hit_width", { width }),
+  setPillDragging: (dragging: boolean) => invoke<void>("set_pill_dragging", { dragging }),
+  getDashboardTab: () => invoke<string>("get_dashboard_tab"),
+  openDashboard: (tab?: string | null) =>
+    invoke<void>("open_dashboard", { tab: tab ?? null }),
+};
+
+export function onTimerState(cb: (snap: TimerSnapshot) => void): Promise<UnlistenFn> {
+  return listen<TimerSnapshot>("locus:timer-state", (e) => cb(e.payload));
+}
+
+export function onChime(cb: (kind: string) => void): Promise<UnlistenFn> {
+  return listen<string>("locus:chime", (e) => cb(e.payload));
+}
+
+export function onTasksChanged(cb: () => void): Promise<UnlistenFn> {
+  return listen("locus:tasks-changed", () => cb());
+}
+
+export function onActivityChanged(cb: () => void): Promise<UnlistenFn> {
+  return listen("locus:activity-changed", () => cb());
+}
+
+export function onSettingsChanged(cb: (s: AppSettings) => void): Promise<UnlistenFn> {
+  return listen<AppSettings>("locus:settings-changed", (e) => cb(e.payload));
+}
+
+export interface PopoverVisibilityEvent {
+  open: boolean;
+  instant: boolean;
+}
+
+export function onPopoverVisibility(
+  cb: (ev: PopoverVisibilityEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<PopoverVisibilityEvent | boolean>("locus:popover-visibility", (e) => {
+    if (typeof e.payload === "boolean") {
+      cb({ open: e.payload, instant: false });
+    } else {
+      cb(e.payload);
+    }
+  });
+}
+
+export function onPillHover(cb: (hovered: boolean) => void): Promise<UnlistenFn> {
+  return listen<boolean>("locus:pill-hover", (e) => cb(e.payload));
+}
+
+export function onDashboardTab(cb: (tab: string) => void): Promise<UnlistenFn> {
+  return listen<string>("locus:dashboard-tab", (e) => cb(e.payload));
+}

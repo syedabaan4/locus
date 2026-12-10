@@ -1,0 +1,1154 @@
+use crate::db::Database;
+use crate::models::{
+    ActivityEventRecord, AppRule, AppSettings, Preset, SessionRecord, SessionSegmentRecord,
+    TaskItem, TodayActivitySummary, TodayAppBreakdown,
+};
+use chrono::{Datelike, Local, TimeZone};
+use regex::Regex;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+pub fn get_presets(db: &Database) -> Result<Vec<Preset>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "
+                SELECT id, name, mode, focus_sec, short_break_sec, long_break_sec,
+                       rounds_before_long, allow_overtime, is_default, sort_order
+                FROM presets
+                ORDER BY sort_order ASC, name ASC
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(Preset {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    mode: row.get(2)?,
+                    focus_sec: row.get(3)?,
+                    short_break_sec: row.get(4)?,
+                    long_break_sec: row.get(5)?,
+                    rounds_before_long: row.get(6)?,
+                    allow_overtime: row.get::<_, i64>(7)? != 0,
+                    is_default: row.get::<_, i64>(8)? != 0,
+                    sort_order: row.get(9)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    })
+}
+
+pub fn get_preset_by_id(db: &Database, id: &str) -> Result<Option<Preset>, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "
+            SELECT id, name, mode, focus_sec, short_break_sec, long_break_sec,
+                   rounds_before_long, allow_overtime, is_default, sort_order
+            FROM presets
+            WHERE id = ?1
+            ",
+            params![id],
+            |row| {
+                Ok(Preset {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    mode: row.get(2)?,
+                    focus_sec: row.get(3)?,
+                    short_break_sec: row.get(4)?,
+                    long_break_sec: row.get(5)?,
+                    rounds_before_long: row.get(6)?,
+                    allow_overtime: row.get::<_, i64>(7)? != 0,
+                    is_default: row.get::<_, i64>(8)? != 0,
+                    sort_order: row.get(9)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    })
+}
+
+pub fn get_default_preset(db: &Database) -> Result<Preset, String> {
+    let presets = get_presets(db)?;
+    presets
+        .iter()
+        .find(|p| p.is_default)
+        .cloned()
+        .or_else(|| presets.into_iter().next())
+        .ok_or_else(|| "No presets found in database".to_string())
+}
+
+pub fn upsert_preset(db: &Database, preset: Preset) -> Result<Preset, String> {
+    db.with_conn(|conn| {
+        let id = if preset.id.trim().is_empty() {
+            format!("preset_{}", Uuid::new_v4().simple())
+        } else {
+            preset.id.clone()
+        };
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        if preset.is_default {
+            tx.execute("UPDATE presets SET is_default = 0", [])
+                .map_err(|e| e.to_string())?;
+        }
+        tx.execute(
+            "
+            INSERT INTO presets (
+                id, name, mode, focus_sec, short_break_sec, long_break_sec,
+                rounds_before_long, allow_overtime, is_default, sort_order
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                mode = excluded.mode,
+                focus_sec = excluded.focus_sec,
+                short_break_sec = excluded.short_break_sec,
+                long_break_sec = excluded.long_break_sec,
+                rounds_before_long = excluded.rounds_before_long,
+                allow_overtime = excluded.allow_overtime,
+                is_default = excluded.is_default,
+                sort_order = excluded.sort_order
+            ",
+            params![
+                id,
+                preset.name,
+                preset.mode,
+                preset.focus_sec,
+                preset.short_break_sec,
+                preset.long_break_sec,
+                preset.rounds_before_long,
+                if preset.allow_overtime { 1 } else { 0 },
+                if preset.is_default { 1 } else { 0 },
+                preset.sort_order,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(Preset { id, ..preset })
+    })
+}
+
+pub fn delete_preset(db: &Database, id: &str) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute("DELETE FROM presets WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn list_tasks(db: &Database, status: Option<&str>) -> Result<Vec<TaskItem>, String> {
+    db.with_conn(|conn| {
+        let sql = if status.is_some() {
+            "
+            SELECT t.id, t.title, t.notes, t.tag, t.estimated_sec,
+                   COALESCE((
+                       SELECT SUM(s.duration_sec)
+                       FROM session_segments s
+                       WHERE s.task_id = t.id AND s.segment_type IN ('active', 'overtime')
+                   ), 0) AS tracked_sec,
+                   t.status, t.sort_order, t.created_at_utc, t.completed_at_utc
+            FROM tasks t
+            WHERE t.status = ?1
+            ORDER BY t.sort_order ASC, t.created_at_utc DESC
+            "
+        } else {
+            "
+            SELECT t.id, t.title, t.notes, t.tag, t.estimated_sec,
+                   COALESCE((
+                       SELECT SUM(s.duration_sec)
+                       FROM session_segments s
+                       WHERE s.task_id = t.id AND s.segment_type IN ('active', 'overtime')
+                   ), 0) AS tracked_sec,
+                   t.status, t.sort_order, t.created_at_utc, t.completed_at_utc
+            FROM tasks t
+            WHERE t.status != 'archived'
+            ORDER BY CASE t.status WHEN 'today' THEN 0 WHEN 'backlog' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
+                     t.sort_order ASC, t.created_at_utc DESC
+            "
+        };
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let map_row = |row: &rusqlite::Row| {
+            Ok(TaskItem {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                notes: row.get(2)?,
+                tag: row.get(3)?,
+                estimated_sec: row.get(4)?,
+                tracked_sec: row.get(5)?,
+                status: row.get(6)?,
+                sort_order: row.get(7)?,
+                created_at_utc: row.get(8)?,
+                completed_at_utc: row.get(9)?,
+            })
+        };
+
+        let mut out = Vec::new();
+        if let Some(st) = status {
+            let rows = stmt.query_map(params![st], map_row).map_err(|e| e.to_string())?;
+            for r in rows {
+                out.push(r.map_err(|e| e.to_string())?);
+            }
+        } else {
+            let rows = stmt.query_map([], map_row).map_err(|e| e.to_string())?;
+            for r in rows {
+                out.push(r.map_err(|e| e.to_string())?);
+            }
+        }
+        Ok(out)
+    })
+}
+
+pub fn get_task_by_id(db: &Database, id: &str) -> Result<Option<TaskItem>, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "
+            SELECT t.id, t.title, t.notes, t.tag, t.estimated_sec,
+                   COALESCE((
+                       SELECT SUM(s.duration_sec)
+                       FROM session_segments s
+                       WHERE s.task_id = t.id AND s.segment_type IN ('active', 'overtime')
+                   ), 0) AS tracked_sec,
+                   t.status, t.sort_order, t.created_at_utc, t.completed_at_utc
+            FROM tasks t
+            WHERE t.id = ?1
+            ",
+            params![id],
+            |row| {
+                Ok(TaskItem {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    notes: row.get(2)?,
+                    tag: row.get(3)?,
+                    estimated_sec: row.get(4)?,
+                    tracked_sec: row.get(5)?,
+                    status: row.get(6)?,
+                    sort_order: row.get(7)?,
+                    created_at_utc: row.get(8)?,
+                    completed_at_utc: row.get(9)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    })
+}
+
+/// Parses inline estimate shorthand such as `Write API spec ~2` (rounds * default focus_sec)
+/// or `Write API spec ~45m` / `~1.5h`, returning `(clean_title, estimated_sec)`.
+pub fn parse_task_inline_estimate(raw_title: &str, default_focus_sec: i64) -> (String, Option<i64>) {
+    let re = Regex::new(r"(?i)\s~(\d+(?:\.\d+)?)\s*(h|hr|hrs|m|min|mins|r)?\s*$").unwrap();
+    if let Some(caps) = re.captures(raw_title) {
+        let num: f64 = caps
+            .get(1)
+            .and_then(|m| m.as_str().parse().ok())
+            .unwrap_or(0.0);
+        let unit = caps
+            .get(2)
+            .map(|m| m.as_str().to_lowercase())
+            .unwrap_or_default();
+        let sec = match unit.as_str() {
+            "h" | "hr" | "hrs" => (num * 3600.0).round() as i64,
+            "m" | "min" | "mins" => (num * 60.0).round() as i64,
+            _ => {
+                let round_len = if default_focus_sec > 0 {
+                    default_focus_sec
+                } else {
+                    1500
+                };
+                (num * round_len as f64).round() as i64
+            }
+        };
+        let clean = re.replace(raw_title, "").trim().to_string();
+        if !clean.is_empty() && sec > 0 {
+            return (clean, Some(sec));
+        }
+    }
+    (raw_title.trim().to_string(), None)
+}
+
+pub fn create_task(
+    db: &Database,
+    raw_title: &str,
+    tag: Option<String>,
+    estimated_sec_override: Option<i64>,
+    status: Option<String>,
+) -> Result<TaskItem, String> {
+    let default_preset = get_default_preset(db)?;
+    let (clean_title, parsed_est) =
+        parse_task_inline_estimate(raw_title, default_preset.focus_sec);
+    let est = estimated_sec_override.or(parsed_est);
+    let st = status.unwrap_or_else(|| "today".to_string());
+    let now = chrono::Utc::now().timestamp();
+    let id = format!("task_{}", Uuid::new_v4().simple());
+
+    db.with_conn(|conn| {
+        let max_order: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(sort_order), -1) FROM tasks WHERE status = ?1",
+                params![&st],
+                |row| row.get(0),
+            )
+            .unwrap_or(-1);
+        let next_order = max_order + 1;
+        conn.execute(
+            "
+            INSERT INTO tasks (id, title, notes, tag, estimated_sec, status, sort_order, created_at_utc, completed_at_utc)
+            VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, NULL)
+            ",
+            params![&id, &clean_title, &tag, est, &st, next_order, now],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(TaskItem {
+            id,
+            title: clean_title,
+            notes: None,
+            tag,
+            estimated_sec: est,
+            tracked_sec: 0,
+            status: st,
+            sort_order: next_order,
+            created_at_utc: now,
+            completed_at_utc: None,
+        })
+    })
+}
+
+pub fn update_task(
+    db: &Database,
+    id: &str,
+    title: Option<String>,
+    notes: Option<String>,
+    tag: Option<Option<String>>,
+    estimated_sec: Option<Option<i64>>,
+    status: Option<String>,
+) -> Result<TaskItem, String> {
+    let existing = get_task_by_id(db, id)?.ok_or_else(|| format!("Task not found: {id}"))?;
+    let new_title = title.unwrap_or(existing.title);
+    let new_notes = notes.or(existing.notes);
+    let new_tag = tag.unwrap_or(existing.tag);
+    let new_est = estimated_sec.unwrap_or(existing.estimated_sec);
+    let new_status = status.unwrap_or(existing.status);
+    let completed_at = if new_status == "done" {
+        existing
+            .completed_at_utc
+            .or_else(|| Some(chrono::Utc::now().timestamp()))
+    } else {
+        None
+    };
+
+    db.with_conn(|conn| {
+        conn.execute(
+            "
+            UPDATE tasks
+            SET title = ?2, notes = ?3, tag = ?4, estimated_sec = ?5, status = ?6, completed_at_utc = ?7
+            WHERE id = ?1
+            ",
+            params![id, new_title, new_notes, new_tag, new_est, new_status, completed_at],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
+
+    get_task_by_id(db, id)?.ok_or_else(|| "Task disappeared after update".to_string())
+}
+
+pub fn reorder_tasks(db: &Database, ordered_ids: &[String]) -> Result<(), String> {
+    db.with_conn(|conn| {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for (idx, id) in ordered_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE tasks SET sort_order = ?2 WHERE id = ?1",
+                params![id, idx as i64],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn delete_task(db: &Database, id: &str) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute("DELETE FROM tasks WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn get_settings(db: &Database) -> Result<AppSettings, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM settings")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for r in rows {
+            let (k, v) = r.map_err(|e| e.to_string())?;
+            map.insert(k, v);
+        }
+        let mut s = AppSettings::default();
+        if let Some(v) = map.get("app_tracking_enabled") {
+            if let Ok(b) = serde_json::from_str(v) {
+                s.app_tracking_enabled = b;
+            }
+        }
+        if let Some(v) = map.get("privacy_mode") {
+            if let Ok(b) = serde_json::from_str(v) {
+                s.privacy_mode = b;
+            }
+        }
+        if let Some(v) = map.get("gentle_overtime") {
+            if let Ok(b) = serde_json::from_str(v) {
+                s.gentle_overtime = b;
+            }
+        }
+        if let Some(v) = map.get("idle_threshold_sec") {
+            if let Ok(n) = serde_json::from_str(v) {
+                s.idle_threshold_sec = n;
+            }
+        }
+        if let Some(v) = map.get("fullscreen_behavior") {
+            if let Ok(str_v) = serde_json::from_str(v) {
+                s.fullscreen_behavior = str_v;
+            }
+        }
+        if let Some(v) = map.get("sound_enabled") {
+            if let Ok(b) = serde_json::from_str(v) {
+                s.sound_enabled = b;
+            }
+        }
+        if let Some(v) = map.get("sound_volume") {
+            if let Ok(n) = serde_json::from_str(v) {
+                s.sound_volume = n;
+            }
+        }
+        if let Some(v) = map.get("pill_offset_x") {
+            if let Ok(n) = serde_json::from_str(v) {
+                s.pill_offset_x = n;
+            }
+        }
+        if let Some(v) = map.get("global_hotkey_start_pause") {
+            if let Ok(str_v) = serde_json::from_str(v) {
+                s.global_hotkey_start_pause = str_v;
+            }
+        }
+        if let Some(v) = map.get("global_hotkey_toggle_popover") {
+            if let Ok(str_v) = serde_json::from_str(v) {
+                s.global_hotkey_toggle_popover = str_v;
+            }
+        }
+        if let Some(v) = map.get("autostart_enabled") {
+            if let Ok(b) = serde_json::from_str(v) {
+                s.autostart_enabled = b;
+            }
+        }
+        Ok(s)
+    })
+}
+
+pub fn save_settings(db: &Database, s: &AppSettings) -> Result<(), String> {
+    let pairs = [
+        ("app_tracking_enabled", serde_json::to_string(&s.app_tracking_enabled).unwrap()),
+        ("privacy_mode", serde_json::to_string(&s.privacy_mode).unwrap()),
+        ("gentle_overtime", serde_json::to_string(&s.gentle_overtime).unwrap()),
+        ("idle_threshold_sec", serde_json::to_string(&s.idle_threshold_sec).unwrap()),
+        ("fullscreen_behavior", serde_json::to_string(&s.fullscreen_behavior).unwrap()),
+        ("sound_enabled", serde_json::to_string(&s.sound_enabled).unwrap()),
+        ("sound_volume", serde_json::to_string(&s.sound_volume).unwrap()),
+        ("pill_offset_x", serde_json::to_string(&s.pill_offset_x).unwrap()),
+        ("global_hotkey_start_pause", serde_json::to_string(&s.global_hotkey_start_pause).unwrap()),
+        ("global_hotkey_toggle_popover", serde_json::to_string(&s.global_hotkey_toggle_popover).unwrap()),
+        ("autostart_enabled", serde_json::to_string(&s.autostart_enabled).unwrap()),
+    ];
+    db.with_conn(|conn| {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for (k, v) in &pairs {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![k, v],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn list_app_rules(db: &Database) -> Result<Vec<AppRule>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "
+                SELECT id, app_exe, title_pattern, display_label, classification, priority
+                FROM app_rules
+                ORDER BY priority DESC, id ASC
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(AppRule {
+                    id: row.get(0)?,
+                    app_exe: row.get(1)?,
+                    title_pattern: row.get(2)?,
+                    display_label: row.get(3)?,
+                    classification: row.get(4)?,
+                    priority: row.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    })
+}
+
+pub fn upsert_app_rule(db: &Database, rule: AppRule) -> Result<AppRule, String> {
+    let exe = rule.app_exe.trim().to_lowercase();
+    if let Some(ref pat) = rule.title_pattern {
+        if !pat.is_empty() {
+            Regex::new(pat).map_err(|e| format!("Invalid title regex: {e}"))?;
+        }
+    }
+    db.with_conn(|conn| {
+        if rule.id > 0 {
+            conn.execute(
+                "
+                UPDATE app_rules
+                SET app_exe = ?2, title_pattern = ?3, display_label = ?4, classification = ?5, priority = ?6
+                WHERE id = ?1
+                ",
+                params![
+                    rule.id,
+                    exe,
+                    rule.title_pattern,
+                    rule.display_label,
+                    rule.classification,
+                    rule.priority
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(AppRule { app_exe: exe, ..rule })
+        } else {
+            conn.execute(
+                "
+                INSERT INTO app_rules (app_exe, title_pattern, display_label, classification, priority)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                ",
+                params![
+                    exe,
+                    rule.title_pattern,
+                    rule.display_label,
+                    rule.classification,
+                    rule.priority
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let id = conn.last_insert_rowid();
+            Ok(AppRule {
+                id,
+                app_exe: exe,
+                ..rule
+            })
+        }
+    })
+}
+
+pub fn set_app_classification(
+    db: &Database,
+    app_exe: &str,
+    display_label: Option<String>,
+    classification: &str,
+) -> Result<(), String> {
+    let exe = app_exe.trim().to_lowercase();
+    db.with_conn(|conn| {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let existing_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM app_rules WHERE app_exe = ?1 AND title_pattern IS NULL LIMIT 1",
+                params![&exe],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if let Some(id) = existing_id {
+            tx.execute(
+                "UPDATE app_rules SET classification = ?2, display_label = COALESCE(?3, display_label) WHERE id = ?1",
+                params![id, classification, display_label],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            tx.execute(
+                "INSERT INTO app_rules (app_exe, title_pattern, display_label, classification, priority) VALUES (?1, NULL, ?2, ?3, 60)",
+                params![&exe, display_label, classification],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        // Also retroactively update today's activity_events for immediate live feedback
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        tx.execute(
+            "
+            UPDATE activity_events
+            SET classification = ?2
+            WHERE app_exe = ?1
+              AND session_id IN (SELECT id FROM sessions WHERE local_date = ?3)
+            ",
+            params![&exe, classification, &today],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn delete_app_rule(db: &Database, id: i64) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute("DELETE FROM app_rules WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn save_checkpoint(db: &Database, state_json: &str) -> Result<(), String> {
+    let now = chrono::Utc::now().timestamp();
+    db.with_conn(|conn| {
+        conn.execute(
+            "
+            INSERT INTO active_checkpoint (id, state_json, updated_at_utc)
+            VALUES (1, ?1, ?2)
+            ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json, updated_at_utc = excluded.updated_at_utc
+            ",
+            params![state_json, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn load_checkpoint(db: &Database) -> Result<Option<(String, i64)>, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT state_json, updated_at_utc FROM active_checkpoint WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    })
+}
+
+pub fn clear_checkpoint(db: &Database) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute("DELETE FROM active_checkpoint WHERE id = 1", [])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+/// Atomically commits a finished session, its segments, its activity events, clears active_checkpoint,
+/// and refreshes the daily_rollups row for `session.local_date` inside a single BEGIN IMMEDIATE transaction.
+pub fn commit_session_tx(
+    db: &Database,
+    session: &SessionRecord,
+    segments: &[SessionSegmentRecord],
+    activities: &[ActivityEventRecord],
+) -> Result<(), String> {
+    db.with_conn(|conn| {
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+
+        tx.execute(
+            "
+            INSERT INTO sessions (
+                id, kind, mode, preset_id, cycle_group_id, round_index, planned_sec,
+                active_sec, overtime_sec, paused_sec, pause_count, idle_trimmed_sec,
+                outcome, subjective_feel, quality_score, deep_sec, longest_span_sec,
+                context_switches, started_at_utc, ended_at_utc, local_date, local_hour, local_dow
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+            ",
+            params![
+                session.id,
+                session.kind,
+                session.mode,
+                session.preset_id,
+                session.cycle_group_id,
+                session.round_index,
+                session.planned_sec,
+                session.active_sec,
+                session.overtime_sec,
+                session.paused_sec,
+                session.pause_count,
+                session.idle_trimmed_sec,
+                session.outcome,
+                session.subjective_feel,
+                session.quality_score,
+                session.deep_sec,
+                session.longest_span_sec,
+                session.context_switches,
+                session.started_at_utc,
+                session.ended_at_utc,
+                session.local_date,
+                session.local_hour,
+                session.local_dow,
+            ],
+        )
+        .map_err(|e| format!("Failed inserting session: {e}"))?;
+
+        for seg in segments {
+            tx.execute(
+                "
+                INSERT INTO session_segments (session_id, task_id, segment_type, started_at_utc, ended_at_utc, duration_sec)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                ",
+                params![
+                    session.id,
+                    seg.task_id,
+                    seg.segment_type,
+                    seg.started_at_utc,
+                    seg.ended_at_utc,
+                    seg.duration_sec,
+                ],
+            )
+            .map_err(|e| format!("Failed inserting segment: {e}"))?;
+        }
+
+        for act in activities {
+            tx.execute(
+                "
+                INSERT INTO activity_events (session_id, app_exe, app_name, title_hint, classification, started_at_utc, duration_sec)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                ",
+                params![
+                    session.id,
+                    act.app_exe,
+                    act.app_name,
+                    act.title_hint,
+                    act.classification,
+                    act.started_at_utc,
+                    act.duration_sec,
+                ],
+            )
+            .map_err(|e| format!("Failed inserting activity event: {e}"))?;
+        }
+
+        tx.execute("DELETE FROM active_checkpoint WHERE id = 1", [])
+            .map_err(|e| e.to_string())?;
+
+        recompute_daily_rollup_tx(&tx, &session.local_date)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn recompute_daily_rollup_tx(conn: &Connection, local_date: &str) -> Result<(), String> {
+    let (focus_sec, deep_sec, break_sec, completed, abandoned, avg_quality, min_start_utc): (
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<f64>,
+        Option<i64>,
+    ) = conn
+        .query_row(
+            "
+            SELECT
+                COALESCE(SUM(CASE WHEN kind = 'focus' THEN active_sec + overtime_sec ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN kind = 'focus' THEN deep_sec ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN kind != 'focus' THEN active_sec ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN kind = 'focus' AND outcome IN ('completed', 'extended') THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN kind = 'focus' AND outcome = 'abandoned' THEN 1 ELSE 0 END), 0),
+                AVG(CASE WHEN kind = 'focus' THEN quality_score ELSE NULL END),
+                MIN(CASE WHEN kind = 'focus' THEN started_at_utc ELSE NULL END)
+            FROM sessions
+            WHERE local_date = ?1
+            ",
+            params![local_date],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .map_err(|e| e.to_string())?;
+
+    let distracted_sec: i64 = conn
+        .query_row(
+            "
+            SELECT COALESCE(SUM(a.duration_sec), 0)
+            FROM activity_events a
+            JOIN sessions s ON s.id = a.session_id
+            WHERE s.local_date = ?1 AND s.kind = 'focus' AND a.classification = 'distracting'
+            ",
+            params![local_date],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+
+    let first_minute = min_start_utc.and_then(|ts| {
+        Local.timestamp_opt(ts, 0).single().map(|dt| {
+            use chrono::Timelike;
+            (dt.hour() * 60 + dt.minute()) as i64
+        })
+    });
+
+    conn.execute(
+        "
+        INSERT INTO daily_rollups (
+            local_date, focus_sec, deep_sec, break_sec,
+            sessions_completed, sessions_abandoned, avg_quality,
+            first_session_minute_of_day, distracted_sec
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        ON CONFLICT(local_date) DO UPDATE SET
+            focus_sec = excluded.focus_sec,
+            deep_sec = excluded.deep_sec,
+            break_sec = excluded.break_sec,
+            sessions_completed = excluded.sessions_completed,
+            sessions_abandoned = excluded.sessions_abandoned,
+            avg_quality = excluded.avg_quality,
+            first_session_minute_of_day = excluded.first_session_minute_of_day,
+            distracted_sec = excluded.distracted_sec
+        ",
+        params![
+            local_date,
+            focus_sec,
+            deep_sec,
+            break_sec,
+            completed,
+            abandoned,
+            avg_quality,
+            first_minute,
+            distracted_sec,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+pub fn set_session_subjective_feel(
+    db: &Database,
+    session_id: &str,
+    feel: i64,
+) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE sessions SET subjective_feel = ?2 WHERE id = ?1",
+            params![session_id, feel],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn get_today_focus_sec(db: &Database, local_date: &str) -> Result<i64, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT COALESCE(focus_sec, 0) FROM daily_rollups WHERE local_date = ?1",
+            params![local_date],
+            |row| row.get(0),
+        )
+        .optional()
+        .map(|opt| opt.unwrap_or(0))
+        .map_err(|e| e.to_string())
+    })
+}
+
+pub fn get_activity_summary_for_date(
+    db: &Database,
+    local_date: &str,
+    live_events: &[ActivityEventRecord],
+    icon_lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<TodayActivitySummary, String> {
+    let mut rows: Vec<(String, String, String, i64)> = db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "
+                SELECT a.app_exe, a.app_name, a.classification, SUM(a.duration_sec) AS dur
+                FROM activity_events a
+                JOIN sessions s ON s.id = a.session_id
+                WHERE s.local_date = ?1 AND s.kind = 'focus'
+                GROUP BY a.app_exe, a.app_name, a.classification
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+        let iter = stmt
+            .query_map(params![local_date], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut res = Vec::new();
+        for item in iter {
+            res.push(item.map_err(|e| e.to_string())?);
+        }
+        Ok(res)
+    })?;
+
+    let today_str = Local::now().format("%Y-%m-%d").to_string();
+    if local_date == today_str {
+        for ev in live_events {
+            if ev.duration_sec > 0 {
+                rows.push((
+                    ev.app_exe.clone(),
+                    ev.app_name.clone(),
+                    ev.classification.clone(),
+                    ev.duration_sec,
+                ));
+            }
+        }
+    }
+
+    let mut by_app: HashMap<(String, String), (String, i64)> = HashMap::new();
+    let mut focused_sec = 0i64;
+    let mut neutral_sec = 0i64;
+    let mut distracting_sec = 0i64;
+
+    for (exe, name, class, dur) in rows {
+        if dur <= 0 {
+            continue;
+        }
+        match class.as_str() {
+            "focused" => focused_sec += dur,
+            "distracting" => distracting_sec += dur,
+            _ => neutral_sec += dur,
+        }
+        let key = (exe, name);
+        let entry = by_app.entry(key).or_insert((class.clone(), 0));
+        entry.1 += dur;
+        entry.0 = class;
+    }
+
+    let total_tracked_sec = focused_sec + neutral_sec + distracting_sec;
+    let focused_pct = if total_tracked_sec > 0 {
+        ((focused_sec + neutral_sec) as f64 / total_tracked_sec as f64) * 100.0
+    } else {
+        100.0
+    };
+
+    let mut apps: Vec<TodayAppBreakdown> = by_app
+        .into_iter()
+        .map(|((app_exe, app_name), (classification, duration_sec))| {
+            let percentage = if total_tracked_sec > 0 {
+                (duration_sec as f64 / total_tracked_sec as f64) * 100.0
+            } else {
+                0.0
+            };
+            let icon_data_uri = icon_lookup(&app_exe);
+            TodayAppBreakdown {
+                app_exe,
+                app_name,
+                classification,
+                duration_sec,
+                percentage,
+                icon_data_uri,
+            }
+        })
+        .collect();
+
+    apps.sort_by(|a, b| b.duration_sec.cmp(&a.duration_sec));
+    Ok(TodayActivitySummary {
+        total_tracked_sec,
+        focused_sec,
+        neutral_sec,
+        distracting_sec,
+        focused_pct,
+        apps,
+    })
+}
+
+pub fn classify_window(
+    rules: &[AppRule],
+    app_exe: &str,
+    window_title: &str,
+) -> (String, String, Option<String>) {
+    let exe_lower = app_exe.trim().to_lowercase();
+    let mut sorted: Vec<&AppRule> = rules.iter().collect();
+    sorted.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
+
+    for rule in sorted {
+        let exe_matches = rule.app_exe == "*" || rule.app_exe == exe_lower;
+        if !exe_matches {
+            continue;
+        }
+        if let Some(ref pat) = rule.title_pattern {
+            if !pat.is_empty() {
+                if let Ok(re) = Regex::new(pat) {
+                    if let Some(m) = re.find(window_title) {
+                        let label = rule
+                            .display_label
+                            .clone()
+                            .unwrap_or_else(|| pretty_exe_name(&exe_lower));
+                        return (
+                            label,
+                            rule.classification.clone(),
+                            Some(m.as_str().to_string()),
+                        );
+                    }
+                }
+                continue;
+            }
+        }
+        let label = rule
+            .display_label
+            .clone()
+            .unwrap_or_else(|| pretty_exe_name(&exe_lower));
+        return (label, rule.classification.clone(), None);
+    }
+
+    (pretty_exe_name(&exe_lower), "neutral".to_string(), None)
+}
+
+pub fn pretty_exe_name(exe_lower: &str) -> String {
+    let stem = exe_lower.strip_suffix(".exe").unwrap_or(exe_lower);
+    let mut chars = stem.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => "App".to_string(),
+    }
+}
+
+pub fn export_all_json(db: &Database) -> Result<String, String> {
+    let tasks = list_tasks(db, None)?;
+    let presets = get_presets(db)?;
+    let rules = list_app_rules(db)?;
+    let sessions: Vec<SessionRecord> = db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "
+                SELECT id, kind, mode, preset_id, cycle_group_id, round_index, planned_sec,
+                       active_sec, overtime_sec, paused_sec, pause_count, idle_trimmed_sec,
+                       outcome, subjective_feel, quality_score, deep_sec, longest_span_sec,
+                       context_switches, started_at_utc, ended_at_utc, local_date, local_hour, local_dow
+                FROM sessions
+                ORDER BY started_at_utc DESC
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(SessionRecord {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    mode: row.get(2)?,
+                    preset_id: row.get(3)?,
+                    cycle_group_id: row.get(4)?,
+                    round_index: row.get(5)?,
+                    planned_sec: row.get(6)?,
+                    active_sec: row.get(7)?,
+                    overtime_sec: row.get(8)?,
+                    paused_sec: row.get(9)?,
+                    pause_count: row.get(10)?,
+                    idle_trimmed_sec: row.get(11)?,
+                    outcome: row.get(12)?,
+                    subjective_feel: row.get(13)?,
+                    quality_score: row.get(14)?,
+                    deep_sec: row.get(15)?,
+                    longest_span_sec: row.get(16)?,
+                    context_switches: row.get(17)?,
+                    started_at_utc: row.get(18)?,
+                    ended_at_utc: row.get(19)?,
+                    local_date: row.get(20)?,
+                    local_hour: row.get(21)?,
+                    local_dow: row.get(22)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    })?;
+
+    let payload = serde_json::json!({
+        "exportedAtUtc": chrono::Utc::now().timestamp(),
+        "presets": presets,
+        "tasks": tasks,
+        "appRules": rules,
+        "sessions": sessions,
+    });
+    serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
+}
+
+pub fn export_sessions_csv(db: &Database) -> Result<String, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "
+                SELECT id, local_date, local_hour, kind, mode, outcome, planned_sec,
+                       active_sec, overtime_sec, paused_sec, pause_count, quality_score,
+                       deep_sec, longest_span_sec, context_switches, subjective_feel,
+                       started_at_utc, ended_at_utc
+                FROM sessions
+                ORDER BY started_at_utc DESC
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut lines = vec![
+            "id,local_date,local_hour,kind,mode,outcome,planned_sec,active_sec,overtime_sec,paused_sec,pause_count,quality_score,deep_sec,longest_span_sec,context_switches,subjective_feel,started_at_utc,ended_at_utc".to_string(),
+        ];
+        let rows = stmt
+            .query_map([], |row| {
+                let planned: Option<i64> = row.get(6)?;
+                let quality: Option<f64> = row.get(11)?;
+                let feel: Option<i64> = row.get(15)?;
+                Ok(format!(
+                    "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    planned.map(|v| v.to_string()).unwrap_or_default(),
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, i64>(9)?,
+                    row.get::<_, i64>(10)?,
+                    quality.map(|v| format!("{v:.1}")).unwrap_or_default(),
+                    row.get::<_, i64>(12)?,
+                    row.get::<_, i64>(13)?,
+                    row.get::<_, i64>(14)?,
+                    feel.map(|v| v.to_string()).unwrap_or_default(),
+                    row.get::<_, i64>(16)?,
+                    row.get::<_, i64>(17)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for r in rows {
+            lines.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(lines.join("\n"))
+    })
+}
+
+pub fn local_date_parts(utc_ts: i64) -> (String, i64, i64) {
+    use chrono::Timelike;
+    let dt = Local
+        .timestamp_opt(utc_ts, 0)
+        .single()
+        .unwrap_or_else(Local::now);
+    let date = dt.format("%Y-%m-%d").to_string();
+    let hour = dt.hour() as i64;
+    let dow = dt.weekday().num_days_from_monday() as i64; // 0=Mon..6=Sun
+    (date, hour, dow)
+}

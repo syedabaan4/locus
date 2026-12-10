@@ -1,0 +1,71 @@
+use crate::db::queries::get_activity_summary_for_date;
+use crate::engine::analytics::{
+    get_daily_analytics, get_monthly_analytics, get_weekly_analytics,
+};
+use crate::engine::insights::get_pattern_analytics;
+use crate::models::{
+    DailyAnalytics, MonthlyAnalytics, PatternAnalytics, TodayActivitySummary, WeeklyAnalytics,
+};
+use crate::state::AppState;
+use chrono::Local;
+use tauri::State;
+
+#[cfg(target_os = "windows")]
+use crate::platform::windows::icons::lookup_cached_icon_uri;
+
+fn icon_for_exe(state: &AppState, exe: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        lookup_cached_icon_uri(exe, &state.db.icon_cache_dir())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (state, exe);
+        None
+    }
+}
+
+#[tauri::command]
+pub fn get_today_activity(state: State<'_, AppState>) -> Result<TodayActivitySummary, String> {
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let live = {
+        let now_u = state.now_unbiased_ms();
+        let guard = state.timer.lock().map_err(|_| "Mutex poisoned".to_string())?;
+        guard.live_activity_events(now_u)
+    };
+    get_activity_summary_for_date(&state.db, &today, &live, &|exe| icon_for_exe(&state, exe))
+}
+
+#[tauri::command]
+pub fn get_daily_view(
+    state: State<'_, AppState>,
+    date: String,
+) -> Result<DailyAnalytics, String> {
+    let live = {
+        let now_u = state.now_unbiased_ms();
+        let guard = state.timer.lock().map_err(|_| "Mutex poisoned".to_string())?;
+        guard.live_activity_events(now_u)
+    };
+    get_daily_analytics(&state.db, &date, &live, &|exe| icon_for_exe(&state, exe))
+}
+
+#[tauri::command]
+pub fn get_weekly_view(
+    state: State<'_, AppState>,
+    week_start: String,
+) -> Result<WeeklyAnalytics, String> {
+    get_weekly_analytics(&state.db, &week_start)
+}
+
+#[tauri::command]
+pub fn get_monthly_view(
+    state: State<'_, AppState>,
+    year_month: String,
+) -> Result<MonthlyAnalytics, String> {
+    get_monthly_analytics(&state.db, &year_month)
+}
+
+#[tauri::command]
+pub fn get_patterns_view(state: State<'_, AppState>) -> Result<PatternAnalytics, String> {
+    get_pattern_analytics(&state.db)
+}

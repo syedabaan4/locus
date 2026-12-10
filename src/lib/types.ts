@@ -1,0 +1,287 @@
+export interface Preset {
+  id: string;
+  name: string;
+  mode: "pomodoro" | "free";
+  focusSec: number;
+  shortBreakSec: number;
+  longBreakSec: number;
+  roundsBeforeLong: number;
+  allowOvertime: boolean;
+  isDefault: boolean;
+  sortOrder: number;
+}
+
+export interface TaskItem {
+  id: string;
+  title: string;
+  notes: string | null;
+  tag: string | null;
+  estimatedSec: number | null;
+  trackedSec: number;
+  status: "today" | "backlog" | "done" | "archived";
+  sortOrder: number;
+  createdAtUtc: number;
+  completedAtUtc: number | null;
+}
+
+export interface AppSettings {
+  appTrackingEnabled: boolean;
+  privacyMode: boolean;
+  gentleOvertime: boolean;
+  idleThresholdSec: number;
+  fullscreenBehavior: "hide" | "dim" | "off";
+  soundEnabled: boolean;
+  soundVolume: number;
+  pillOffsetX: number;
+  globalHotkeyStartPause: string;
+  globalHotkeyTogglePopover: string;
+  autostartEnabled: boolean;
+}
+
+export interface AppRule {
+  id: number;
+  appExe: string;
+  titlePattern: string | null;
+  displayLabel: string | null;
+  classification: "focused" | "neutral" | "distracting";
+  priority: number;
+}
+
+export interface TodayAppBreakdown {
+  appExe: string;
+  appName: string;
+  classification: "focused" | "neutral" | "distracting";
+  durationSec: number;
+  percentage: number;
+  iconDataUri: string | null;
+}
+
+export interface TodayActivitySummary {
+  totalTrackedSec: number;
+  focusedSec: number;
+  neutralSec: number;
+  distractingSec: number;
+  focusedPct: number;
+  apps: TodayAppBreakdown[];
+}
+
+export type TimerPhase =
+  | "idle"
+  | "runningFocus"
+  | "overtimeFocus"
+  | "runningBreak"
+  | "paused"
+  | "awayPrompt";
+
+export interface TimerSnapshot {
+  phase: TimerPhase;
+  prePausePhase: TimerPhase | null;
+  kind: "focus" | "short_break" | "long_break";
+  mode: "pomodoro" | "free";
+  presetId: string;
+  presetName: string;
+  cycleGroupId: string | null;
+  roundIndex: number;
+  roundsBeforeLong: number;
+  activeTaskId: string | null;
+  activeTaskTitle: string | null;
+  plannedSec: number | null;
+  elapsedSec: number;
+  remainingSec: number | null;
+  overtimeSec: number;
+  pausedSec: number;
+  pauseCount: number;
+  breakAtLocal: string | null;
+  awaySec: number;
+  idleSec: number;
+  fullscreenDimmed: boolean;
+  fullscreenHidden: boolean;
+  todayFocusSec: number;
+  lastFinishedSessionId: string | null;
+  showFeelPrompt: boolean;
+  currentAppName: string | null;
+  currentAppClassification: string | null;
+}
+
+export interface QualityBreakdown {
+  score: number;
+  completionScore: number;
+  purityScore: number;
+  continuityScore: number;
+  switchingScore: number;
+  usedAppTracking: boolean;
+  summaryLine: string;
+}
+
+export interface RibbonSegment {
+  segmentType: string;
+  startMinute: number;
+  endMinute: number;
+}
+
+export interface RibbonBlock {
+  sessionId: string;
+  kind: string;
+  outcome: string;
+  startMinute: number;
+  endMinute: number;
+  activeSec: number;
+  overtimeSec: number;
+  qualityScore: number | null;
+  taskTitle: string | null;
+  segments: RibbonSegment[];
+  distractionTicks: number[];
+}
+
+export interface DailyTaskAllocation {
+  taskId: string | null;
+  title: string;
+  durationSec: number;
+  percentage: number;
+}
+
+export interface DailyAnalytics {
+  date: string;
+  totalFocusSec: number;
+  deepSec: number;
+  fragmentedSec: number;
+  breakSec: number;
+  completedCount: number;
+  extendedCount: number;
+  abandonedCount: number;
+  avgQuality: number | null;
+  qualityBreakdown: QualityBreakdown | null;
+  weekdayBaselineFocusSec: number | null;
+  weekdayBaselineQuality: number | null;
+  weekdaySampleDays: number;
+  ribbon: RibbonBlock[];
+  taskAllocations: DailyTaskAllocation[];
+  appBreakdown: TodayActivitySummary;
+}
+
+export interface WeeklyDayPoint {
+  date: string;
+  dayLabel: string;
+  deepSec: number;
+  fragmentedSec: number;
+  breakSec: number;
+  avgQuality: number | null;
+  completedCount: number;
+  extendedCount: number;
+  abandonedCount: number;
+}
+
+export interface TaskCalibrationPoint {
+  taskId: string;
+  title: string;
+  estimatedSec: number;
+  actualSec: number;
+  ratio: number;
+}
+
+export interface BreakImpactSummary {
+  afterBreakAvgQuality: number | null;
+  afterBreakCount: number;
+  skippedBreakAvgQuality: number | null;
+  skippedBreakCount: number;
+  deltaPoints: number | null;
+}
+
+export interface WeeklyAnalytics {
+  weekStart: string;
+  weekEnd: string;
+  totalFocusSec: number;
+  totalDeepSec: number;
+  totalFragmentedSec: number;
+  avgQuality: number | null;
+  days: WeeklyDayPoint[];
+  calibration: TaskCalibrationPoint[];
+  avgEstimationRatio: number | null;
+  breakImpact: BreakImpactSummary;
+}
+
+export interface MonthlyDayPoint {
+  date: string;
+  focusSec: number;
+  deepSec: number;
+  avgQuality: number | null;
+  rolling7dFocusSec: number;
+  rolling7dQuality: number | null;
+  distractedSharePct: number;
+}
+
+export interface MonthlyTagShare {
+  label: string;
+  durationSec: number;
+  percentage: number;
+}
+
+export interface MonthlyAnalytics {
+  yearMonth: string;
+  totalFocusSec: number;
+  totalDeepSec: number;
+  activeDays: number;
+  avgQuality: number | null;
+  days: MonthlyDayPoint[];
+  tagShares: MonthlyTagShare[];
+}
+
+export interface CircadianCell {
+  dow: number;
+  hour: number;
+  sessionCount: number;
+  totalFocusSec: number;
+  avgQuality: number | null;
+  completionRate: number;
+}
+
+export interface SurvivalPoint {
+  minute: number;
+  survivalProb: number;
+  atRiskCount: number;
+}
+
+export interface DayFingerprint {
+  dow: number;
+  dayName: string;
+  avgDeepSec: number;
+  avgQuality: number | null;
+  sessionCount: number;
+}
+
+export interface DistractionTrigger {
+  appName: string;
+  appExe: string;
+  triggerCount: number;
+  peakHour: number | null;
+}
+
+export interface InsightCard {
+  id: string;
+  category: string;
+  title: string;
+  body: string;
+  metricBadge: string;
+  sampleSize: number;
+  confidence: "high" | "medium" | "calibrating";
+}
+
+export interface PatternAnalytics {
+  totalFocusSessions: number;
+  minSessionsRequired: number;
+  medianSessionSec: number;
+  avgSessionSec: number;
+  p75SessionSec: number;
+  peakWindowLabel: string | null;
+  slumpWindowLabel: string | null;
+  recommendedFocusMin: number | null;
+  recommendedBreakMin: number | null;
+  naturalCliffMin: number | null;
+  earlyStartAvgDeepSec: number | null;
+  lateStartAvgDeepSec: number | null;
+  circadianMatrix: CircadianCell[];
+  survivalCurve: SurvivalPoint[];
+  dayFingerprints: DayFingerprint[];
+  distractionTriggers: DistractionTrigger[];
+  insights: InsightCard[];
+}
