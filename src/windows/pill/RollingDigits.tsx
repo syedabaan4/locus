@@ -52,11 +52,10 @@ export function RollingDigits({
               <AnimatePresence initial={false} mode="sync">
                 <motion.span
                   key={`${slotKey}-${ch}`}
-                  initial={{ y: dir * 9, opacity: 0, filter: "blur(2px)" }}
+                  initial={{ y: dir * 9, opacity: 0 }}
                   animate={{
                     y: 0,
                     opacity: 1,
-                    filter: "blur(0px)",
                     transition: {
                       type: "spring",
                       duration: 0.28,
@@ -66,7 +65,6 @@ export function RollingDigits({
                   exit={{
                     y: -dir * 9,
                     opacity: 0,
-                    filter: "blur(2px)",
                     transition: { duration: 0.13, ease: EASE_OUT_CUBIC },
                   }}
                   className={`absolute inset-0 flex items-center justify-center ${digitClassName}`}

@@ -1,16 +1,40 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  Calendar,
   CalendarDays,
+  CalendarRange,
   Compass,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Settings,
+  Pause,
+  Play,
+  Settings2,
   Sun,
+  type LucideIcon,
 } from "lucide-react";
-import { FocusGlyph } from "../../components/ui/FocusGlyph";
-import { Tooltip } from "../../components/ui/Tooltip";
-import { api, onDashboardTab } from "../../lib/api";
+import { Hint } from "@/components/locus/hint";
+import { LocusMark } from "@/components/locus/LocusMark";
+import { Button } from "@/components/ui/button";
+import { Kbd, KbdGroup } from "@/components/ui/kbd";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarHeader,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+  SidebarRail,
+  SidebarTrigger,
+} from "@/components/ui/sidebar";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { api, onDashboardTab } from "@/lib/api";
+import { formatClockFlat } from "@/lib/format";
+import { isTypingTarget } from "@/lib/keyboard";
+import { cn } from "@/lib/utils";
+import { useTimerStore } from "@/stores/useTimerStore";
 import { DailyView } from "./DailyView";
 import { MonthlyView } from "./MonthlyView";
 import { PatternsView } from "./PatternsView";
@@ -19,250 +43,239 @@ import { WeeklyView } from "./WeeklyView";
 
 type NavTab = "daily" | "weekly" | "monthly" | "patterns" | "settings";
 
-const TAB_TITLES: Record<NavTab, string> = {
-  daily: "Locus — Daily focus log",
-  weekly: "Locus — Weekly review",
-  monthly: "Locus — Monthly trajectory",
-  patterns: "Locus — Focus patterns",
-  settings: "Locus — Settings & rules",
-};
+interface NavItem {
+  id: NavTab;
+  label: string;
+  icon: LucideIcon;
+  shortcut: string;
+}
+
+const INSIGHTS: NavItem[] = [
+  { id: "daily", label: "Daily", icon: Sun, shortcut: "Ctrl+1" },
+  { id: "weekly", label: "Weekly", icon: CalendarRange, shortcut: "Ctrl+2" },
+  { id: "monthly", label: "Monthly", icon: CalendarDays, shortcut: "Ctrl+3" },
+  { id: "patterns", label: "Patterns", icon: Compass, shortcut: "Ctrl+4" },
+];
+
+const PREFERENCES: NavItem[] = [{ id: "settings", label: "Settings", icon: Settings2, shortcut: "Ctrl+," }];
+
+const ALL_ITEMS = [...INSIGHTS, ...PREFERENCES];
 
 function isNavTab(t: string): t is NavTab {
-  return t === "daily" || t === "weekly" || t === "monthly" || t === "patterns" || t === "settings";
+  return ALL_ITEMS.some((i) => i.id === t);
 }
 
 export function DashboardApp() {
   const [active, setActive] = useState<NavTab>("daily");
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [pillRect, setPillRect] = useState<{ top: number; height: number; ready: boolean }>({
-    top: 0,
-    height: 36,
-    ready: false,
-  });
-
-  const navRef = useRef<HTMLElement | null>(null);
-  const itemRefs = useRef<Partial<Record<NavTab, HTMLButtonElement | null>>>({});
+  const activeItem = ALL_ITEMS.find((i) => i.id === active) ?? INSIGHTS[0];
 
   useEffect(() => {
-    document.title = TAB_TITLES[active];
-  }, [active]);
+    document.title = `${activeItem.label} · Locus`;
+  }, [activeItem]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-
     void api
       .getDashboardTab()
-      .then((t) => {
-        if (isNavTab(t)) setActive(t);
-      })
-      .catch(() => {
-        // default daily
-      });
-
-    void onDashboardTab((t) => {
-      if (isNavTab(t)) setActive(t);
-    }).then((fn) => {
+      .then((t) => isNavTab(t) && setActive(t))
+      .catch(() => undefined);
+    void onDashboardTab((t) => isNavTab(t) && setActive(t)).then((fn) => {
       unlisten = fn;
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = document.activeElement as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
-
-      const key = e.key.toLowerCase();
-      if (key === "1") {
+      if (isTypingTarget() || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      const map: Record<string, NavTab> = {
+        "1": "daily",
+        "2": "weekly",
+        "3": "monthly",
+        "4": "patterns",
+        "5": "settings",
+        ",": "settings",
+      };
+      const target = map[e.key];
+      if (target) {
         e.preventDefault();
-        setActive("daily");
-      } else if (key === "2") {
-        e.preventDefault();
-        setActive("weekly");
-      } else if (key === "3") {
-        e.preventDefault();
-        setActive("monthly");
-      } else if (key === "4") {
-        e.preventDefault();
-        setActive("patterns");
-      } else if (key === "5" || key === ",") {
-        e.preventDefault();
-        setActive("settings");
-      } else if (key === "b") {
-        e.preventDefault();
-        setSidebarCollapsed((prev) => !prev);
+        setActive(target);
       }
     };
     window.addEventListener("keydown", onKeyDown);
-
     return () => {
       unlisten?.();
       window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
 
-  const analyticsItems: Array<{ id: NavTab; label: string; icon: typeof Sun; shortcut: string }> = [
-    { id: "daily", label: "Daily", icon: Sun, shortcut: "Ctrl+1" },
-    { id: "weekly", label: "Weekly", icon: Calendar, shortcut: "Ctrl+2" },
-    { id: "monthly", label: "Monthly", icon: CalendarDays, shortcut: "Ctrl+3" },
-    { id: "patterns", label: "Patterns", icon: Compass, shortcut: "Ctrl+4" },
-  ];
+  return (
+    <TooltipProvider>
+      <SidebarProvider className="h-svh">
+        <Sidebar variant="inset" collapsible="icon">
+          <SidebarHeader>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton size="lg" className="pointer-events-none">
+                  <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+                    <LocusMark className="size-4" />
+                  </div>
+                  <span className="truncate text-sm font-semibold">Locus</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarHeader>
 
-  const preferenceItems: Array<{ id: NavTab; label: string; icon: typeof Sun; shortcut: string }> = [
-    { id: "settings", label: "Settings & rules", icon: Settings, shortcut: "Ctrl+," },
-  ];
+          <SidebarContent>
+            <NavGroup items={INSIGHTS} active={active} onSelect={setActive} />
+            <NavGroup items={PREFERENCES} active={active} onSelect={setActive} className="mt-auto" />
+          </SidebarContent>
 
-  const navGroups = [
-    { label: "Analytics", items: analyticsItems },
-    { label: "Preferences", items: preferenceItems },
-  ];
+          <SidebarFooter>
+            <LiveSessionCard />
+          </SidebarFooter>
+          <SidebarRail />
+        </Sidebar>
 
-  useLayoutEffect(() => {
-    const navEl = navRef.current;
-    const btnEl = itemRefs.current[active];
-    if (!navEl || !btnEl || sidebarCollapsed) return;
+        <SidebarInset className="min-w-0 overflow-hidden">
+          <header className="flex h-12 shrink-0 items-center px-4">
+            <Hint label="Toggle sidebar" shortcut="Ctrl+B" side="bottom" align="start">
+              <SidebarTrigger className="-ml-1 text-muted-foreground" />
+            </Hint>
+          </header>
 
-    const updateRect = () => {
-      const top = btnEl.offsetTop;
-      const height = btnEl.offsetHeight || 36;
-      setPillRect({ top, height, ready: true });
-    };
+          <div id="dashboard-main" className="flex-1 overflow-y-auto">
+            <div key={active} className="animate-enter mx-auto w-full max-w-6xl px-6 pt-2 pb-8 lg:px-8">
+              {active === "daily" && <DailyView />}
+              {active === "weekly" && <WeeklyView />}
+              {active === "monthly" && <MonthlyView />}
+              {active === "patterns" && <PatternsView />}
+              {active === "settings" && <SettingsView />}
+            </div>
+          </div>
+        </SidebarInset>
+      </SidebarProvider>
+      <Toaster position="bottom-right" />
+    </TooltipProvider>
+  );
+}
 
-    updateRect();
-    const ro = new ResizeObserver(updateRect);
-    ro.observe(navEl);
-    return () => ro.disconnect();
-  }, [active, sidebarCollapsed]);
+function NavGroup({
+  items,
+  active,
+  onSelect,
+  className,
+}: {
+  items: NavItem[];
+  active: NavTab;
+  onSelect: (t: NavTab) => void;
+  className?: string;
+}) {
+  return (
+    <SidebarGroup className={className}>
+      <SidebarGroupContent>
+        <SidebarMenu>
+          {items.map((item) => (
+            <SidebarMenuItem key={item.id}>
+              <SidebarMenuButton
+                isActive={active === item.id}
+                tooltip={item.label}
+                onClick={() => onSelect(item.id)}
+                className="group/nav"
+              >
+                <item.icon />
+                <span>{item.label}</span>
+                <KbdGroup className="ml-auto opacity-0 transition-opacity group-hover/nav:opacity-100 group-data-[collapsible=icon]:hidden">
+                  <Kbd>{item.shortcut.replace("Ctrl+", "^")}</Kbd>
+                </KbdGroup>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          ))}
+        </SidebarMenu>
+      </SidebarGroupContent>
+    </SidebarGroup>
+  );
+}
+
+/** Compact live view of the running timer so the dashboard never hides session state. */
+function LiveSessionCard() {
+  const { snapshot, init, setSnapshot } = useTimerStore();
+
+  useEffect(() => {
+    let un: (() => void) | undefined;
+    void init().then((fn) => {
+      un = fn;
+    });
+    return () => un?.();
+  }, [init]);
+
+  const phase = snapshot?.phase ?? "idle";
+  const isIdle = phase === "idle";
+  const isPaused = phase === "paused";
+  const isBreak = phase === "runningBreak" || (isPaused && snapshot?.kind !== "focus");
+  const isOvertime = phase === "overtimeFocus";
+  const isAway = phase === "awayPrompt";
+
+  const seconds = isOvertime
+    ? (snapshot?.overtimeSec ?? 0)
+    : (snapshot?.remainingSec ?? snapshot?.elapsedSec ?? 0);
+
+  const status = isIdle
+    ? null
+    : isAway
+      ? "Away"
+      : isPaused
+        ? "Paused"
+        : isOvertime
+          ? "In overtime"
+          : isBreak
+            ? "On a break"
+            : "Focusing";
+
+  const dot = isIdle
+    ? "bg-muted-foreground/50"
+    : isPaused || isAway
+      ? "bg-overtime"
+      : isOvertime
+        ? "bg-overtime"
+        : isBreak
+          ? "bg-break"
+          : snapshot?.mode === "free"
+            ? "bg-free"
+            : "bg-focus";
 
   return (
-    <div className="min-h-screen bg-[var(--color-bg-canvas)] text-[var(--color-text-primary)] flex flex-col md:flex-row">
-      <a
-        href="#dashboard-main"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-3 focus:py-1.5 focus:rounded-lg focus:bg-white focus:text-[#0c0c0d] focus:text-xs focus:font-semibold"
-      >
-        Skip to main content
-      </a>
-
-      {/* Sidebar / Top Nav on narrow widths */}
-      {!sidebarCollapsed && (
-        <aside className="w-full md:w-56 border-b md:border-b-0 md:border-r border-[var(--color-border-subtle)] bg-[var(--color-bg-sidebar)] p-3 md:p-4 flex flex-col justify-between shrink-0 gap-3 md:gap-0">
-          <div className="flex md:flex-col items-center md:items-stretch justify-between md:justify-start gap-3 md:gap-5 min-w-0">
-            <div className="flex items-center justify-between gap-2 px-2 md:px-2.5 md:pt-1 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <FocusGlyph className="w-4 h-4 text-white/90" />
-                <span className="text-base font-semibold tracking-tight text-white">Locus</span>
-              </div>
-              <Tooltip content="Hide sidebar" shortcut="Ctrl+B" side="bottom" align="right">
-                <button
-                  type="button"
-                  aria-label="Hide sidebar"
-                  onClick={() => setSidebarCollapsed(true)}
-                  className="btn-press-icon w-7 h-7 rounded-lg flex items-center justify-center text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.06] cursor-pointer"
-                >
-                  <PanelLeftClose aria-hidden="true" strokeWidth={1.75} className="w-4 h-4" />
-                </button>
-              </Tooltip>
-            </div>
-
-            <nav
-              ref={navRef}
-              aria-label="Primary"
-              className="relative flex md:block gap-1 md:gap-0 overflow-x-auto md:overflow-visible overscroll-contain min-w-0"
-            >
-              {pillRect.ready && (
-                <div
-                  aria-hidden="true"
-                  style={{
-                    transform: `translateY(${pillRect.top}px)`,
-                    height: `${pillRect.height}px`,
-                  }}
-                  className="sidebar-active-pill hidden md:block pointer-events-none absolute left-0 right-0 top-0 rounded-xl bg-white/[0.09] border border-white/[0.1]"
-                />
-              )}
-              {navGroups.map((group, gIdx) => (
-                <div
-                  key={group.label}
-                  className={`flex md:block gap-1 md:gap-0 md:space-y-1 ${
-                    gIdx > 0 ? "md:mt-4" : ""
-                  }`}
-                >
-                  <div className="hidden md:block px-3 pb-1 text-[11px] font-medium text-[var(--color-text-muted)]">
-                    {group.label}
-                  </div>
-                  {group.items.map((item) => {
-                    const Icon = item.icon;
-                    const isActive = active === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        ref={(el) => {
-                          itemRefs.current[item.id] = el;
-                        }}
-                        type="button"
-                        aria-current={isActive ? "page" : undefined}
-                        title={`${item.label} (${item.shortcut})`}
-                        onClick={() => setActive(item.id)}
-                        className={`btn-press relative z-10 shrink-0 md:w-full h-9 px-3 rounded-xl text-[12.5px] font-medium flex items-center gap-2.5 cursor-pointer border ${
-                          isActive
-                            ? "bg-white/[0.09] md:bg-transparent border-white/[0.1] md:border-transparent text-white"
-                            : "border-transparent text-[var(--color-text-secondary)] hover:text-white hover:bg-white/[0.04]"
-                        }`}
-                      >
-                        <Icon
-                          aria-hidden="true"
-                          strokeWidth={isActive ? 2 : 1.75}
-                          className="w-4 h-4 shrink-0"
-                        />
-                        <span className="whitespace-nowrap">{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
-            </nav>
-          </div>
-
-          <div className="hidden md:block px-2 text-[11px] text-[var(--color-text-muted)] leading-relaxed">
-            Local SQLite storage. Close this window to return to the floating pill.
-          </div>
-        </aside>
-      )}
-
-      {/* Main Content */}
-      <main
-        id="dashboard-main"
-        tabIndex={-1}
-        className="flex-1 p-4 sm:p-6 overflow-y-auto overscroll-contain outline-none min-w-0"
-      >
-        <div className="max-w-6xl mx-auto">
-          {sidebarCollapsed && (
-            <div className="mb-4">
-              <Tooltip content="Show sidebar" shortcut="Ctrl+B" side="bottom" align="left">
-                <button
-                  type="button"
-                  aria-label="Show sidebar"
-                  onClick={() => setSidebarCollapsed(false)}
-                  className="btn-press-icon h-8 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-[var(--color-border-subtle)] inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-white cursor-pointer"
-                >
-                  <PanelLeftOpen aria-hidden="true" strokeWidth={1.75} className="w-4 h-4" />
-                  <span>Sidebar</span>
-                </button>
-              </Tooltip>
+    <div className="rounded-lg bg-sidebar-accent/60 p-3 group-data-[collapsible=icon]:hidden">
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          {status && (
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span className={cn("size-1.5 rounded-full", dot)} />
+              {status}
             </div>
           )}
-          {active === "daily" && <DailyView />}
-          {active === "weekly" && <WeeklyView />}
-          {active === "monthly" && <MonthlyView />}
-          {active === "patterns" && <PatternsView />}
-          {active === "settings" && <SettingsView />}
+          <div className="mt-0.5 text-lg font-semibold tracking-tight tabular">
+            {isIdle ? snapshot?.presetName ?? "—" : `${isOvertime ? "+" : ""}${formatClockFlat(seconds)}`}
+          </div>
         </div>
-      </main>
+        {!isAway && (
+          <Button
+            size="icon-sm"
+            variant={isIdle ? "default" : "secondary"}
+            aria-label={isIdle ? "Start focus" : isPaused ? "Resume" : "Pause"}
+            onClick={async () => {
+              const next = isIdle
+                ? await api.startFocus(snapshot?.presetId, snapshot?.activeTaskId)
+                : await api.togglePause();
+              setSnapshot(next);
+            }}
+          >
+            {isIdle || isPaused ? <Play className="fill-current" /> : <Pause className="fill-current" />}
+          </Button>
+        )}
+      </div>
+      {snapshot?.activeTaskTitle && !isIdle && (
+        <p className="mt-1.5 truncate text-xs text-muted-foreground" title={snapshot.activeTaskTitle}>
+          {snapshot.activeTaskTitle}
+        </p>
+      )}
     </div>
   );
 }

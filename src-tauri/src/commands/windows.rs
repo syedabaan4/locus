@@ -196,7 +196,7 @@ pub fn open_dashboard_blocking(app: AppHandle, tab: Option<String>) -> Result<()
 
     let win = WebviewWindowBuilder::new(&app, "dashboard", WebviewUrl::App("dashboard.html".into()))
         .title("Locus — Focus & Analytics")
-        .background_color(tauri::window::Color(12, 12, 13, 255))
+        .background_color(tauri::window::Color(18, 18, 21, 255))
         .inner_size(1160.0, 760.0)
         .min_inner_size(900.0, 620.0)
         .center()

@@ -1,24 +1,51 @@
-import { useEffect, useMemo, useState } from "react";
-import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
-import type * as echarts from "echarts";
-import { CHART_TOOLTIP_BASE, EChart } from "../../components/charts/EChart";
-import { EmptyState } from "../../components/ui/EmptyState";
-import { SegmentedControl } from "../../components/ui/SegmentedControl";
-import { Tooltip } from "../../components/ui/Tooltip";
-import { api } from "../../lib/api";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Play } from "lucide-react";
+import { Bar, CartesianGrid, ComposedChart, Line, XAxis, YAxis } from "recharts";
+import { PageHeader } from "@/components/locus/page-header";
+import { PeriodNav } from "@/components/locus/period-nav";
+import { ShareRow } from "@/components/locus/share-row";
+import { StatCard, StatGrid } from "@/components/locus/stat-card";
+import { StateEmpty } from "@/components/locus/state-empty";
+import { ViewSkeleton } from "@/components/locus/view-skeleton";
+import { Button } from "@/components/ui/button";
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from "@/components/ui/chart";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { api } from "@/lib/api";
 import {
   currentYearMonth,
   formatDuration,
   formatHumanDate,
   formatHumanMonth,
   getMonthLeadingBlankCount,
+  minuteAxis,
   shiftYearMonth,
-} from "../../lib/format";
-import type { MonthlyAnalytics } from "../../lib/types";
+  todayDateStr,
+} from "@/lib/format";
+import type { MonthlyAnalytics } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+type Metric = "deep" | "total" | "quality";
+
+const trendConfig = {
+  focus: { label: "Daily focus", color: "var(--chart-2)" },
+  rolling: { label: "7-day average", color: "var(--chart-1)" },
+  quality: { label: "7-day quality", color: "var(--chart-3)" },
+} satisfies ChartConfig;
+
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 export function MonthlyView() {
   const [yearMonth, setYearMonth] = useState(currentYearMonth);
-  const [metric, setMetric] = useState<"deep" | "total" | "quality">("deep");
+  const [metric, setMetric] = useState<Metric>("deep");
   const [data, setData] = useState<MonthlyAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -27,373 +54,233 @@ export function MonthlyView() {
     setLoading(true);
     void api
       .getMonthlyView(yearMonth)
-      .then((res) => {
-        if (active) setData(res);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+      .then((res) => active && setData(res))
+      .finally(() => active && setLoading(false));
     return () => {
       active = false;
     };
   }, [yearMonth]);
 
-  const trendOption = useMemo<echarts.EChartsOption>(() => {
-    const days = data?.days ?? [];
-    return {
-      backgroundColor: "transparent",
-      tooltip: {
-        ...CHART_TOOLTIP_BASE,
-        trigger: "axis",
-      },
-      legend: { top: 0, right: 0, textStyle: { color: "#a6a6b0", fontSize: 11 } },
-      grid: { left: 42, right: 42, top: 32, bottom: 26 },
-      xAxis: {
-        type: "category",
-        data: days.map((d) => d.date.slice(8)),
-        axisLabel: { color: "#a6a6b0" },
-      },
-      yAxis: [
-        {
-          type: "value",
-          name: "Minutes",
-          nameTextStyle: { color: "#a6a6b0", fontSize: 11 },
-          splitLine: { lineStyle: { color: "rgba(255,255,255,0.06)" } },
-          axisLabel: { color: "#a6a6b0" },
-        },
-        {
-          type: "value",
-          name: "7d Quality",
-          min: 0,
-          max: 100,
-          nameTextStyle: { color: "#a6a6b0", fontSize: 11 },
-          splitLine: { show: false },
-          axisLabel: { color: "#a6a6b0" },
-        },
-      ],
-      series: [
-        {
-          name: "Daily focus (m)",
-          type: "bar",
-          itemStyle: { color: "rgba(255,255,255,0.2)", borderRadius: [3, 3, 0, 0] },
-          data: days.map((d) => Math.round(d.focusSec / 60)),
-        },
-        {
-          name: "7-day avg (m)",
-          type: "line",
-          smooth: true,
-          symbol: "none",
-          lineStyle: { width: 2.5, color: "#34d399" },
-          data: days.map((d) => Math.round(d.rolling7dFocusSec / 60)),
-        },
-        {
-          name: "7-day quality",
-          type: "line",
-          yAxisIndex: 1,
-          smooth: true,
-          symbol: "none",
-          lineStyle: { width: 2, type: "dashed", color: "#f5b942" },
-          data: days.map((d) => d.rolling7dQuality),
-        },
-      ],
-    };
-  }, [data]);
+  const isCurrent = yearMonth >= currentYearMonth();
+  const prev = useCallback(() => setYearMonth((ym) => shiftYearMonth(ym, -1)), []);
+  const next = useCallback(() => setYearMonth((ym) => shiftYearMonth(ym, 1)), []);
+  const reset = useCallback(() => setYearMonth(currentYearMonth()), []);
 
-  const maxDayMetric = useMemo(() => {
+  const human = formatHumanMonth(yearMonth);
+  const leading = getMonthLeadingBlankCount(yearMonth);
+  const today = todayDateStr();
+
+  const maxMetric = useMemo(() => {
     if (!data) return 1;
     if (metric === "quality") return 100;
-    return Math.max(
-      1,
-      ...data.days.map((d) => (metric === "deep" ? d.deepSec : d.focusSec)),
-    );
+    return Math.max(1, ...data.days.map((d) => (metric === "deep" ? d.deepSec : d.focusSec)));
   }, [data, metric]);
 
+  const trendData = useMemo(
+    () =>
+      (data?.days ?? []).map((d) => {
+        const future = d.date > today;
+        return {
+          day: Number(d.date.slice(8)),
+          focus: future ? null : Math.round(d.focusSec / 60),
+          rolling: future ? null : Math.round(d.rolling7dFocusSec / 60),
+          quality: future ? null : d.rolling7dQuality,
+        };
+      }),
+    [data, today],
+  );
+
   const isEmpty = !loading && data !== null && data.totalFocusSec === 0;
-  const isCurrentMonth = yearMonth >= currentYearMonth();
-
-  const humanMonth = formatHumanMonth(yearMonth);
-  const leadingBlanks = getMonthLeadingBlankCount(yearMonth);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = document.activeElement as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === "[") {
-        e.preventDefault();
-        setYearMonth((ym) => shiftYearMonth(ym, -1));
-      } else if (e.key === "]" && !isCurrentMonth) {
-        e.preventDefault();
-        setYearMonth((ym) => shiftYearMonth(ym, 1));
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isCurrentMonth]);
-
-  const trendSummary = data
-    ? `${humanMonth} focus trajectory chart: ${formatDuration(data.totalFocusSec)} total across ${data.activeDays} of ${data.days.length} days, ${formatDuration(data.totalDeepSec)} deep work${
-        data.avgQuality !== null ? `, average quality ${Math.round(data.avgQuality)} out of 100` : ""
-      }.`
-    : "Monthly focus volume and quality trend chart";
+  const avgPerActive = data && data.activeDays > 0 ? data.totalFocusSec / data.activeDays : 0;
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-zinc-100">Monthly trajectory</h1>
-          <p className="text-[13px] text-[var(--color-text-secondary)]">
-            Intensity heatmap, 7-day rolling trajectory, and focus allocation
-          </p>
-        </div>
-
-        <div className="flex items-center gap-1.5 bg-white/[0.04] border border-[var(--color-border-subtle)] rounded-xl p-1">
-          <Tooltip content="Previous month" shortcut="[" side="bottom">
-            <button
-              type="button"
-              aria-label="Previous month"
-              onClick={() => setYearMonth((ym) => shiftYearMonth(ym, -1))}
-              className="btn-press-icon w-7 h-7 flex items-center justify-center rounded-lg hover:bg-white/[0.07] text-zinc-300 cursor-pointer"
-            >
-              <ChevronLeft aria-hidden="true" strokeWidth={1.75} className="w-4 h-4" />
-            </button>
-          </Tooltip>
-          <span className="px-2.5 text-xs font-medium text-zinc-200 tabular-nums">
-            {humanMonth}
-          </span>
-          <Tooltip content="Next month" shortcut="]" side="bottom" align="right">
-            <button
-              type="button"
-              aria-label="Next month"
-              onClick={() => setYearMonth((ym) => shiftYearMonth(ym, 1))}
-              disabled={isCurrentMonth}
-              className="btn-press-icon w-7 h-7 flex items-center justify-center rounded-lg hover:bg-white/[0.07] text-zinc-300 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-            >
-              <ChevronRight aria-hidden="true" strokeWidth={1.75} className="w-4 h-4" />
-            </button>
-          </Tooltip>
-        </div>
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        title={human}
+        description={isCurrent ? "Month to date" : undefined}
+        actions={<PeriodNav unit="month" label={human} onPrev={prev} onNext={next} onReset={reset} isCurrent={isCurrent} />}
+      />
 
       {loading ? (
-        <div aria-busy="true" className="space-y-4 skeleton-shimmer">
-          <span className="sr-only">Loading monthly analytics</span>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="h-24 rounded-[20px] bg-white/[0.04]" />
-            ))}
-          </div>
-          <div className="h-64 rounded-[20px] bg-white/[0.04]" />
-        </div>
+        <ViewSkeleton label="Loading monthly analytics" />
       ) : isEmpty ? (
-        <EmptyState
-          icon={<CalendarDays strokeWidth={1.75} className="w-5 h-5" />}
-          title={`No sessions recorded in ${humanMonth}`}
-          description="Monthly view maps the daily focus intensity heatmap alongside a 7-day rolling trajectory for volume and Focus quality."
-          actionLabel="Start a focus session"
-          onAction={() => void api.startFocus()}
-          secondaryLabel={yearMonth !== currentYearMonth() ? "Current month" : undefined}
-          onSecondary={
-            yearMonth !== currentYearMonth() ? () => setYearMonth(currentYearMonth()) : undefined
-          }
-        />
-      ) : (
+        <StateEmpty
+          title={`No sessions in ${human}`}
+        >
+          {isCurrent ? (
+            <Button onClick={() => void api.startFocus()}>
+              <Play className="fill-current" />
+              Start a session
+            </Button>
+          ) : (
+            <Button variant="outline" onClick={reset}>
+              Go to this month
+            </Button>
+          )}
+        </StateEmpty>
+      ) : data ? (
         <>
-          {/* KPI Row */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <div className="p-4 rounded-[20px] card-neutral">
-              <div className="text-xs text-[var(--color-text-secondary)]">Monthly focus</div>
-              <div className="mt-1 text-2xl font-semibold text-white tabular-nums">
-                {formatDuration(data?.totalFocusSec ?? 0)}
+          <StatGrid>
+            <StatCard label="Focus time" value={formatDuration(data.totalFocusSec)} hint={`${formatDuration(avgPerActive)} per active day`} />
+            <StatCard
+              label="Deep work"
+              value={formatDuration(data.totalDeepSec)}
+              tone="focus"
+              hint={data.totalFocusSec > 0 ? `${Math.round((data.totalDeepSec / data.totalFocusSec) * 100)}% of all focus time` : undefined}
+            />
+            <StatCard
+              label="Active days"
+              value={data.activeDays}
+              unit={`/ ${data.days.length}`}
+              hint="Days with at least one session"
+            />
+            <StatCard
+              label="Average quality"
+              value={data.avgQuality != null ? Math.round(data.avgQuality) : "—"}
+              unit={data.avgQuality != null ? "/ 100" : undefined}
+            />
+          </StatGrid>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Calendar</CardTitle>
+              <CardDescription>Brighter days had more {metric === "quality" ? "quality" : metric === "deep" ? "deep work" : "focus"}</CardDescription>
+              <CardAction>
+                <ToggleGroup
+                  type="single"
+                  variant="outline"
+                  size="sm"
+                  value={metric}
+                  onValueChange={(v) => v && setMetric(v as Metric)}
+                  aria-label="Calendar metric"
+                >
+                  <ToggleGroupItem value="deep" className="px-3">Deep</ToggleGroupItem>
+                  <ToggleGroupItem value="total" className="px-3">Total</ToggleGroupItem>
+                  <ToggleGroupItem value="quality" className="px-3">Quality</ToggleGroupItem>
+                </ToggleGroup>
+              </CardAction>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <div className="grid grid-cols-7 gap-1.5 text-center text-xs text-muted-foreground">
+                {WEEKDAYS.map((d) => (
+                  <div key={d}>{d}</div>
+                ))}
               </div>
-            </div>
-            <div className="p-4 rounded-[20px] card-neutral">
-              <div className="text-xs text-[var(--color-text-secondary)]">Deep work total</div>
-              <div className="mt-1 text-2xl font-semibold text-[var(--color-status-focus)] tabular-nums">
-                {formatDuration(data?.totalDeepSec ?? 0)}
-              </div>
-            </div>
-            <div className="p-4 rounded-[20px] card-neutral">
-              <div className="text-xs text-[var(--color-text-secondary)]">Active days</div>
-              <div className="mt-1 text-2xl font-semibold text-white tabular-nums">
-                {data?.activeDays ?? 0} / {data?.days.length ?? 30}
-              </div>
-            </div>
-            <div className="p-4 rounded-[20px] card-neutral">
-              <div className="text-xs text-[var(--color-text-secondary)]">Avg quality</div>
-              <div className="mt-1 text-2xl font-semibold text-[var(--color-status-overtime)] tabular-nums">
-                {data?.avgQuality !== null && data?.avgQuality !== undefined
-                  ? `${Math.round(data.avgQuality)} / 100`
-                  : "—"}
-              </div>
-            </div>
-          </div>
-
-          {/* Calendar Grid */}
-          <div className="p-4 rounded-[20px] card-neutral space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-1">
-                <h2 className="text-sm font-medium text-zinc-100">Daily intensity calendar</h2>
-                <div className="flex items-center gap-1.5 text-[11px] text-[var(--color-text-muted)]">
-                  <span>Less</span>
-                  <span
-                    aria-hidden="true"
-                    className="w-2.5 h-2.5 rounded-sm border border-white/[0.08]"
-                    style={{ backgroundColor: "rgba(255,255,255,0.02)" }}
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="w-2.5 h-2.5 rounded-sm border border-white/[0.08]"
-                    style={{ backgroundColor: "rgba(52, 211, 153, 0.12)" }}
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="w-2.5 h-2.5 rounded-sm border border-white/[0.08]"
-                    style={{ backgroundColor: "rgba(52, 211, 153, 0.22)" }}
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="w-2.5 h-2.5 rounded-sm border border-white/[0.08]"
-                    style={{ backgroundColor: "rgba(52, 211, 153, 0.34)" }}
-                  />
-                  <span>More</span>
-                </div>
-              </div>
-              <SegmentedControl
-                ariaLabel="Calendar intensity metric"
-                size="sm"
-                value={metric}
-                onChange={setMetric}
-                options={[
-                  { value: "deep", label: "Deep time" },
-                  { value: "total", label: "Total time" },
-                  { value: "quality", label: "Quality" },
-                ]}
-              />
-            </div>
-
-            <div className="grid grid-cols-7 gap-2 text-[11px] font-medium text-[var(--color-text-muted)] text-center">
-              {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((dayName) => (
-                <div key={dayName}>{dayName}</div>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-7 gap-2">
-              {Array.from({ length: leadingBlanks }).map((_, idx) => (
-                <div key={`blank-${idx}`} aria-hidden="true" />
-              ))}
-              {data?.days.map((d) => {
-                const val =
-                  metric === "quality"
-                    ? (d.avgQuality ?? 0)
-                    : metric === "deep"
-                      ? d.deepSec
-                      : d.focusSec;
-                const intensity = val > 0 ? Math.max(0.18, Math.min(1, val / maxDayMetric)) : 0;
-                const labelDate = formatHumanDate(d.date);
-                const dayTip =
-                  d.focusSec > 0
-                    ? `${labelDate}: ${formatDuration(d.focusSec)} total, ${formatDuration(d.deepSec)} deep${
-                        d.avgQuality !== null ? `, Quality ${Math.round(d.avgQuality)}` : ""
-                      }`
-                    : `${labelDate}: No focus sessions`;
-
-                return (
-                  <Tooltip key={d.date} content={dayTip} side="top" wrapperClassName="block">
-                    <div
-                      tabIndex={0}
-                      aria-label={dayTip}
-                      className="hover-lift-subtle p-2 rounded-xl border border-white/[0.08] hover:border-white/[0.2] flex flex-col justify-between h-14 outline-none"
-                      style={{
-                        backgroundColor:
-                          intensity > 0
-                            ? `rgba(52, 211, 153, ${(intensity * 0.34).toFixed(2)})`
-                            : "rgba(255,255,255,0.02)",
-                      }}
-                    >
-                      <span className="text-[11px] text-[var(--color-text-secondary)] tabular-nums">
-                        {d.date.slice(8)}
-                      </span>
-                      <span className="text-[11px] font-medium text-zinc-100 tabular-nums">
-                        {val > 0
-                          ? metric === "quality"
-                            ? `${Math.round(val)}`
-                            : formatDuration(val)
-                          : ""}
-                      </span>
-                    </div>
-                  </Tooltip>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <div className="lg:col-span-2 p-4 rounded-[20px] card-neutral">
-              <h2 className="text-sm font-medium text-white mb-2">
-                7-day rolling volume &amp; quality trend
-              </h2>
-              <EChart
-                option={trendOption}
-                height={240}
-                ariaLabel={trendSummary}
-              />
-            </div>
-
-            <div className="p-4 rounded-[20px] card-neutral space-y-3">
-              <h2 className="text-sm font-medium text-white">Focus distribution</h2>
-              {!data || data.tagShares.length === 0 ? (
-                <p className="text-xs text-[var(--color-text-muted)] py-8 text-center">
-                  No task activity yet.
-                </p>
-              ) : (
-                <div className="space-y-2.5">
-                  {data.tagShares.map((s) => {
-                    const ratio = Math.max(0, Math.min(1, s.percentage / 100));
-                    return (
-                      <div key={s.label} className="space-y-1">
-                        <div className="flex items-center justify-between text-xs gap-2">
-                          <Tooltip content={s.label} side="top" wrapperClassName="min-w-0 flex-1">
-                            <span className="block text-white/90 truncate">{s.label}</span>
-                          </Tooltip>
-                          <span className="text-[var(--color-text-secondary)] tabular-nums shrink-0">
-                            {formatDuration(s.durationSec)} ({Math.round(s.percentage)}%)
+              <div className="grid grid-cols-7 gap-1.5">
+                {Array.from({ length: leading }).map((_, i) => (
+                  <div key={`b-${i}`} aria-hidden="true" />
+                ))}
+                {data.days.map((d) => {
+                  const val = metric === "quality" ? (d.avgQuality ?? 0) : metric === "deep" ? d.deepSec : d.focusSec;
+                  const intensity = val > 0 ? Math.max(0.12, Math.min(1, val / maxMetric)) : 0;
+                  const isFuture = d.date > today;
+                  const tip =
+                    d.focusSec > 0
+                      ? `${formatDuration(d.focusSec)} focus · ${formatDuration(d.deepSec)} deep${d.avgQuality != null ? ` · quality ${Math.round(d.avgQuality)}` : ""}`
+                      : isFuture
+                        ? "Upcoming"
+                        : "No sessions";
+                  return (
+                    <Tooltip key={d.date}>
+                      <TooltipTrigger asChild>
+                        <div
+                          tabIndex={0}
+                          aria-label={`${formatHumanDate(d.date)}: ${tip}`}
+                          className={cn(
+                            "relative flex h-16 flex-col justify-between overflow-hidden rounded-lg border p-2 outline-none transition-colors hover:border-foreground/25 focus-visible:ring-2 focus-visible:ring-ring",
+                            isFuture && "border-dashed opacity-40",
+                            d.date === today && "ring-1 ring-foreground/40",
+                          )}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="absolute inset-0 bg-focus"
+                            style={{ opacity: intensity * 0.55 }}
+                          />
+                          <span className="relative text-xs text-muted-foreground tabular">{Number(d.date.slice(8))}</span>
+                          <span className="relative text-xs font-medium tabular">
+                            {val > 0 ? (metric === "quality" ? Math.round(val) : formatDuration(val)) : ""}
                           </span>
                         </div>
-                        <div
-                          role="progressbar"
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={Math.round(s.percentage)}
-                          aria-label={`${s.label}: ${Math.round(s.percentage)}%`}
-                          className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
-                        >
-                          <div
-                            className="w-full h-full bg-white rounded-full"
-                            style={{
-                              transform: `scaleX(${ratio.toFixed(4)})`,
-                              transformOrigin: "left center",
-                              transition: "transform 240ms var(--ease-out)",
-                            }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                      </TooltipTrigger>
+                      <TooltipContent className="flex-col items-start gap-0.5">
+                        <span className="font-medium">{formatHumanDate(d.date)}</span>
+                        <span className="text-muted-foreground">{tip}</span>
+                      </TooltipContent>
+                    </Tooltip>
+                  );
+                })}
+              </div>
+              <div className="flex items-center justify-end gap-1.5 pt-2 text-xs text-muted-foreground">
+                <span>Less</span>
+                {[0.08, 0.2, 0.34, 0.55].map((o) => (
+                  <span key={o} className="relative size-3 overflow-hidden rounded-[3px] border">
+                    <span className="absolute inset-0 bg-focus" style={{ opacity: o }} />
+                  </span>
+                ))}
+                <span>More</span>
+              </div>
+            </CardContent>
+          </Card>
+
+          <div className="grid gap-4 lg:grid-cols-3">
+            <Card className="lg:col-span-2">
+              <CardHeader>
+                <CardTitle>Trend</CardTitle>
+                <CardDescription>Daily focus with a rolling 7-day average</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <ChartContainer config={trendConfig} className="aspect-auto h-64 w-full">
+                  <ComposedChart data={trendData} margin={{ top: 8, right: 4, left: 4, bottom: 0 }}>
+                    <CartesianGrid vertical={false} />
+                    <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} interval="preserveStartEnd" minTickGap={16} />
+                    <YAxis
+                      yAxisId="min"
+                      tickLine={false}
+                      axisLine={false}
+                      width={40}
+                      {...minuteAxis(Math.max(0, ...trendData.map((d) => Math.max(d.focus ?? 0, d.rolling ?? 0))))}
+                    />
+                    <YAxis yAxisId="q" orientation="right" domain={[0, 100]} hide />
+                    <ChartTooltip
+                      cursor={{ fill: "var(--muted)", opacity: 0.4 }}
+                      content={
+                        <ChartTooltipContent
+                          labelFormatter={(_, p) => {
+                            const day = p?.[0]?.payload?.day as number | undefined;
+                            return day ? formatHumanDate(`${yearMonth}-${String(day).padStart(2, "0")}`) : "";
+                          }}
+                          valueFormatter={(v, k) => (k === "quality" ? `${v} / 100` : formatDuration(v * 60))}
+                        />
+                      }
+                    />
+                    <ChartLegend content={<ChartLegendContent />} />
+                    <Bar yAxisId="min" dataKey="focus" fill="var(--color-focus)" radius={[3, 3, 0, 0]} maxBarSize={14} />
+                    <Line yAxisId="min" dataKey="rolling" type="monotone" stroke="var(--color-rolling)" strokeWidth={2} dot={false} />
+                    <Line yAxisId="q" dataKey="quality" type="monotone" stroke="var(--color-quality)" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />
+                  </ComposedChart>
+                </ChartContainer>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>By tag</CardTitle>
+                <CardDescription>Share of focus time</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {data.tagShares.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-muted-foreground">No tagged tasks yet.</p>
+                ) : (
+                  data.tagShares.map((s) => (
+                    <ShareRow key={s.label} label={s.label} durationSec={s.durationSec} percentage={s.percentage} />
+                  ))
+                )}
+              </CardContent>
+            </Card>
           </div>
         </>
-      )}
+      ) : null}
     </div>
   );
 }

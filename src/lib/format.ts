@@ -131,3 +131,23 @@ export function getMonthLeadingBlankCount(yearMonth: string): number {
   const jsDay = new Date(y, m - 1, 1).getDay(); // 0=Sun..6=Sat
   return (jsDay + 6) % 7; // Monday-first: Mon=0..Sun=6
 }
+
+/** Evenly spaced axis ticks for a minutes scale, landing on readable boundaries. */
+export function minuteTicks(maxMinutes: number): number[] {
+  const max = Math.max(1, maxMinutes);
+  const step = max <= 60 ? 15 : max <= 180 ? 30 : max <= 480 ? 60 : max <= 960 ? 120 : 240;
+  const top = Math.ceil(max / step) * step;
+  return Array.from({ length: top / step + 1 }, (_, i) => i * step);
+}
+
+export function formatMinuteTick(v: number): string {
+  if (v === 0) return "0";
+  if (v % 60 === 0) return `${v / 60}h`;
+  return v > 60 ? `${Math.floor(v / 60)}h${v % 60}` : `${v}m`;
+}
+
+/** Props for a Recharts minutes axis: hour-aligned ticks and a matching domain. */
+export function minuteAxis(maxMinutes: number) {
+  const ticks = minuteTicks(maxMinutes);
+  return { ticks, domain: [0, ticks[ticks.length - 1]] as [number, number], tickFormatter: formatMinuteTick };
+}

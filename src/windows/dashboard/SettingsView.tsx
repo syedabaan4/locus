@@ -1,12 +1,37 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Download, Plus, Search, Shield, Trash2, Volume1, Volume2, X } from "lucide-react";
-import { EmptyState } from "../../components/ui/EmptyState";
-import { SegmentedControl } from "../../components/ui/SegmentedControl";
-import { ToggleSwitch } from "../../components/ui/ToggleSwitch";
-import { Tooltip } from "../../components/ui/Tooltip";
-import { api } from "../../lib/api";
-import { playChime } from "../../lib/audio";
-import type { AppRule, AppSettings } from "../../lib/types";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Download, Plus, Search, Trash2, Volume2, X } from "lucide-react";
+import { toast } from "sonner";
+import { ClassificationBadge, CLASSIFICATION_DOT, CLASSIFICATION_LABEL, CLASSIFICATIONS, type Classification } from "@/components/locus/classification";
+import { Hint } from "@/components/locus/hint";
+import { PageHeader } from "@/components/locus/page-header";
+import { StateEmpty } from "@/components/locus/state-empty";
+import { Button } from "@/components/ui/button";
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { Kbd, KbdGroup } from "@/components/ui/kbd";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useUndoableDelete } from "@/hooks/use-undoable-delete";
+import { api } from "@/lib/api";
+import { playChime } from "@/lib/audio";
+import type { AppRule, AppSettings } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+const SHORTCUTS: Array<[string, string]> = [
+  ["Ctrl+Alt+L", "Open or close the panel"],
+  ["Ctrl+Alt+S", "Start or pause focus"],
+  ["Ctrl+1–5", "Switch dashboard view"],
+  ["Ctrl+B", "Toggle sidebar"],
+  ["[ ]", "Previous / next period"],
+  ["Ctrl+Z", "Undo a delete"],
+];
 
 export function SettingsView() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -14,96 +39,21 @@ export function SettingsView() {
   const [recentExes, setRecentExes] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [exportStatus, setExportStatus] = useState<string | null>(null);
-  const [exportError, setExportError] = useState<string | null>(null);
-  const [chimePlayed, setChimePlayed] = useState(false);
-  const [exportFlash, setExportFlash] = useState<"json" | "csv" | null>(null);
-  const [liveStatus, setLiveStatus] = useState("");
-  const chimeTimerRef = useRef<number | null>(null);
-  const exportTimerRef = useRef<number | null>(null);
 
-  const [newExe, setNewExe] = useState("");
-  const [newPattern, setNewPattern] = useState("");
-  const [newLabel, setNewLabel] = useState("");
-  const [newClass, setNewClass] = useState<"focused" | "neutral" | "distracting">("focused");
-  const [ruleQuery, setRuleQuery] = useState("");
-  const [ruleError, setRuleError] = useState<{ field: "exe" | "pattern"; message: string } | null>(
-    null,
-  );
-  const [pendingDeleteRule, setPendingDeleteRule] = useState<AppRule | null>(null);
-
-  const exeInputRef = useRef<HTMLInputElement | null>(null);
-  const patternInputRef = useRef<HTMLInputElement | null>(null);
-  const labelInputRef = useRef<HTMLInputElement | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const pendingDeleteRuleRef = useRef<AppRule | null>(null);
-  pendingDeleteRuleRef.current = pendingDeleteRule;
-
-  const loadSettings = useCallback(() => {
+  const load = useCallback(() => {
     setLoading(true);
     setLoadError(null);
-    Promise.all([
-      api.fetchSettings(),
-      api.getAppRules(),
-      api.getTodayActivity().catch(() => null),
-    ])
+    Promise.all([api.fetchSettings(), api.getAppRules(), api.getTodayActivity().catch(() => null)])
       .then(([s, r, act]) => {
         setSettings(s);
         setRules(r);
-        if (act?.apps) {
-          const uniq = Array.from(new Set(act.apps.map((a) => a.appExe.trim()).filter(Boolean)));
-          setRecentExes(uniq);
-        }
+        if (act?.apps) setRecentExes(Array.from(new Set(act.apps.map((a) => a.appExe.trim()).filter(Boolean))));
       })
-      .catch((err: unknown) => {
-        setLoadError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        setLoading(false);
-      });
+      .catch((err: unknown) => setLoadError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setLoading(false));
   }, []);
 
-  const handleUndoDeleteRule = useCallback(() => {
-    if (!pendingDeleteRuleRef.current) return;
-    const exe = pendingDeleteRuleRef.current.appExe;
-    setPendingDeleteRule(null);
-    setLiveStatus(`Restored rule for ${exe}`);
-  }, []);
-
-  useEffect(() => {
-    loadSettings();
-    return () => {
-      if (chimeTimerRef.current !== null) window.clearTimeout(chimeTimerRef.current);
-      if (exportTimerRef.current !== null) window.clearTimeout(exportTimerRef.current);
-      if (pendingDeleteRuleRef.current) {
-        void api.removeAppRule(pendingDeleteRuleRef.current.id);
-      }
-    };
-  }, [loadSettings]);
-
-  // Ctrl+Z restores staged rule delete when not typing inside a form field
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
-      if (e.key.toLowerCase() !== "z") return;
-      const target = document.activeElement as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (pendingDeleteRuleRef.current) {
-        e.preventDefault();
-        handleUndoDeleteRule();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleUndoDeleteRule]);
+  useEffect(load, [load]);
 
   const update = async (patch: Partial<AppSettings>) => {
     if (!settings) return;
@@ -112,824 +62,454 @@ export function SettingsView() {
     await api.updateSettings(next);
   };
 
-  const handleSetPillPosition = async (preset: "left" | "center" | "right") => {
-    const offset = preset === "left" ? -280 : preset === "right" ? 280 : 0;
-    const snapped = await api.setPillOffset(offset, true);
-    setSettings((prev) => (prev ? { ...prev, pillOffsetX: snapped } : prev));
-    setLiveStatus(`Floating pill aligned to ${preset}`);
-  };
-
-  const handleAddRule = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanExe = newExe.trim().toLowerCase();
-    const cleanPattern = newPattern.trim();
-
-    if (!cleanExe) {
-      setRuleError({ field: "exe", message: "Enter an executable name such as code.exe." });
-      exeInputRef.current?.focus();
-      return;
-    }
-
-    if (cleanPattern) {
-      try {
-        new RegExp(cleanPattern);
-      } catch {
-        setRuleError({
-          field: "pattern",
-          message: "Enter a valid regular expression for title matching.",
-        });
-        patternInputRef.current?.focus();
-        return;
-      }
-    }
-
-    setRuleError(null);
-    await api.saveAppRule({
-      id: 0,
-      appExe: cleanExe,
-      titlePattern: cleanPattern ? cleanPattern : null,
-      displayLabel: newLabel.trim() ? newLabel.trim() : null,
-      classification: newClass,
-      priority: cleanPattern ? 85 : 60,
-    });
-    setNewExe("");
-    setNewPattern("");
-    setNewLabel("");
-    setRules(await api.getAppRules());
-    setLiveStatus(`Added ${newClass} rule for ${cleanExe}`);
-  };
-
-  const handleStageDeleteRule = async (rule: AppRule) => {
-    if (pendingDeleteRuleRef.current && pendingDeleteRuleRef.current.id !== rule.id) {
-      await api.removeAppRule(pendingDeleteRuleRef.current.id);
-      setRules(await api.getAppRules());
-    }
-    setPendingDeleteRule(rule);
-    setLiveStatus(`Removed rule for ${rule.appExe}. Press Ctrl+Z or select Undo to restore.`);
-  };
-
-  const handleDismissDeleteRule = async () => {
-    if (!pendingDeleteRule) return;
-    const target = pendingDeleteRule;
-    setPendingDeleteRule(null);
-    await api.removeAppRule(target.id);
-    setRules(await api.getAppRules());
-  };
-
-  const activeRules = rules.filter((r) => r.id !== pendingDeleteRule?.id);
-  const normalizedQuery = ruleQuery.trim().toLowerCase();
-  const visibleRules = normalizedQuery
-    ? activeRules.filter(
-        (r) =>
-          r.appExe.toLowerCase().includes(normalizedQuery) ||
-          (r.displayLabel?.toLowerCase().includes(normalizedQuery) ?? false) ||
-          (r.titlePattern?.toLowerCase().includes(normalizedQuery) ?? false) ||
-          r.classification.toLowerCase().includes(normalizedQuery),
-      )
-    : activeRules;
-
   if (loading) {
     return (
-      <div aria-busy="true" className="space-y-5 max-w-4xl skeleton-shimmer">
+      <div aria-busy="true" className="space-y-6">
         <span className="sr-only">Loading settings</span>
-        <div className="h-12 w-64 rounded-xl bg-white/[0.04]" />
-        <div className="h-72 rounded-[20px] bg-white/[0.04]" />
-        <div className="h-56 rounded-[20px] bg-white/[0.04]" />
+        <Skeleton className="h-12 w-64" />
+        <Skeleton className="h-64 rounded-xl" />
+        <Skeleton className="h-48 rounded-xl" />
       </div>
     );
   }
 
   if (loadError || !settings) {
     return (
-      <div className="max-w-4xl">
-        <EmptyState
-          icon={<Shield strokeWidth={1.75} className="w-5 h-5" />}
-          title="Could not load settings"
-          description={loadError ?? "Local settings store did not respond. Retry to reconnect."}
-          actionLabel="Retry"
-          onAction={loadSettings}
-        />
-      </div>
+      <StateEmpty
+        title="Couldn't load settings"
+        description={loadError ?? undefined}
+      >
+        <Button variant="outline" onClick={load}>
+          Try again
+        </Button>
+      </StateEmpty>
     );
   }
 
-  const pillPosPreset: "left" | "center" | "right" =
-    settings.pillOffsetX <= -120
-      ? "left"
-      : settings.pillOffsetX >= 120
-        ? "right"
-        : "center";
-  const volumePct = Math.round(((settings.soundVolume - 0.1) / 0.9) * 100);
+  const pillPos = settings.pillOffsetX <= -120 ? "left" : settings.pillOffsetX >= 120 ? "right" : "center";
 
   return (
-    <div className="space-y-6 max-w-4xl">
-      <div role="status" aria-live="polite" className="sr-only">
-        {liveStatus}
-      </div>
+    <div className="space-y-6">
+      <PageHeader title="Settings" description="Changes save automatically." />
 
-      <div>
-        <h1 className="text-xl font-semibold text-zinc-100">Behavior, tracking &amp; rules</h1>
-        <p className="text-[13px] text-[var(--color-text-secondary)]">
-          All telemetry, timers, and classification rules stay local on this machine.
-        </p>
-      </div>
-
-      {/* Group 1: Focus & flow */}
-      <section className="space-y-2" aria-labelledby="settings-group-focus">
-        <h2
-          id="settings-group-focus"
-          className="text-xs font-medium text-[var(--color-text-secondary)] px-1"
-        >
-          Focus &amp; flow
-        </h2>
-        <div className="p-4 rounded-[20px] card-neutral divide-y divide-white/[0.06]">
-          <div className="py-3 first:pt-1 flex items-center justify-between gap-4">
-            <div>
-              <div className="text-sm font-medium text-white">Gentle overtime</div>
-              <div className="text-xs text-[var(--color-text-secondary)]">
-                Chime softly at 00:00 and count up in flow instead of interrupting mid-thought
-              </div>
-            </div>
-            <ToggleSwitch
-              label="Gentle overtime"
-              checked={settings.gentleOvertime}
-              onChange={(val) => void update({ gentleOvertime: val })}
-            />
-          </div>
-
-          <div className="py-3 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <label htmlFor="locus-idle-threshold" className="text-sm font-medium text-white block">
-                Idle guard threshold
-              </label>
-              <div className="text-xs text-[var(--color-text-secondary)]">
-                Prompt to keep or trim idle time after no mouse or keyboard input
-              </div>
-            </div>
-            <select
-              id="locus-idle-threshold"
-              name="idleThresholdSec"
-              value={settings.idleThresholdSec}
-              onChange={(e) => void update({ idleThresholdSec: Number(e.target.value) })}
-              className="px-3 py-1.5 rounded-lg bg-[#111113] border border-[var(--color-border-control)] focus:border-white/75 text-xs text-zinc-100 outline-none transition-colors duration-150 cursor-pointer"
-            >
-              <option value={180} className="bg-[#161618]">
-                3 minutes
-              </option>
-              <option value={300} className="bg-[#161618]">
-                5 minutes
-              </option>
-              <option value={600} className="bg-[#161618]">
-                10 minutes
-              </option>
-              <option value={0} className="bg-[#161618]">
-                Disabled
-              </option>
-            </select>
-          </div>
-
-          <div className="py-3 last:pb-1 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <label htmlFor="locus-chime-volume" className="text-sm font-medium text-white block">
-                Acoustic chime &amp; volume
-              </label>
-              <div className="text-xs text-[var(--color-text-secondary)]">
-                Soft harmonic chime on session completion
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-2">
-                <Volume1
-                  aria-hidden="true"
-                  strokeWidth={1.75}
-                  className="w-3.5 h-3.5 text-[var(--color-text-muted)]"
-                />
-                <input
-                  id="locus-chime-volume"
-                  name="soundVolume"
-                  type="range"
-                  aria-label="Chime volume"
-                  min={0.1}
-                  max={1}
-                  step={0.05}
-                  disabled={!settings.soundEnabled}
-                  value={settings.soundVolume}
-                  style={{ ["--range-pct" as string]: `${Math.max(0, Math.min(100, volumePct))}%` }}
-                  onChange={(e) => void update({ soundVolume: Number(e.target.value) })}
-                  className="w-24 locus-range"
-                />
-                <Volume2
-                  aria-hidden="true"
-                  strokeWidth={1.75}
-                  className="w-3.5 h-3.5 text-[var(--color-text-muted)]"
-                />
-                <span className="tabular-nums text-xs w-9 text-right text-[var(--color-text-secondary)]">
-                  {Math.round(settings.soundVolume * 100)}%
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  playChime("focus_done", settings.soundVolume);
-                  setChimePlayed(true);
-                  setLiveStatus("Played sample focus chime");
-                  if (chimeTimerRef.current !== null) window.clearTimeout(chimeTimerRef.current);
-                  chimeTimerRef.current = window.setTimeout(() => setChimePlayed(false), 1200);
-                }}
-                className="btn-press min-w-[74px] px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-xs text-white flex items-center justify-center gap-1 cursor-pointer"
-              >
-                {chimePlayed ? (
-                  <>
-                    <Check
-                      key="chime-check"
-                      aria-hidden="true"
-                      strokeWidth={1.75}
-                      className="icon-swap-in w-3.5 h-3.5 text-[var(--color-status-focus)]"
-                    />
-                    <span>Played</span>
-                  </>
-                ) : (
-                  <>
-                    <Volume2 key="chime-vol" aria-hidden="true" strokeWidth={1.75} className="icon-swap-in w-3.5 h-3.5" />
-                    <span>Test</span>
-                  </>
-                )}
-              </button>
-              <ToggleSwitch
-                label="Acoustic chime"
-                checked={settings.soundEnabled}
-                onChange={(val) => void update({ soundEnabled: val })}
+      <Card className="gap-0 py-0">
+        <SectionHeader title="Focus" />
+        <SettingRow title="Gentle overtime" description="When time is up, chime softly and keep counting instead of interrupting you.">
+          <Switch checked={settings.gentleOvertime} onCheckedChange={(v) => void update({ gentleOvertime: v })} aria-label="Gentle overtime" />
+        </SettingRow>
+        <SettingRow title="Idle detection" description="Ask what to do with the time after you've been away from the keyboard.">
+          <Select value={String(settings.idleThresholdSec)} onValueChange={(v) => void update({ idleThresholdSec: Number(v) })}>
+            <SelectTrigger className="w-40" aria-label="Idle detection threshold">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              <SelectItem value="180">After 3 minutes</SelectItem>
+              <SelectItem value="300">After 5 minutes</SelectItem>
+              <SelectItem value="600">After 10 minutes</SelectItem>
+              <SelectItem value="0">Never</SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingRow>
+        <SettingRow title="Completion chime" description="A soft tone when a session or break ends.">
+          <div className="flex items-center gap-4">
+            <div className={cn("flex items-center gap-3 transition-opacity", !settings.soundEnabled && "pointer-events-none opacity-40")}>
+              <Slider
+                className="w-28"
+                min={0.1}
+                max={1}
+                step={0.05}
+                value={[settings.soundVolume]}
+                onValueChange={([v]) => setSettings((s) => (s ? { ...s, soundVolume: v } : s))}
+                onValueCommit={([v]) => void update({ soundVolume: v })}
+                aria-label="Chime volume"
+                disabled={!settings.soundEnabled}
               />
+              <span className="w-9 text-right text-sm text-muted-foreground tabular">{Math.round(settings.soundVolume * 100)}%</span>
+              <Hint label="Play a sample">
+                <Button
+                  variant="outline"
+                  size="icon-sm"
+                  aria-label="Play sample chime"
+                  onClick={() => playChime("focus_done", settings.soundVolume)}
+                >
+                  <Volume2 />
+                </Button>
+              </Hint>
             </div>
+            <Switch checked={settings.soundEnabled} onCheckedChange={(v) => void update({ soundEnabled: v })} aria-label="Completion chime" />
           </div>
-        </div>
-      </section>
+        </SettingRow>
+      </Card>
 
-      {/* Group 2: App tracking & privacy */}
-      <section className="space-y-2" aria-labelledby="settings-group-privacy">
-        <h2
-          id="settings-group-privacy"
-          className="text-xs font-medium text-[var(--color-text-secondary)] px-1"
-        >
-          App tracking &amp; privacy
-        </h2>
-        <div className="p-4 rounded-[20px] card-neutral divide-y divide-white/[0.06]">
-          <div className="py-3 first:pt-1 flex items-center justify-between gap-4">
-            <div>
-              <div className="text-sm font-medium text-white">Local foreground app tracking</div>
-              <div className="text-xs text-[var(--color-text-secondary)]">
-                Record active app and browser category during focus sessions with zero cloud sync
-              </div>
-            </div>
-            <ToggleSwitch
-              label="Local foreground app tracking"
-              checked={settings.appTrackingEnabled}
-              onChange={(val) => void update({ appTrackingEnabled: val })}
-            />
-          </div>
+      <Card className="gap-0 py-0">
+        <SectionHeader title="Tracking & privacy" description="App tracking runs locally and is never uploaded" />
+        <SettingRow title="Track active apps" description="Record which app is in the foreground during focus sessions to measure distraction.">
+          <Switch checked={settings.appTrackingEnabled} onCheckedChange={(v) => void update({ appTrackingEnabled: v })} aria-label="Track active apps" />
+        </SettingRow>
+        <SettingRow title="Privacy mode" description="Store only app names and categories. Window and tab titles are never saved.">
+          <Switch checked={settings.privacyMode} onCheckedChange={(v) => void update({ privacyMode: v })} aria-label="Privacy mode" />
+        </SettingRow>
+      </Card>
 
-          <div className="py-3 last:pb-1 flex items-center justify-between gap-4">
-            <div>
-              <div className="text-sm font-medium text-white">Privacy mode</div>
-              <div className="text-xs text-[var(--color-text-secondary)]">
-                Store only app name and category — omit matched window or tab title hints
-              </div>
-            </div>
-            <ToggleSwitch
-              label="Privacy mode"
-              checked={settings.privacyMode}
-              onChange={(val) => void update({ privacyMode: val })}
-            />
-          </div>
-        </div>
-      </section>
-
-      {/* Group 3: Floating pill & system */}
-      <section className="space-y-2" aria-labelledby="settings-group-system">
-        <h2
-          id="settings-group-system"
-          className="text-xs font-medium text-[var(--color-text-secondary)] px-1"
-        >
-          Floating pill &amp; system
-        </h2>
-        <div className="p-4 rounded-[20px] card-neutral divide-y divide-white/[0.06]">
-          <div className="py-3 first:pt-1 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <div className="text-sm font-medium text-white">Floating pill position</div>
-              <div className="text-xs text-[var(--color-text-secondary)]">
-                Align horizontally along the top edge or drag the pill directly (offset{" "}
-                <span className="tabular-nums">{settings.pillOffsetX}px</span>)
-              </div>
-            </div>
-            <SegmentedControl
-              ariaLabel="Pill horizontal position"
-              size="sm"
-              value={pillPosPreset}
-              onChange={(val) => void handleSetPillPosition(val)}
-              options={[
-                { value: "left", label: "Left" },
-                { value: "center", label: "Center" },
-                { value: "right", label: "Right" },
-              ]}
-            />
-          </div>
-
-          <div className="py-3 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <label htmlFor="locus-fullscreen-dodge" className="text-sm font-medium text-white block">
-                Fullscreen auto-dodge
-              </label>
-              <div className="text-xs text-[var(--color-text-secondary)]">
-                Automatically hide or dim the floating pill over fullscreen apps or screen-shares
-              </div>
-            </div>
-            <select
-              id="locus-fullscreen-dodge"
-              name="fullscreenBehavior"
-              value={settings.fullscreenBehavior}
-              onChange={(e) =>
-                void update({
-                  fullscreenBehavior: e.target.value as AppSettings["fullscreenBehavior"],
-                })
-              }
-              className="px-3 py-1.5 rounded-lg bg-[#111113] border border-[var(--color-border-control)] focus:border-white/75 text-xs text-zinc-100 outline-none transition-colors duration-150 cursor-pointer"
-            >
-              <option value="hide" className="bg-[#161618]">
-                Hide completely
-              </option>
-              <option value="dim" className="bg-[#161618]">
-                Dim to 35%
-              </option>
-              <option value="off" className="bg-[#161618]">
-                Stay visible
-              </option>
-            </select>
-          </div>
-
-          <div className="py-3 flex items-center justify-between gap-4">
-            <div>
-              <div className="text-sm font-medium text-white">Start with Windows</div>
-              <div className="text-xs text-[var(--color-text-secondary)]">
-                Launch Locus quietly as a floating pill on login
-              </div>
-            </div>
-            <ToggleSwitch
-              label="Start with Windows"
-              checked={settings.autostartEnabled}
-              onChange={(val) => void update({ autostartEnabled: val })}
-            />
-          </div>
-
-          <div className="py-3 last:pb-1 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <div className="text-sm font-medium text-white">Keyboard shortcuts</div>
-              <div className="text-xs text-[var(--color-text-secondary)]">
-                System-wide hotkeys and navigation shortcuts inside Locus
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--color-text-secondary)]">
-              <span className="inline-flex items-center gap-1">
-                <kbd className="kbd-chip">Ctrl+Alt+L</kbd>
-                <span>Toggle panel</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <kbd className="kbd-chip">Ctrl+Alt+S</kbd>
-                <span>Start/Pause</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <kbd className="kbd-chip">Ctrl+,</kbd>
-                <span>Settings</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <kbd className="kbd-chip">Ctrl+B</kbd>
-                <span>Sidebar</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <kbd className="kbd-chip">Ctrl+1–5</kbd>
-                <span>Views</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <kbd className="kbd-chip">Ctrl+Z</kbd>
-                <span>Undo</span>
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* App Classification Rules */}
-      <section className="space-y-2" aria-labelledby="settings-group-rules">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-          <h2
-            id="settings-group-rules"
-            className="text-xs font-medium text-[var(--color-text-secondary)]"
+      <Card className="gap-0 py-0">
+        <SectionHeader title="Floating pill" />
+        <SettingRow title="Position" description="Snap the pill along the top edge, or drag it anywhere.">
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            value={pillPos}
+            onValueChange={async (v) => {
+              if (!v) return;
+              const snapped = await api.setPillOffset(v === "left" ? -280 : v === "right" ? 280 : 0, true);
+              setSettings((s) => (s ? { ...s, pillOffsetX: snapped } : s));
+            }}
+            aria-label="Pill position"
           >
-            App &amp; browser title rules ({activeRules.length})
-          </h2>
-          {activeRules.length >= 5 && (
-            <div className="relative w-56">
-              <Search
-                aria-hidden="true"
-                strokeWidth={1.75}
-                className="w-3.5 h-3.5 text-[var(--color-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              />
-              <input
-                ref={searchInputRef}
-                type="search"
-                aria-label="Search app classification rules"
-                value={ruleQuery}
-                onChange={(e) => setRuleQuery(e.target.value)}
-                placeholder={`Filter ${activeRules.length} rules…`}
-                className={`w-full py-1 pl-8 rounded-lg bg-white/[0.05] border border-[var(--color-border-control)] focus:border-white/75 text-xs text-white placeholder:text-[var(--color-text-muted)] outline-none transition-colors duration-150 ${
-                  ruleQuery.length > 0 ? "pr-7" : "pr-2.5"
-                }`}
-              />
-              {ruleQuery.length > 0 && (
-                <button
-                  type="button"
-                  aria-label="Clear rule search"
-                  onClick={() => {
-                    setRuleQuery("");
-                    searchInputRef.current?.focus();
-                  }}
-                  className="btn-press-icon absolute right-1 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                >
-                  <X aria-hidden="true" strokeWidth={1.75} className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+            <ToggleGroupItem value="left" className="px-3">Left</ToggleGroupItem>
+            <ToggleGroupItem value="center" className="px-3">Center</ToggleGroupItem>
+            <ToggleGroupItem value="right" className="px-3">Right</ToggleGroupItem>
+          </ToggleGroup>
+        </SettingRow>
+        <SettingRow title="Full-screen apps" description="What the pill does when a game, video or screen share is full screen.">
+          <Select
+            value={settings.fullscreenBehavior}
+            onValueChange={(v) => void update({ fullscreenBehavior: v as AppSettings["fullscreenBehavior"] })}
+          >
+            <SelectTrigger className="w-40" aria-label="Full-screen behavior">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              <SelectItem value="hide">Hide it</SelectItem>
+              <SelectItem value="dim">Dim it</SelectItem>
+              <SelectItem value="off">Keep it visible</SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingRow>
+        <SettingRow title="Launch at sign-in" description="Open Locus in the background when you sign in to Windows.">
+          <Switch checked={settings.autostartEnabled} onCheckedChange={(v) => void update({ autostartEnabled: v })} aria-label="Launch at sign-in" />
+        </SettingRow>
+      </Card>
 
-        <div className="p-4 rounded-[20px] card-neutral space-y-3">
-          <datalist id="locus-recent-exes">
-            {recentExes.map((exe) => (
-              <option key={exe} value={exe} />
+      <RulesCard rules={rules} setRules={setRules} recentExes={recentExes} />
+
+      <div className="grid items-start gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>Keyboard shortcuts</CardTitle>
+            <CardDescription>Global hotkeys work from any app</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {SHORTCUTS.map(([keys, label]) => (
+              <div key={keys} className="flex items-center justify-between gap-4 text-sm">
+                <span className="text-muted-foreground">{label}</span>
+                <KbdGroup>
+                  {keys.split(/\+| /).map((k) => (
+                    <Kbd key={k}>{k}</Kbd>
+                  ))}
+                </KbdGroup>
+              </div>
             ))}
-          </datalist>
-
-          <form onSubmit={handleAddRule} noValidate className="space-y-2">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 items-end">
-              <div>
-                <label
-                  htmlFor="locus-rule-exe"
-                  className="text-[11px] font-medium text-[var(--color-text-secondary)] block mb-1"
-                >
-                  App executable
-                </label>
-                <div className="relative">
-                  <input
-                    ref={exeInputRef}
-                    id="locus-rule-exe"
-                    name="appExe"
-                    type="text"
-                    list="locus-recent-exes"
-                    value={newExe}
-                    onChange={(e) => {
-                      setNewExe(e.target.value);
-                      if (ruleError?.field === "exe") setRuleError(null);
-                    }}
-                    placeholder="code.exe"
-                    aria-invalid={ruleError?.field === "exe" ? "true" : undefined}
-                    aria-describedby={ruleError?.field === "exe" ? "locus-rule-error" : undefined}
-                    className={`w-full py-1.5 pl-2.5 rounded-lg bg-white/[0.05] border border-[var(--color-border-control)] focus:border-white/75 text-xs text-white placeholder:text-[var(--color-text-muted)] outline-none transition-colors duration-150 ${
-                      newExe.length > 0 ? "pr-7" : "pr-2.5"
-                    }`}
-                  />
-                  {newExe.length > 0 && (
-                    <button
-                      type="button"
-                      aria-label="Clear executable name"
-                      onClick={() => {
-                        setNewExe("");
-                        setRuleError(null);
-                        exeInputRef.current?.focus();
-                      }}
-                      className="btn-press-icon absolute right-1 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                    >
-                      <X aria-hidden="true" strokeWidth={1.75} className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="locus-rule-pattern"
-                  className="text-[11px] font-medium text-[var(--color-text-secondary)] block mb-1"
-                >
-                  Window title match
-                </label>
-                <div className="relative">
-                  <input
-                    ref={patternInputRef}
-                    id="locus-rule-pattern"
-                    name="titlePattern"
-                    type="text"
-                    value={newPattern}
-                    onChange={(e) => {
-                      setNewPattern(e.target.value);
-                      if (ruleError?.field === "pattern") setRuleError(null);
-                    }}
-                    placeholder="YouTube|Reddit"
-                    aria-invalid={ruleError?.field === "pattern" ? "true" : undefined}
-                    aria-describedby={ruleError?.field === "pattern" ? "locus-rule-error" : undefined}
-                    className={`w-full py-1.5 pl-2.5 rounded-lg bg-white/[0.05] border border-[var(--color-border-control)] focus:border-white/75 text-xs text-white placeholder:text-[var(--color-text-muted)] outline-none transition-colors duration-150 ${
-                      newPattern.length > 0 ? "pr-7" : "pr-2.5"
-                    }`}
-                  />
-                  {newPattern.length > 0 && (
-                    <button
-                      type="button"
-                      aria-label="Clear title pattern"
-                      onClick={() => {
-                        setNewPattern("");
-                        setRuleError(null);
-                        patternInputRef.current?.focus();
-                      }}
-                      className="btn-press-icon absolute right-1 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                    >
-                      <X aria-hidden="true" strokeWidth={1.75} className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="locus-rule-label"
-                  className="text-[11px] font-medium text-[var(--color-text-secondary)] block mb-1"
-                >
-                  Display name
-                </label>
-                <div className="relative">
-                  <input
-                    ref={labelInputRef}
-                    id="locus-rule-label"
-                    name="displayLabel"
-                    type="text"
-                    value={newLabel}
-                    onChange={(e) => setNewLabel(e.target.value)}
-                    placeholder="VS Code"
-                    className={`w-full py-1.5 pl-2.5 rounded-lg bg-white/[0.05] border border-[var(--color-border-control)] focus:border-white/75 text-xs text-white placeholder:text-[var(--color-text-muted)] outline-none transition-colors duration-150 ${
-                      newLabel.length > 0 ? "pr-7" : "pr-2.5"
-                    }`}
-                  />
-                  {newLabel.length > 0 && (
-                    <button
-                      type="button"
-                      aria-label="Clear display name"
-                      onClick={() => {
-                        setNewLabel("");
-                        labelInputRef.current?.focus();
-                      }}
-                      className="btn-press-icon absolute right-1 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                    >
-                      <X aria-hidden="true" strokeWidth={1.75} className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="locus-rule-class"
-                  className="text-[11px] font-medium text-[var(--color-text-secondary)] block mb-1"
-                >
-                  Category
-                </label>
-                <select
-                  id="locus-rule-class"
-                  name="classification"
-                  value={newClass}
-                  onChange={(e) =>
-                    setNewClass(e.target.value as "focused" | "neutral" | "distracting")
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#111113] border border-[var(--color-border-control)] focus:border-white/75 text-xs text-white outline-none transition-colors duration-150 cursor-pointer"
-                >
-                  <option value="focused" className="bg-[#161618]">
-                    Focused
-                  </option>
-                  <option value="neutral" className="bg-[#161618]">
-                    Neutral
-                  </option>
-                  <option value="distracting" className="bg-[#161618]">
-                    Distracting
-                  </option>
-                </select>
-              </div>
-
-              <button
-                type="submit"
-                className="btn-press h-[30px] px-3 rounded-lg bg-white hover:bg-zinc-200 text-[#141416] font-semibold text-xs flex items-center justify-center gap-1 cursor-pointer"
-              >
-                <Plus aria-hidden="true" strokeWidth={1.75} className="w-3.5 h-3.5" />
-                <span>Add rule</span>
-              </button>
-            </div>
-
-            {ruleError && (
-              <p
-                id="locus-rule-error"
-                role="alert"
-                className="text-[11px] text-[var(--color-status-distracting)]"
-              >
-                {ruleError.message}
-              </p>
-            )}
-          </form>
-
-          {/* Lossless Undo bar for deleted rule */}
-          {pendingDeleteRule && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="px-3 py-2 rounded-xl bg-white/[0.06] border border-[var(--color-border-subtle)] flex items-center justify-between gap-2 text-xs"
-            >
-              <span className="text-white/90 truncate">
-                Removed rule for <span className="font-mono">{pendingDeleteRule.appExe}</span>.
-              </span>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleUndoDeleteRule}
-                  className="btn-press px-2.5 py-1 rounded-lg bg-white hover:bg-zinc-200 text-[#141416] font-semibold text-[11px] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <span>Undo</span>
-                  <kbd className="kbd-chip !bg-black/10 !border-black/15 !text-[#141416] !text-[11px] !px-1">
-                    Ctrl+Z
-                  </kbd>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDismissDeleteRule()}
-                  className="btn-press px-2 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-white/85 text-[11px] cursor-pointer"
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          )}
-
-          {visibleRules.length === 0 ? (
-            normalizedQuery ? (
-              <EmptyState
-                compact
-                icon={<Search strokeWidth={1.75} className="w-4 h-4" />}
-                title={`No rules match "${ruleQuery.trim()}"`}
-                description="Clear the search filter or add a new executable rule above."
-                actionLabel="Clear filter"
-                onAction={() => setRuleQuery("")}
-              />
-            ) : (
-              <EmptyState
-                compact
-                icon={<Shield strokeWidth={1.75} className="w-4 h-4" />}
-                title="No classification rules configured"
-                description="Add a Windows executable (such as code.exe) or browser title regex above to tag apps as Focused, Neutral, or Distracting."
-              />
-            )
-          ) : (
-            <div className="scroll-edge-top max-h-60 overflow-y-auto overscroll-contain divide-y divide-white/[0.05]">
-              {visibleRules.map((r) => (
-                <div key={r.id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <span className="font-mono text-white/90 shrink-0">{r.appExe}</span>
-                    {r.displayLabel && (
-                      <span className="text-white/80 shrink-0">{r.displayLabel}</span>
-                    )}
-                    {r.titlePattern && (
-                      <Tooltip
-                        content={`/${r.titlePattern}/`}
-                        side="top"
-                        wrapperClassName="min-w-0 flex-1"
-                      >
-                        <span className="block font-mono text-[11px] text-[var(--color-text-muted)] truncate">
-                          /{r.titlePattern}/
-                        </span>
-                      </Tooltip>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span
-                      className={`px-2 py-0.5 rounded capitalize text-[11px] ${
-                        r.classification === "focused"
-                          ? "bg-[#34d399]/15 text-[var(--color-status-focus)]"
-                          : r.classification === "distracting"
-                            ? "bg-[#f87171]/15 text-[var(--color-status-distracting)]"
-                            : "bg-white/[0.06] text-[var(--color-text-secondary)]"
-                      }`}
-                    >
-                      {r.classification}
-                    </span>
-                    <Tooltip content="Remove rule" side="top" align="right">
-                      <button
-                        type="button"
-                        aria-label={`Remove rule for ${r.appExe}`}
-                        onClick={() => void handleStageDeleteRule(r)}
-                        className="btn-press-icon w-7 h-7 rounded-lg flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-status-distracting)] hover:bg-white/[0.06] cursor-pointer"
-                      >
-                        <Trash2 aria-hidden="true" strokeWidth={1.75} className="w-3.5 h-3.5" />
-                      </button>
-                    </Tooltip>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Data Export */}
-      <div className="p-4 rounded-[20px] card-neutral space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-white">Export local data</div>
-            <div className="text-xs text-[var(--color-text-secondary)] break-words">
-              {exportStatus ?? "Save complete sessions, tasks, and rules to Downloads"}
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={async () => {
-                setExportError(null);
-                try {
-                  const p = await api.exportData("json");
-                  setExportStatus(`Saved JSON: ${p}`);
-                  setExportFlash("json");
-                  setLiveStatus("Exported JSON archive to Downloads");
-                  if (exportTimerRef.current !== null) window.clearTimeout(exportTimerRef.current);
-                  exportTimerRef.current = window.setTimeout(() => setExportFlash(null), 1400);
-                } catch (err) {
-                  setExportError(
-                    err instanceof Error ? err.message : "Could not export JSON archive.",
-                  );
-                }
-              }}
-              className="btn-press px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-xs text-white flex items-center gap-1.5 cursor-pointer"
-            >
-              {exportFlash === "json" ? (
-                <>
-                  <Check
-                    key="json-check"
-                    aria-hidden="true"
-                    strokeWidth={1.75}
-                    className="icon-swap-in w-3.5 h-3.5 text-[var(--color-status-focus)]"
-                  />
-                  <span>Saved</span>
-                </>
-              ) : (
-                <>
-                  <Download key="json-dl" aria-hidden="true" strokeWidth={1.75} className="icon-swap-in w-3.5 h-3.5" />
-                  <span>Export JSON</span>
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                setExportError(null);
-                try {
-                  const p = await api.exportData("csv");
-                  setExportStatus(`Saved CSV: ${p}`);
-                  setExportFlash("csv");
-                  setLiveStatus("Exported CSV archive to Downloads");
-                  if (exportTimerRef.current !== null) window.clearTimeout(exportTimerRef.current);
-                  exportTimerRef.current = window.setTimeout(() => setExportFlash(null), 1400);
-                } catch (err) {
-                  setExportError(
-                    err instanceof Error ? err.message : "Could not export CSV archive.",
-                  );
-                }
-              }}
-              className="btn-press px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-xs text-white flex items-center gap-1.5 cursor-pointer"
-            >
-              {exportFlash === "csv" ? (
-                <>
-                  <Check
-                    key="csv-check"
-                    aria-hidden="true"
-                    strokeWidth={1.75}
-                    className="icon-swap-in w-3.5 h-3.5 text-[var(--color-status-focus)]"
-                  />
-                  <span>Saved</span>
-                </>
-              ) : (
-                <>
-                  <Download key="csv-dl" aria-hidden="true" strokeWidth={1.75} className="icon-swap-in w-3.5 h-3.5" />
-                  <span>Export CSV</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-        {exportError && (
-          <p role="alert" className="text-[11px] text-[var(--color-status-distracting)]">
-            {exportError}
-          </p>
-        )}
+          </CardContent>
+        </Card>
+        <ExportCard />
       </div>
     </div>
+  );
+}
+
+function SectionHeader({ title, description }: { title: string; description?: string }) {
+  return (
+    <CardHeader className="border-b py-5 [.border-b]:pb-5">
+      <CardTitle>{title}</CardTitle>
+      {description && <CardDescription>{description}</CardDescription>}
+    </CardHeader>
+  );
+}
+
+function SettingRow({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 border-b px-6 py-4 last:border-b-0">
+      <div className="min-w-0 max-w-lg space-y-0.5">
+        <div className="text-sm font-medium">{title}</div>
+        <p className="text-sm text-muted-foreground">{description}</p>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function RulesCard({
+  rules,
+  setRules,
+  recentExes,
+}: {
+  rules: AppRule[];
+  setRules: (r: AppRule[]) => void;
+  recentExes: string[];
+}) {
+  const [exe, setExe] = useState("");
+  const [pattern, setPattern] = useState("");
+  const [label, setLabel] = useState("");
+  const [cls, setCls] = useState<Classification>("focused");
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState<{ field: "exe" | "pattern"; message: string } | null>(null);
+
+  const refresh = useCallback(() => void api.getAppRules().then(setRules), [setRules]);
+  const del = useUndoableDelete<AppRule>({
+    getId: (r) => r.id,
+    describe: (r) => `rule for ${r.displayLabel ?? r.appExe}`,
+    commit: (r) => api.removeAppRule(r.id),
+    onCommitted: refresh,
+  });
+
+  const active = rules.filter((r) => !del.isPending(r));
+  const q = query.trim().toLowerCase();
+  const visible = q
+    ? active.filter((r) =>
+        [r.appExe, r.displayLabel ?? "", r.titlePattern ?? "", r.classification].some((f) => f.toLowerCase().includes(q)),
+      )
+    : active;
+
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanExe = exe.trim().toLowerCase();
+    const cleanPattern = pattern.trim();
+    if (!cleanExe) {
+      setError({ field: "exe", message: "Enter an app executable, like code.exe." });
+      return;
+    }
+    if (cleanPattern) {
+      try {
+        new RegExp(cleanPattern);
+      } catch {
+        setError({ field: "pattern", message: "That title pattern isn't a valid regular expression." });
+        return;
+      }
+    }
+    setError(null);
+    await api.saveAppRule({
+      id: 0,
+      appExe: cleanExe,
+      titlePattern: cleanPattern || null,
+      displayLabel: label.trim() || null,
+      classification: cls,
+      priority: cleanPattern ? 85 : 60,
+    });
+    setExe("");
+    setPattern("");
+    setLabel("");
+    refresh();
+    toast.success(`Added rule for ${label.trim() || cleanExe}`);
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>App rules</CardTitle>
+        <CardDescription>Decide which apps and sites count as focused, neutral or distracting</CardDescription>
+        {active.length >= 5 && (
+          <CardAction>
+            <InputGroup className="w-56">
+              <InputGroupAddon>
+                <Search />
+              </InputGroupAddon>
+              <InputGroupInput
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={`Search ${active.length} rules`}
+                aria-label="Search rules"
+              />
+              {query && (
+                <InputGroupAddon align="inline-end">
+                  <InputGroupButton size="icon-xs" aria-label="Clear search" onClick={() => setQuery("")}>
+                    <X />
+                  </InputGroupButton>
+                </InputGroupAddon>
+              )}
+            </InputGroup>
+          </CardAction>
+        )}
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <form onSubmit={add} noValidate className="space-y-2">
+          <datalist id="locus-recent-exes">
+            {recentExes.map((x) => (
+              <option key={x} value={x} />
+            ))}
+          </datalist>
+          <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_9.5rem_auto]">
+            <div className="space-y-1.5">
+              <Label htmlFor="rule-exe">App</Label>
+              <Input
+                id="rule-exe"
+                list="locus-recent-exes"
+                placeholder="code.exe"
+                value={exe}
+                onChange={(e) => {
+                  setExe(e.target.value);
+                  if (error?.field === "exe") setError(null);
+                }}
+                aria-invalid={error?.field === "exe" || undefined}
+                className="font-mono text-[13px]"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="rule-pattern">
+                Window title <span className="font-normal text-muted-foreground">(optional)</span>
+              </Label>
+              <Input
+                id="rule-pattern"
+                placeholder="YouTube|Reddit"
+                value={pattern}
+                onChange={(e) => {
+                  setPattern(e.target.value);
+                  if (error?.field === "pattern") setError(null);
+                }}
+                aria-invalid={error?.field === "pattern" || undefined}
+                className="font-mono text-[13px]"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="rule-label">
+                Display name <span className="font-normal text-muted-foreground">(optional)</span>
+              </Label>
+              <Input id="rule-label" placeholder="VS Code" value={label} onChange={(e) => setLabel(e.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="rule-class">Counts as</Label>
+              <Select value={cls} onValueChange={(v) => setCls(v as Classification)}>
+                <SelectTrigger id="rule-class" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {CLASSIFICATIONS.map((c) => (
+                    <SelectItem key={c} value={c}>
+                      <span className={cn("size-2 rounded-full", CLASSIFICATION_DOT[c])} />
+                      {CLASSIFICATION_LABEL[c]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <Button type="submit">
+              <Plus />
+              Add rule
+            </Button>
+          </div>
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error.message}
+            </p>
+          )}
+        </form>
+
+        <Separator />
+
+        {visible.length === 0 ? (
+          q ? (
+            <StateEmpty compact title={`No rules match “${query.trim()}”`}>
+              <Button variant="outline" size="sm" onClick={() => setQuery("")}>
+                Clear search
+              </Button>
+            </StateEmpty>
+          ) : (
+            <StateEmpty
+              compact
+              title="No rules yet"
+              description="Add an app above. Use a window title pattern to treat specific sites differently, like YouTube in Chrome."
+            />
+          )
+        ) : (
+          <div className="max-h-80 overflow-y-auto rounded-lg border">
+            <Table>
+              <TableHeader className="sticky top-0 z-10 bg-card">
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="pl-4">App</TableHead>
+                  <TableHead>Window title</TableHead>
+                  <TableHead>Counts as</TableHead>
+                  <TableHead className="w-12" />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {visible.map((r) => (
+                  <TableRow key={r.id} className="group">
+                    <TableCell className="pl-4">
+                      <div className="flex flex-col">
+                        <span className="font-medium">{r.displayLabel ?? r.appExe}</span>
+                        {r.displayLabel && <span className="font-mono text-xs text-muted-foreground">{r.appExe}</span>}
+                      </div>
+                    </TableCell>
+                    <TableCell className="max-w-56">
+                      {r.titlePattern ? (
+                        <code className="inline-block max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground" title={r.titlePattern}>
+                          {r.titlePattern}
+                        </code>
+                      ) : (
+                        <span className="text-muted-foreground">Any</span>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <ClassificationBadge value={r.classification} />
+                    </TableCell>
+                    <TableCell className="pr-3 text-right">
+                      <Hint label="Delete rule" side="left">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`Delete rule for ${r.appExe}`}
+                          className="text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100"
+                          onClick={() => void del.stage(r)}
+                        >
+                          <Trash2 />
+                        </Button>
+                      </Hint>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function ExportCard() {
+  const [busy, setBusy] = useState<"json" | "csv" | null>(null);
+  const run = async (format: "json" | "csv") => {
+    setBusy(format);
+    try {
+      const path = await api.exportData(format);
+      toast.success(`Exported ${format.toUpperCase()}`, { description: path });
+    } catch (err) {
+      toast.error("Export failed", { description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Your data</CardTitle>
+        <CardDescription>Export every session, task and rule to your Downloads folder</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-sm text-muted-foreground">
+          Locus never uploads anything. Exports are plain files you can open in a spreadsheet or keep as a backup.
+        </p>
+        <div className="flex flex-wrap gap-2">
+        <Button variant="outline" disabled={busy !== null} onClick={() => void run("json")}>
+          <Download />
+          Export JSON
+        </Button>
+        <Button variant="outline" disabled={busy !== null} onClick={() => void run("csv")}>
+          <Download />
+          Export CSV
+        </Button>
+        </div>
+      </CardContent>
+    </Card>
   );
 }

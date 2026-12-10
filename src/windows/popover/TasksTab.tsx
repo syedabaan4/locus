@@ -2,527 +2,302 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
-  Check,
-  CheckSquare,
-  ListTodo,
+  CalendarClock,
+  CheckCheck,
+  CornerDownLeft,
+  Inbox,
+  MoreHorizontal,
   Play,
-  Plus,
+  Sun,
   Trash2,
-  X,
 } from "lucide-react";
-import { ContextMenu, type ContextMenuItem } from "../../components/ui/ContextMenu";
-import { EmptyState } from "../../components/ui/EmptyState";
-import { SegmentedControl } from "../../components/ui/SegmentedControl";
-import { Tooltip } from "../../components/ui/Tooltip";
-import { api } from "../../lib/api";
-import { formatDuration } from "../../lib/format";
-import type { TaskItem } from "../../lib/types";
+import { toast } from "sonner";
+import { Hint } from "@/components/locus/hint";
+import { StateEmpty } from "@/components/locus/state-empty";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { Kbd } from "@/components/ui/kbd";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useUndoableDelete } from "@/hooks/use-undoable-delete";
+import { api } from "@/lib/api";
+import { formatDuration } from "@/lib/format";
+import type { TaskItem } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 interface TasksTabProps {
   tasks: TaskItem[];
   activeTaskId: string | null;
   onTasksUpdated: () => void;
   onStartTask: (taskId: string) => void;
+  /** Reports the task hidden while its delete can still be undone, so counts elsewhere stay in sync. */
+  onPendingDeleteChange?: (taskId: string | null) => void;
 }
 
-type TaskFilter = "today" | "backlog" | "done";
+type Filter = "today" | "backlog" | "done";
 
-export function TasksTab({
-  tasks,
-  activeTaskId,
-  onTasksUpdated,
-  onStartTask,
-}: TasksTabProps) {
-  const [filter, setFilter] = useState<TaskFilter>("today");
+const FILTERS: Array<{ value: Filter; label: string }> = [
+  { value: "today", label: "Today" },
+  { value: "backlog", label: "Backlog" },
+  { value: "done", label: "Done" },
+];
+
+type Action = {
+  id: string;
+  label: string;
+  icon: React.ReactNode;
+  onSelect: () => void;
+  disabled?: boolean;
+  destructive?: boolean;
+  separatorBefore?: boolean;
+};
+
+export function TasksTab({ tasks, activeTaskId, onTasksUpdated, onStartTask, onPendingDeleteChange }: TasksTabProps) {
+  const [filter, setFilter] = useState<Filter>("today");
   const [draft, setDraft] = useState("");
-  const [draftError, setDraftError] = useState<string | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<TaskItem | null>(null);
-  const [lastToggleUndo, setLastToggleUndo] = useState<{
-    taskId: string;
-    prevStatus: TaskFilter;
-    title: string;
-  } | null>(null);
-  const [taskMenuState, setTaskMenuState] = useState<{
-    task: TaskItem;
-    idx: number;
-    x: number;
-    y: number;
-  } | null>(null);
-  const [liveStatus, setLiveStatus] = useState("");
-
+  const [invalid, setInvalid] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const pendingDeleteRef = useRef<TaskItem | null>(null);
-  pendingDeleteRef.current = pendingDelete;
-  const lastToggleRef = useRef<{
-    taskId: string;
-    prevStatus: TaskFilter;
-    title: string;
-  } | null>(null);
-  lastToggleRef.current = lastToggleUndo;
 
-  // Commit any staged task delete if the tab unmounts before user dismisses
-  useEffect(() => {
-    return () => {
-      if (pendingDeleteRef.current) {
-        void api.removeTask(pendingDeleteRef.current.id);
-      }
-    };
-  }, []);
+  const del = useUndoableDelete<TaskItem>({
+    getId: (t) => t.id,
+    describe: (t) => `“${t.title}”`,
+    commit: (t) => api.removeTask(t.id),
+    onCommitted: onTasksUpdated,
+  });
 
-  const closeTaskMenu = useCallback(() => setTaskMenuState(null), []);
+  const pendingId = del.pending?.id ?? null;
+  useEffect(() => onPendingDeleteChange?.(pendingId), [pendingId, onPendingDeleteChange]);
 
-  const visibleTasks = tasks.filter(
-    (t) => t.id !== pendingDelete?.id && t.status === filter,
-  );
+  const live = tasks.filter((t) => !del.isPending(t));
+  const visible = live.filter((t) => t.status === filter);
+  const count = (f: Filter) => live.filter((t) => t.status === f).length;
 
-  const handleAdd = async (e: React.FormEvent) => {
+  const add = async (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = draft.trim();
-    if (!clean) {
-      setDraftError("Enter a task title before adding.");
+    const title = draft.trim();
+    if (!title) {
+      setInvalid(true);
       inputRef.current?.focus();
       return;
     }
-    setDraftError(null);
-    await api.addTask(clean, null, null, filter === "done" ? "today" : filter);
+    await api.addTask(title, null, null, filter === "done" ? "today" : filter);
     setDraft("");
-    setLiveStatus(`Added task ${clean}`);
+    if (filter === "done") setFilter("today");
     onTasksUpdated();
   };
 
-  const handleMoveOrder = useCallback(
-    async (index: number, dir: -1 | 1) => {
-      const targetIdx = index + dir;
-      if (targetIdx < 0 || targetIdx >= visibleTasks.length) return;
-      const ids = visibleTasks.map((t) => t.id);
-      const [moved] = ids.splice(index, 1);
-      ids.splice(targetIdx, 0, moved);
-      await api.reorderTaskList(ids);
+  const setStatus = useCallback(
+    async (task: TaskItem, status: Filter) => {
+      const prev = task.status as Filter;
+      await api.editTask({ id: task.id, status });
       onTasksUpdated();
-    },
-    [visibleTasks, onTasksUpdated],
-  );
-
-  const handleStageDelete = useCallback(
-    async (task: TaskItem) => {
-      if (pendingDeleteRef.current && pendingDeleteRef.current.id !== task.id) {
-        await api.removeTask(pendingDeleteRef.current.id);
-        onTasksUpdated();
+      if (status === "done") {
+        toast(`Completed “${task.title}”`, {
+          duration: 4000,
+          action: {
+            label: "Undo",
+            onClick: () => void api.editTask({ id: task.id, status: prev }).then(onTasksUpdated),
+          },
+        });
       }
-      setLastToggleUndo(null);
-      setPendingDelete(task);
-      setLiveStatus(`Removed ${task.title}. Press Ctrl+Z or select Undo to restore.`);
     },
     [onTasksUpdated],
   );
 
-  const handleUndoDelete = useCallback(() => {
-    if (!pendingDeleteRef.current) return;
-    const title = pendingDeleteRef.current.title;
-    setPendingDelete(null);
-    setLiveStatus(`Restored ${title}`);
-  }, []);
+  const move = useCallback(
+    async (index: number, dir: -1 | 1) => {
+      const target = index + dir;
+      if (target < 0 || target >= visible.length) return;
+      const ids = visible.map((t) => t.id);
+      const [moved] = ids.splice(index, 1);
+      ids.splice(target, 0, moved);
+      await api.reorderTaskList(ids);
+      onTasksUpdated();
+    },
+    [visible, onTasksUpdated],
+  );
 
-  const handleUndoToggle = useCallback(async () => {
-    const tUndo = lastToggleRef.current;
-    if (!tUndo) return;
-    setLastToggleUndo(null);
-    await api.editTask({ id: tUndo.taskId, status: tUndo.prevStatus });
-    setLiveStatus(`Restored ${tUndo.title} to ${tUndo.prevStatus}`);
-    onTasksUpdated();
-  }, [onTasksUpdated]);
-
-  const handleDismissDelete = async () => {
-    if (!pendingDelete) return;
-    const target = pendingDelete;
-    setPendingDelete(null);
-    await api.removeTask(target.id);
-    onTasksUpdated();
+  const actionsFor = (task: TaskItem, idx: number): Action[] => {
+    const done = task.status === "done";
+    const list: Action[] = [];
+    if (!done) list.push({ id: "start", label: "Start focusing", icon: <Play className="fill-current" />, onSelect: () => onStartTask(task.id) });
+    list.push({
+      id: "done",
+      label: done ? "Mark as not done" : "Mark as done",
+      icon: <CheckCheck />,
+      onSelect: () => void setStatus(task, done ? "today" : "done"),
+    });
+    if (task.status !== "today") list.push({ id: "today", label: "Move to Today", icon: <Sun />, onSelect: () => void setStatus(task, "today") });
+    if (task.status !== "backlog") list.push({ id: "backlog", label: "Move to Backlog", icon: <Inbox />, onSelect: () => void setStatus(task, "backlog") });
+    list.push(
+      { id: "up", label: "Move up", icon: <ArrowUp />, disabled: idx === 0, onSelect: () => void move(idx, -1), separatorBefore: true },
+      { id: "down", label: "Move down", icon: <ArrowDown />, disabled: idx >= visible.length - 1, onSelect: () => void move(idx, 1) },
+      { id: "delete", label: "Delete", icon: <Trash2 />, destructive: true, separatorBefore: true, onSelect: () => void del.stage(task) },
+    );
+    return list;
   };
-
-  // Standard desktop Ctrl+Z undo for deleted task or recent completion toggle
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
-      if (e.key.toLowerCase() !== "z") return;
-      const active = document.activeElement as HTMLElement | null;
-      if (
-        active &&
-        (active.tagName === "INPUT" ||
-          active.tagName === "TEXTAREA" ||
-          active.tagName === "SELECT" ||
-          active.isContentEditable)
-      ) {
-        return;
-      }
-      if (pendingDeleteRef.current) {
-        e.preventDefault();
-        handleUndoDelete();
-      } else if (lastToggleRef.current) {
-        e.preventDefault();
-        void handleUndoToggle();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleUndoDelete, handleUndoToggle]);
-
-  const filterLabels: Record<TaskFilter, string> = {
-    today: "Today",
-    backlog: "Backlog",
-    done: "Done",
-  };
-
-  const filterOptions = (["today", "backlog", "done"] as const).map((f) => ({
-    value: f,
-    label: filterLabels[f],
-    count: tasks.filter((t) => t.id !== pendingDelete?.id && t.status === f).length,
-  }));
-
-  const taskContextItems: ContextMenuItem[] = taskMenuState
-    ? (() => {
-        const { task, idx } = taskMenuState;
-        const isDone = task.status === "done";
-        const items: ContextMenuItem[] = [];
-        if (!isDone) {
-          items.push({
-            id: "start",
-            label: "Start focusing",
-            icon: <Play className="w-3.5 h-3.5 fill-current" strokeWidth={1.75} />,
-            onSelect: () => onStartTask(task.id),
-          });
-        }
-        items.push({
-          id: "toggle-done",
-          label: isDone ? "Mark active" : "Mark complete",
-          icon: <Check className="w-3.5 h-3.5" strokeWidth={1.75} />,
-          onSelect: () => {
-            const nextStatus: TaskFilter = isDone ? "today" : "done";
-            void api.editTask({ id: task.id, status: nextStatus }).then(() => {
-              setLastToggleUndo({
-                taskId: task.id,
-                prevStatus: (task.status as TaskFilter) || "today",
-                title: task.title,
-              });
-              setLiveStatus(isDone ? `Moved ${task.title} back to today` : `Completed ${task.title}`);
-              onTasksUpdated();
-            });
-          },
-        });
-        if (task.status !== "today") {
-          items.push({
-            id: "move-today",
-            label: "Move to Today",
-            onSelect: () => {
-              void api.editTask({ id: task.id, status: "today" }).then(() => onTasksUpdated());
-            },
-          });
-        }
-        if (task.status !== "backlog") {
-          items.push({
-            id: "move-backlog",
-            label: "Move to Backlog",
-            onSelect: () => {
-              void api.editTask({ id: task.id, status: "backlog" }).then(() => onTasksUpdated());
-            },
-          });
-        }
-        items.push(
-          {
-            id: "move-up",
-            label: "Move up",
-            icon: <ArrowUp className="w-3.5 h-3.5" strokeWidth={1.75} />,
-            disabled: idx === 0,
-            onSelect: () => void handleMoveOrder(idx, -1),
-          },
-          {
-            id: "move-down",
-            label: "Move down",
-            icon: <ArrowDown className="w-3.5 h-3.5" strokeWidth={1.75} />,
-            disabled: idx >= visibleTasks.length - 1,
-            onSelect: () => void handleMoveOrder(idx, 1),
-          },
-          {
-            id: "delete",
-            label: "Delete task",
-            icon: <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />,
-            destructive: true,
-            separatorBefore: true,
-            onSelect: () => void handleStageDelete(task),
-          },
-        );
-        return items;
-      })()
-    : [];
 
   return (
     <div className="space-y-3">
-      {/* Stable pre-rendered polite live region */}
-      <div role="status" aria-live="polite" className="sr-only">
-        {liveStatus}
-      </div>
-
-      {/* Quick Add */}
-      <form onSubmit={handleAdd} noValidate>
-        <label htmlFor="locus-new-task" className="sr-only">
-          New task title
-        </label>
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1 min-w-0">
-            <input
-              ref={inputRef}
-              id="locus-new-task"
-              name="taskTitle"
-              type="text"
-              value={draft}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                if (draftError) setDraftError(null);
-              }}
-              placeholder="Write architecture spec ~2"
-              aria-invalid={draftError ? "true" : undefined}
-              aria-describedby={draftError ? "locus-new-task-error" : undefined}
-              className={`w-full py-2 pl-3 rounded-xl bg-white/[0.06] border border-[var(--color-border-control)] focus:border-white/75 text-[13px] text-white placeholder:text-[var(--color-text-muted)] outline-none transition-colors duration-150 ${
-                draft.length > 0 ? "pr-8" : "pr-3"
-              }`}
-            />
-            {draft.length > 0 && (
-              <button
-                type="button"
-                aria-label="Clear task title"
-                onClick={() => {
-                  setDraft("");
-                  setDraftError(null);
-                  inputRef.current?.focus();
-                }}
-                className="btn-press-icon absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] cursor-pointer"
-              >
-                <X aria-hidden="true" strokeWidth={1.75} className="w-3.5 h-3.5" />
-              </button>
+      <form onSubmit={add} noValidate>
+        <InputGroup className="bg-transparent">
+          <InputGroupInput
+            ref={inputRef}
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setInvalid(false);
+            }}
+            placeholder={filter === "backlog" ? "Add to backlog…" : "Add a task… try “Write spec ~2h”"}
+            aria-label="New task"
+            aria-invalid={invalid || undefined}
+          />
+          <InputGroupAddon align="inline-end">
+            {draft.trim() ? (
+              <InputGroupButton type="submit" size="xs" variant="default" aria-label="Add task">
+                Add
+                <CornerDownLeft />
+              </InputGroupButton>
+            ) : (
+              <Hint label="Add an estimate with ~45m or ~2h at the end" side="left">
+                <span className="flex items-center text-muted-foreground" aria-hidden="true">
+                  <Kbd>~</Kbd>
+                </span>
+              </Hint>
             )}
-          </div>
-          <Tooltip content="Add task" side="bottom" align="right">
-            <button
-              type="submit"
-              aria-label="Add task"
-              className="btn-press-icon w-9 h-9 rounded-xl bg-white hover:bg-zinc-200 text-[#141416] flex items-center justify-center cursor-pointer shrink-0"
-            >
-              <Plus aria-hidden="true" strokeWidth={1.75} className="w-4 h-4" />
-            </button>
-          </Tooltip>
-        </div>
-        {draftError && (
-          <p
-            id="locus-new-task-error"
-            role="alert"
-            className="mt-1.5 text-[11px] text-[var(--color-status-distracting)]"
-          >
-            {draftError}
-          </p>
-        )}
+          </InputGroupAddon>
+        </InputGroup>
       </form>
 
-      {/* Filter Segmented Control */}
-      <SegmentedControl
-        ariaLabel="Task queue filter"
-        options={filterOptions}
-        value={filter}
-        onChange={setFilter}
+      <ToggleGroup
+        type="single"
+        variant="outline"
         size="sm"
-        fullWidth
-      />
+        value={filter}
+        onValueChange={(v) => v && setFilter(v as Filter)}
+        className="w-full"
+        aria-label="Task list"
+      >
+        {FILTERS.map((f) => (
+          <ToggleGroupItem key={f.value} value={f.value} className="flex-1 gap-1.5">
+            {f.label}
+            <span className="text-xs text-muted-foreground tabular">{count(f.value)}</span>
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
 
-      {/* Lossless Inline Undo Bar */}
-      {pendingDelete && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="px-3 py-2 rounded-xl bg-white/[0.06] border border-[var(--color-border-subtle)] flex items-center justify-between gap-2 text-xs"
-        >
-          <span className="text-white/90 truncate min-w-0">
-            Removed &ldquo;{pendingDelete.title}&rdquo;.
-          </span>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleUndoDelete}
-              className="btn-press px-2.5 py-1 rounded-lg bg-white hover:bg-zinc-200 text-[#141416] font-semibold text-[11px] inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <span>Undo</span>
-              <kbd className="kbd-chip !bg-black/10 !border-black/15 !text-[#141416] !text-[11px] !px-1">
-                Ctrl+Z
-              </kbd>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleDismissDelete()}
-              className="btn-press px-2 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-white/85 text-[11px] cursor-pointer"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Task List or Blank State */}
-      {visibleTasks.length === 0 ? (
-        filter === "today" ? (
-          <EmptyState
-            compact
-            icon={<ListTodo strokeWidth={1.75} className="w-4 h-4" />}
-            title="Today's focus list is clear"
-            description="Add a task above with an optional estimate like ~2 or ~45m, then select Start to track time."
-          />
-        ) : filter === "backlog" ? (
-          <EmptyState
-            compact
-            icon={<ListTodo strokeWidth={1.75} className="w-4 h-4" />}
-            title="Backlog is empty"
-            description="Capture upcoming work here without crowding today's focus queue."
-          />
-        ) : (
-          <EmptyState
-            compact
-            icon={<CheckSquare strokeWidth={1.75} className="w-4 h-4" />}
-            title="No completed tasks yet"
-            description="Completed tasks and their total tracked focus time appear here."
-          />
-        )
+      {visible.length === 0 ? (
+        <StateEmpty
+          compact
+          title={filter === "today" ? "Nothing planned for today" : filter === "backlog" ? "Backlog is empty" : "Nothing finished yet"}
+        />
       ) : (
-        <div className="space-y-1">
-          {visibleTasks.map((task, idx) => {
-            const isDone = task.status === "done";
-            const isSelected = task.id === activeTaskId;
+        <ul className="-mx-1 space-y-0.5" aria-label={`${filter} tasks`}>
+          {visible.map((task, idx) => {
+            const done = task.status === "done";
+            const selected = task.id === activeTaskId;
+            const actions = actionsFor(task, idx);
+            const over = task.estimatedSec ? task.trackedSec > task.estimatedSec : false;
             return (
-              <div
-                key={task.id}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setTaskMenuState({ task, idx, x: e.clientX, y: e.clientY });
-                }}
-                className={`px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 group transition-[background-color,border-color] duration-150 ${
-                  isSelected
-                    ? "bg-white/[0.09] border border-white/[0.15]"
-                    : "hover:bg-white/[0.05] border border-transparent"
-                }`}
-              >
-                <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                  <button
-                    type="button"
-                    aria-label={isDone ? `Mark "${task.title}" active` : `Complete "${task.title}"`}
-                    onClick={async () => {
-                      const prevStatus = (task.status as TaskFilter) || "today";
-                      await api.editTask({
-                        id: task.id,
-                        status: isDone ? "today" : "done",
-                      });
-                      setLastToggleUndo({
-                        taskId: task.id,
-                        prevStatus,
-                        title: task.title,
-                      });
-                      setLiveStatus(
-                        isDone
-                          ? `Moved ${task.title} back to today`
-                          : `Completed ${task.title}`,
-                      );
-                      onTasksUpdated();
-                    }}
-                    className={`btn-press-icon relative after:content-[''] after:absolute after:-inset-1 w-4 h-4 rounded-[5px] flex items-center justify-center border shrink-0 cursor-pointer ${
-                      isDone
-                        ? "bg-white border-white text-[#141416]"
-                        : "border-[var(--color-border-control)] hover:border-white"
-                    }`}
-                  >
-                    {isDone && <Check aria-hidden="true" strokeWidth={2.5} className="w-3 h-3" />}
-                  </button>
-
-                  <div className="min-w-0 flex-1">
-                    <Tooltip
-                      content={task.title}
-                      side="top"
-                      wrapperClassName="block min-w-0"
-                    >
-                      <span
-                        className={`block text-[13.5px] truncate ${
-                          isDone ? "line-through text-[var(--color-text-muted)]" : "text-white/90"
-                        }`}
-                      >
-                        {task.title}
-                      </span>
-                    </Tooltip>
-                    {(task.trackedSec > 0 || task.estimatedSec) && (
-                      <div className="text-[11px] text-[var(--color-text-muted)] tabular-nums">
-                        {formatDuration(task.trackedSec)}
-                        {task.estimatedSec ? ` / ${formatDuration(task.estimatedSec)}` : " tracked"}
-                      </div>
+              <ContextMenu key={task.id}>
+                <ContextMenuTrigger asChild>
+                  <li
+                    className={cn(
+                      "group flex items-center gap-3 rounded-lg border border-transparent px-2 py-2 transition-colors hover:bg-accent/50 data-[state=open]:bg-accent/50",
+                      selected && "border-border bg-accent/40",
                     )}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1 shrink-0">
-                  <div className="touch-reveal flex items-center gap-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto transition-opacity duration-150">
-                    <Tooltip content="Move up" side="top">
-                      <button
-                        type="button"
-                        aria-label={`Move ${task.title} up`}
-                        onClick={() => void handleMoveOrder(idx, -1)}
-                        disabled={idx === 0}
-                        className="btn-press-icon w-6 h-6 rounded flex items-center justify-center text-[var(--color-text-secondary)] hover:text-white disabled:opacity-25 cursor-pointer"
-                      >
-                        <ArrowUp aria-hidden="true" strokeWidth={1.75} className="w-3 h-3" />
-                      </button>
-                    </Tooltip>
-                    <Tooltip content="Move down" side="top">
-                      <button
-                        type="button"
-                        aria-label={`Move ${task.title} down`}
-                        onClick={() => void handleMoveOrder(idx, 1)}
-                        disabled={idx === visibleTasks.length - 1}
-                        className="btn-press-icon w-6 h-6 rounded flex items-center justify-center text-[var(--color-text-secondary)] hover:text-white disabled:opacity-25 cursor-pointer"
-                      >
-                        <ArrowDown aria-hidden="true" strokeWidth={1.75} className="w-3 h-3" />
-                      </button>
-                    </Tooltip>
-                    <Tooltip content="Delete task" side="top">
-                      <button
-                        type="button"
-                        aria-label={`Delete ${task.title}`}
-                        onClick={() => void handleStageDelete(task)}
-                        className="btn-press-icon w-6 h-6 rounded flex items-center justify-center text-[var(--color-text-secondary)] hover:text-[var(--color-status-distracting)] cursor-pointer"
-                      >
-                        <Trash2 aria-hidden="true" strokeWidth={1.75} className="w-3 h-3" />
-                      </button>
-                    </Tooltip>
-                  </div>
-
-                  {!isDone && (
-                    <Tooltip content="Start focusing on this task" side="top" align="right">
-                      <button
-                        type="button"
-                        aria-label={`Start focusing on ${task.title}`}
-                        onClick={() => onStartTask(task.id)}
-                        className="btn-press-icon w-7 h-7 rounded-lg bg-white/[0.08] hover:bg-white text-white hover:text-[#141416] flex items-center justify-center cursor-pointer"
-                      >
-                        <Play aria-hidden="true" strokeWidth={1.75} className="w-3 h-3 fill-current translate-x-[0.5px]" />
-                      </button>
-                    </Tooltip>
-                  )}
-                </div>
-              </div>
+                  >
+                    <Checkbox
+                      checked={done}
+                      onCheckedChange={(v) => void setStatus(task, v ? "done" : "today")}
+                      aria-label={done ? `Mark “${task.title}” as not done` : `Complete “${task.title}”`}
+                      className="rounded-full"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className={cn("truncate text-sm", done && "text-muted-foreground line-through decoration-muted-foreground/50")} title={task.title}>
+                        {task.title}
+                      </div>
+                      {(task.trackedSec > 0 || task.estimatedSec) && (
+                        <div className="flex items-center gap-1.5 text-xs text-muted-foreground tabular">
+                          <CalendarClock className="size-3" />
+                          <span className={cn(over && !done && "text-overtime")}>{formatDuration(task.trackedSec)}</span>
+                          {task.estimatedSec ? <span>of {formatDuration(task.estimatedSec)}</span> : <span>tracked</span>}
+                          {selected && <span className="text-focus">· In focus</span>}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-0.5">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`More actions for ${task.title}`}
+                            className="touch-reveal text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
+                          >
+                            <MoreHorizontal />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-44">
+                          {actions.map((a) => (
+                            <MenuEntry key={a.id} action={a} kind="dropdown" />
+                          ))}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                      {!done && (
+                        <Hint label="Focus on this" side="left">
+                          <Button
+                            size="icon-sm"
+                            variant={selected ? "default" : "secondary"}
+                            className="rounded-full"
+                            aria-label={`Start focusing on ${task.title}`}
+                            onClick={() => onStartTask(task.id)}
+                          >
+                            <Play className="size-3.5 fill-current" />
+                          </Button>
+                        </Hint>
+                      )}
+                    </div>
+                  </li>
+                </ContextMenuTrigger>
+                <ContextMenuContent className="w-44">
+                  {actions.map((a) => (
+                    <MenuEntry key={a.id} action={a} kind="context" />
+                  ))}
+                </ContextMenuContent>
+              </ContextMenu>
             );
           })}
-        </div>
+        </ul>
       )}
-
-      <ContextMenu
-        open={taskMenuState !== null}
-        x={taskMenuState?.x ?? 0}
-        y={taskMenuState?.y ?? 0}
-        ariaLabel={taskMenuState ? `Actions for ${taskMenuState.task.title}` : "Task actions"}
-        items={taskContextItems}
-        onClose={closeTaskMenu}
-      />
     </div>
+  );
+}
+
+function MenuEntry({ action, kind }: { action: Action; kind: "dropdown" | "context" }) {
+  const Item = kind === "dropdown" ? DropdownMenuItem : ContextMenuItem;
+  const Sep = kind === "dropdown" ? DropdownMenuSeparator : ContextMenuSeparator;
+  return (
+    <>
+      {action.separatorBefore && <Sep />}
+      <Item disabled={action.disabled} variant={action.destructive ? "destructive" : "default"} onSelect={action.onSelect}>
+        {action.icon}
+        {action.label}
+      </Item>
+    </>
   );
 }

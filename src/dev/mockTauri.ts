@@ -1,0 +1,505 @@
+/**
+ * Browser preview backend.
+ *
+ * Loaded only by `vite dev` when the page is opened outside Tauri, so every
+ * window (pill.html, popover.html, dashboard.html) can be designed and checked
+ * in a normal browser with realistic sample data. Never bundled in production.
+ *
+ * Query params: ?state=idle|focus|break|overtime|paused|away  ?empty=1
+ */
+import { emit } from "@tauri-apps/api/event";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import type {
+  AppRule,
+  AppSettings,
+  DailyAnalytics,
+  MonthlyAnalytics,
+  PatternAnalytics,
+  Preset,
+  TaskItem,
+  TimerSnapshot,
+  TodayActivitySummary,
+  WeeklyAnalytics,
+} from "@/lib/types";
+
+const params = new URLSearchParams(window.location.search);
+const scenario = params.get("state") ?? "focus";
+const empty = params.get("empty") === "1";
+const label = window.location.pathname.replace(/^\//, "").replace(/\.html$/, "") || "dashboard";
+
+const now = Math.floor(Date.now() / 1000);
+const iso = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+let presets: Preset[] = [
+  { id: "p-classic", name: "Classic 25 / 5", mode: "pomodoro", focusSec: 1500, shortBreakSec: 300, longBreakSec: 900, roundsBeforeLong: 4, allowOvertime: true, isDefault: true, sortOrder: 0 },
+  { id: "p-deep", name: "Deep 50 / 10", mode: "pomodoro", focusSec: 3000, shortBreakSec: 600, longBreakSec: 1200, roundsBeforeLong: 3, allowOvertime: true, isDefault: false, sortOrder: 1 },
+  { id: "p-free", name: "Free focus", mode: "free", focusSec: 0, shortBreakSec: 300, longBreakSec: 900, roundsBeforeLong: 4, allowOvertime: true, isDefault: false, sortOrder: 2 },
+];
+
+let tasks: TaskItem[] = empty
+  ? []
+  : [
+      { id: "t1", title: "Write architecture spec for sync engine", notes: null, tag: "Spec", estimatedSec: 7200, trackedSec: 4380, status: "today", sortOrder: 0, createdAtUtc: now, completedAtUtc: null },
+      { id: "t2", title: "Review onboarding PR", notes: null, tag: "Review", estimatedSec: 2700, trackedSec: 900, status: "today", sortOrder: 1, createdAtUtc: now, completedAtUtc: null },
+      { id: "t3", title: "Draft Q1 roadmap narrative", notes: null, tag: null, estimatedSec: null, trackedSec: 0, status: "today", sortOrder: 2, createdAtUtc: now, completedAtUtc: null },
+      { id: "t4", title: "Benchmark SQLite WAL settings", notes: null, tag: "Perf", estimatedSec: 3600, trackedSec: 0, status: "backlog", sortOrder: 3, createdAtUtc: now, completedAtUtc: null },
+      { id: "t5", title: "Refactor timer engine state machine", notes: null, tag: "Eng", estimatedSec: 5400, trackedSec: 6120, status: "done", sortOrder: 4, createdAtUtc: now, completedAtUtc: now },
+    ];
+
+let settings: AppSettings = {
+  appTrackingEnabled: true,
+  privacyMode: false,
+  gentleOvertime: true,
+  idleThresholdSec: 300,
+  fullscreenBehavior: "dim",
+  soundEnabled: true,
+  soundVolume: 0.65,
+  pillOffsetX: 0,
+  globalHotkeyStartPause: "Ctrl+Alt+S",
+  globalHotkeyTogglePopover: "Ctrl+Alt+L",
+  autostartEnabled: true,
+};
+
+let rules: AppRule[] = [
+  { id: 1, appExe: "code.exe", titlePattern: null, displayLabel: "VS Code", classification: "focused", priority: 60 },
+  { id: 2, appExe: "figma.exe", titlePattern: null, displayLabel: "Figma", classification: "focused", priority: 60 },
+  { id: 3, appExe: "chrome.exe", titlePattern: "YouTube|Reddit|X$", displayLabel: null, classification: "distracting", priority: 85 },
+  { id: 4, appExe: "slack.exe", titlePattern: null, displayLabel: "Slack", classification: "neutral", priority: 60 },
+  { id: 5, appExe: "discord.exe", titlePattern: null, displayLabel: "Discord", classification: "distracting", priority: 60 },
+  { id: 6, appExe: "windowsterminal.exe", titlePattern: null, displayLabel: "Terminal", classification: "focused", priority: 60 },
+];
+
+const activity: TodayActivitySummary = empty
+  ? { totalTrackedSec: 0, focusedSec: 0, neutralSec: 0, distractingSec: 0, focusedPct: 0, apps: [] }
+  : {
+      totalTrackedSec: 11640,
+      focusedSec: 9240,
+      neutralSec: 1500,
+      distractingSec: 900,
+      focusedPct: 79.4,
+      apps: [
+        { appExe: "code.exe", appName: "VS Code", classification: "focused", durationSec: 6120, percentage: 52.6, iconDataUri: null },
+        { appExe: "figma.exe", appName: "Figma", classification: "focused", durationSec: 1980, percentage: 17, iconDataUri: null },
+        { appExe: "slack.exe", appName: "Slack", classification: "neutral", durationSec: 1500, percentage: 12.9, iconDataUri: null },
+        { appExe: "windowsterminal.exe", appName: "Terminal", classification: "focused", durationSec: 1140, percentage: 9.8, iconDataUri: null },
+        { appExe: "chrome.exe", appName: "YouTube", classification: "distracting", durationSec: 900, percentage: 7.7, iconDataUri: null },
+      ],
+    };
+
+function baseSnapshot(): TimerSnapshot {
+  const preset = presets[0];
+  const s: TimerSnapshot = {
+    phase: "idle",
+    prePausePhase: null,
+    kind: "focus",
+    mode: "pomodoro",
+    presetId: preset.id,
+    presetName: preset.name,
+    cycleGroupId: null,
+    roundIndex: empty ? 1 : 2,
+    roundsBeforeLong: 4,
+    activeTaskId: empty ? null : "t1",
+    activeTaskTitle: empty ? null : "Write architecture spec for sync engine",
+    plannedSec: 1500,
+    elapsedSec: 0,
+    remainingSec: 1500,
+    overtimeSec: 0,
+    pausedSec: 0,
+    pauseCount: 0,
+    breakAtLocal: null,
+    awaySec: 0,
+    idleSec: 0,
+    fullscreenDimmed: false,
+    fullscreenHidden: false,
+    todayFocusSec: empty ? 0 : 9240,
+    lastFinishedSessionId: null,
+    showFeelPrompt: false,
+    currentAppName: "VS Code",
+    currentAppClassification: "focused",
+  };
+  const breakAt = new Date(Date.now() + 11 * 60 * 1000);
+  const hhmm = `${String(breakAt.getHours()).padStart(2, "0")}:${String(breakAt.getMinutes()).padStart(2, "0")}`;
+  switch (scenario) {
+    case "focus":
+      return { ...s, phase: "runningFocus", elapsedSec: 840, remainingSec: 660, breakAtLocal: hhmm };
+    case "paused":
+      return { ...s, phase: "paused", prePausePhase: "runningFocus", elapsedSec: 840, remainingSec: 660 };
+    case "overtime":
+      return { ...s, phase: "overtimeFocus", elapsedSec: 1500, remainingSec: 0, overtimeSec: 192 };
+    case "break":
+      return { ...s, phase: "runningBreak", kind: "short_break", plannedSec: 300, elapsedSec: 74, remainingSec: 226, showFeelPrompt: true, lastFinishedSessionId: "s-last" };
+    case "away":
+      return { ...s, phase: "awayPrompt", elapsedSec: 840, remainingSec: 660, awaySec: 1260 };
+    default:
+      return s;
+  }
+}
+
+let snapshot = baseSnapshot();
+
+function push() {
+  void emit("locus:timer-state", snapshot);
+}
+
+setInterval(() => {
+  if (snapshot.phase === "runningFocus" && snapshot.remainingSec === null) {
+    snapshot = { ...snapshot, elapsedSec: snapshot.elapsedSec + 1, todayFocusSec: snapshot.todayFocusSec + 1 };
+    push();
+  } else if (snapshot.phase === "runningFocus" || snapshot.phase === "runningBreak") {
+    const remaining = (snapshot.remainingSec ?? 0) - 1;
+    snapshot = {
+      ...snapshot,
+      elapsedSec: snapshot.elapsedSec + 1,
+      remainingSec: Math.max(0, remaining),
+      todayFocusSec: snapshot.kind === "focus" ? snapshot.todayFocusSec + 1 : snapshot.todayFocusSec,
+    };
+    if (remaining <= 0 && snapshot.phase === "runningFocus") {
+      snapshot = { ...snapshot, phase: "overtimeFocus", overtimeSec: 0 };
+    }
+    push();
+  } else if (snapshot.phase === "overtimeFocus") {
+    snapshot = { ...snapshot, overtimeSec: snapshot.overtimeSec + 1 };
+    push();
+  }
+}, 1000);
+
+function daily(date: string): DailyAnalytics {
+  if (empty) {
+    return {
+      date, totalFocusSec: 0, deepSec: 0, fragmentedSec: 0, breakSec: 0, completedCount: 0, extendedCount: 0, abandonedCount: 0,
+      avgQuality: null, qualityBreakdown: null, weekdayBaselineFocusSec: null, weekdayBaselineQuality: null, weekdaySampleDays: 0,
+      ribbon: [], taskAllocations: [], appBreakdown: activity,
+    };
+  }
+  const block = (id: string, kind: string, start: number, len: number, outcome = "completed", overtime = 0, title: string | null = null, q: number | null = 82, ticks: number[] = []) => ({
+    sessionId: id, kind, outcome, startMinute: start, endMinute: start + len + Math.round(overtime / 60), activeSec: len * 60, overtimeSec: overtime,
+    qualityScore: kind === "focus" ? q : null, taskTitle: title, segments: [], distractionTicks: ticks,
+  });
+  return {
+    date,
+    totalFocusSec: 15060,
+    deepSec: 11220,
+    fragmentedSec: 3840,
+    breakSec: 2700,
+    completedCount: 7,
+    extendedCount: 2,
+    abandonedCount: 1,
+    avgQuality: 81.6,
+    qualityBreakdown: { score: 82, completionScore: 90, purityScore: 79, continuityScore: 84, switchingScore: 72, usedAppTracking: true, summaryLine: "Strong completion and continuity; two mid-session switches to YouTube cost a few points." },
+    weekdayBaselineFocusSec: 12600,
+    weekdayBaselineQuality: 76,
+    weekdaySampleDays: 6,
+    ribbon: [
+      block("a", "focus", 545, 25, "completed", 0, "Write architecture spec", 88),
+      block("b", "short_break", 570, 5),
+      block("c", "focus", 575, 25, "completed", 420, "Write architecture spec", 91),
+      block("d", "short_break", 607, 5),
+      block("e", "focus", 612, 25, "completed", 0, "Review onboarding PR", 74, [626]),
+      block("f", "long_break", 637, 15),
+      block("g", "focus", 700, 25, "abandoned", 0, null, 52, [708, 715]),
+      block("h", "focus", 810, 50, "completed", 600, "Write architecture spec", 86),
+      block("i", "short_break", 870, 10),
+      block("j", "focus", 880, 50, "completed", 0, "Refactor timer engine", 83, [902]),
+      block("k", "focus", 960, 25, "completed", 0, "Draft Q1 roadmap", 79),
+    ],
+    taskAllocations: [
+      { taskId: "t1", title: "Write architecture spec for sync engine", durationSec: 6600, percentage: 43.8 },
+      { taskId: "t5", title: "Refactor timer engine state machine", durationSec: 3000, percentage: 19.9 },
+      { taskId: "t2", title: "Review onboarding PR", durationSec: 1500, percentage: 10 },
+      { taskId: "t3", title: "Draft Q1 roadmap narrative", durationSec: 1500, percentage: 10 },
+      { taskId: null, title: "Unassigned", durationSec: 2460, percentage: 16.3 },
+    ],
+    appBreakdown: activity,
+  };
+}
+
+function weekly(weekStart: string): WeeklyAnalytics {
+  const [y, m, d] = weekStart.split("-").map(Number);
+  const labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const deep = [168, 204, 132, 246, 186, 54, 0];
+  const frag = [52, 38, 71, 44, 60, 22, 0];
+  const q = [78, 84, 69, 88, 81, 72, null];
+  const days = labels.map((dayLabel, i) => ({
+    date: iso(new Date(y, m - 1, d + i)),
+    dayLabel,
+    deepSec: empty ? 0 : deep[i] * 60,
+    fragmentedSec: empty ? 0 : frag[i] * 60,
+    breakSec: 1800,
+    avgQuality: empty ? null : q[i],
+    completedCount: 5,
+    extendedCount: 1,
+    abandonedCount: 0,
+  }));
+  const total = days.reduce((s, x) => s + x.deepSec + x.fragmentedSec, 0);
+  return {
+    weekStart,
+    weekEnd: iso(new Date(y, m - 1, d + 6)),
+    totalFocusSec: total,
+    totalDeepSec: days.reduce((s, x) => s + x.deepSec, 0),
+    totalFragmentedSec: days.reduce((s, x) => s + x.fragmentedSec, 0),
+    avgQuality: empty ? null : 78.7,
+    days,
+    calibration: empty
+      ? []
+      : [
+          { taskId: "t1", title: "Architecture spec", estimatedSec: 7200, actualSec: 9300, ratio: 1.29 },
+          { taskId: "t5", title: "Timer engine refactor", estimatedSec: 5400, actualSec: 6120, ratio: 1.13 },
+          { taskId: "t2", title: "Onboarding PR review", estimatedSec: 2700, actualSec: 2100, ratio: 0.78 },
+          { taskId: "t6", title: "Release notes", estimatedSec: 1800, actualSec: 2400, ratio: 1.33 },
+          { taskId: "t7", title: "Interview loop prep", estimatedSec: 3600, actualSec: 3300, ratio: 0.92 },
+        ],
+    avgEstimationRatio: empty ? null : 1.09,
+    breakImpact: { afterBreakAvgQuality: 83, afterBreakCount: 14, skippedBreakAvgQuality: 71, skippedBreakCount: 5, deltaPoints: 12 },
+  };
+}
+
+function monthly(yearMonth: string): MonthlyAnalytics {
+  const [y, m] = yearMonth.split("-").map(Number);
+  const count = new Date(y, m, 0).getDate();
+  let rolling = 0;
+  const days = Array.from({ length: count }, (_, i) => {
+    const dt = new Date(y, m - 1, i + 1);
+    const weekend = dt.getDay() === 0 || dt.getDay() === 6;
+    const seed = Math.sin((i + 1) * 12.9898 + m) * 43758.5453;
+    const r = seed - Math.floor(seed);
+    const future = dt.getTime() > Date.now();
+    const focus = empty || future ? 0 : Math.round((weekend ? r * 90 : 120 + r * 200) * 60);
+    rolling = rolling === 0 ? focus : rolling * 0.75 + focus * 0.25;
+    return {
+      date: iso(dt),
+      focusSec: focus,
+      deepSec: Math.round(focus * (0.62 + r * 0.2)),
+      avgQuality: focus > 0 ? Math.round(64 + r * 28) : null,
+      rolling7dFocusSec: future ? 0 : Math.round(rolling),
+      rolling7dQuality: future || empty ? null : Math.round(72 + Math.sin(i / 4) * 6),
+      distractedSharePct: r * 15,
+    };
+  });
+  return {
+    yearMonth,
+    totalFocusSec: days.reduce((s, x) => s + x.focusSec, 0),
+    totalDeepSec: days.reduce((s, x) => s + x.deepSec, 0),
+    activeDays: days.filter((x) => x.focusSec > 0).length,
+    avgQuality: empty ? null : 77.4,
+    days,
+    tagShares: empty
+      ? []
+      : [
+          { label: "Spec", durationSec: 64800, percentage: 38 },
+          { label: "Eng", durationSec: 46800, percentage: 27.5 },
+          { label: "Review", durationSec: 25200, percentage: 14.8 },
+          { label: "Perf", durationSec: 14400, percentage: 8.5 },
+          { label: "Untagged", durationSec: 19080, percentage: 11.2 },
+        ],
+  };
+}
+
+function patterns(): PatternAnalytics {
+  if (empty) {
+    return {
+      totalFocusSessions: 0, minSessionsRequired: 10, medianSessionSec: 0, avgSessionSec: 0, p75SessionSec: 0, peakWindowLabel: null,
+      slumpWindowLabel: null, recommendedFocusMin: null, recommendedBreakMin: null, naturalCliffMin: null, earlyStartAvgDeepSec: null,
+      lateStartAvgDeepSec: null, circadianMatrix: [], survivalCurve: [], dayFingerprints: [], distractionTriggers: [], insights: [],
+    };
+  }
+  const circadianMatrix = [];
+  for (let dow = 0; dow < 7; dow++) {
+    for (let hour = 0; hour < 24; hour++) {
+      const work = hour >= 8 && hour <= 20 && dow < 5;
+      const peak = Math.exp(-((hour - 10) ** 2) / 6) * 30 + Math.exp(-((hour - 15) ** 2) / 4) * 14;
+      const n = work ? Math.round(1 + peak / 6) : hour >= 10 && hour <= 17 && dow >= 5 ? (hour % 3 === 0 ? 1 : 0) : 0;
+      circadianMatrix.push({ dow, hour, sessionCount: n, totalFocusSec: n * 1500, avgQuality: n > 0 ? Math.round(58 + peak) : null, completionRate: 0.8 });
+    }
+  }
+  return {
+    totalFocusSessions: 86,
+    minSessionsRequired: 10,
+    medianSessionSec: 1620,
+    avgSessionSec: 1840,
+    p75SessionSec: 2700,
+    peakWindowLabel: "09:00–11:00",
+    slumpWindowLabel: "13:00–14:00",
+    recommendedFocusMin: 40,
+    recommendedBreakMin: 8,
+    naturalCliffMin: 42,
+    earlyStartAvgDeepSec: 15600,
+    lateStartAvgDeepSec: 9900,
+    circadianMatrix,
+    survivalCurve: Array.from({ length: 19 }, (_, i) => {
+      const minute = i * 5;
+      const p = minute < 42 ? 1 - minute * 0.006 : Math.max(0.08, 0.75 - (minute - 42) * 0.014);
+      return { minute, survivalProb: p, atRiskCount: Math.round(86 * p) };
+    }),
+    dayFingerprints: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((dayName, dow) => ({
+      dow, dayName, avgDeepSec: [178, 196, 141, 214, 162, 58, 22][dow] * 60, avgQuality: 78, sessionCount: 12,
+    })),
+    distractionTriggers: [
+      { appName: "YouTube", appExe: "chrome.exe", triggerCount: 14, peakHour: 15 },
+      { appName: "Discord", appExe: "discord.exe", triggerCount: 9, peakHour: 21 },
+      { appName: "Slack", appExe: "slack.exe", triggerCount: 6, peakHour: 11 },
+    ],
+    insights: [
+      { id: "i1", category: "timing", title: "Your best focus happens before lunch", body: "Sessions started between 09:00 and 11:00 score 14 points higher on quality than your afternoon sessions.", metricBadge: "+14 pts", sampleSize: 38, confidence: "high" },
+      { id: "i2", category: "cadence", title: "Try 40-minute blocks", body: "Your unbroken focus typically holds until around minute 42. A 40 / 8 cadence would end sessions before the drop-off.", metricBadge: "42m cliff", sampleSize: 86, confidence: "medium" },
+      { id: "i3", category: "breaks", title: "Breaks pay for themselves", body: "Sessions that follow a real break average 12 quality points more than sessions where you skipped it.", metricBadge: "+12 pts", sampleSize: 19, confidence: "medium" },
+      { id: "i4", category: "distraction", title: "YouTube creeps in mid-afternoon", body: "Most of your abandoned sessions this month started a switch to YouTube around 15:00.", metricBadge: "14 switches", sampleSize: 7, confidence: "calibrating" },
+    ],
+  };
+}
+
+mockWindows(label, "pill", "popover", "dashboard");
+
+mockIPC(
+  async (cmd, args) => {
+    const a = (args ?? {}) as Record<string, unknown>;
+    switch (cmd) {
+      case "get_timer_state":
+        return snapshot;
+      case "start_focus": {
+        const preset = presets.find((p) => p.id === (a.presetId ?? snapshot.presetId)) ?? presets[0];
+        const task = tasks.find((t) => t.id === a.taskId);
+        snapshot = {
+          ...snapshot,
+          phase: "runningFocus",
+          kind: "focus",
+          mode: preset.mode,
+          plannedSec: preset.mode === "free" ? null : preset.focusSec,
+          elapsedSec: 0,
+          remainingSec: preset.mode === "free" ? null : preset.focusSec,
+          overtimeSec: 0,
+          activeTaskId: task?.id ?? snapshot.activeTaskId,
+          activeTaskTitle: task?.title ?? snapshot.activeTaskTitle,
+          showFeelPrompt: false,
+        };
+        push();
+        return snapshot;
+      }
+      case "toggle_pause":
+        snapshot =
+          snapshot.phase === "paused"
+            ? { ...snapshot, phase: snapshot.prePausePhase ?? "runningFocus", prePausePhase: null }
+            : { ...snapshot, phase: "paused", prePausePhase: snapshot.phase };
+        push();
+        return snapshot;
+      case "pause_timer":
+      case "resume_timer":
+        return snapshot;
+      case "stop_timer":
+        snapshot = { ...snapshot, phase: "idle", elapsedSec: 0, remainingSec: snapshot.plannedSec, overtimeSec: 0, showFeelPrompt: true, lastFinishedSessionId: "s-last" };
+        push();
+        return snapshot;
+      case "start_break_now":
+        snapshot = { ...snapshot, phase: "runningBreak", kind: "short_break", plannedSec: 300, elapsedSec: 0, remainingSec: 300, overtimeSec: 0, showFeelPrompt: true, lastFinishedSessionId: "s-last" };
+        push();
+        return snapshot;
+      case "skip_break":
+        snapshot = { ...snapshot, phase: "idle", kind: "focus", plannedSec: 1500, elapsedSec: 0, remainingSec: 1500, roundIndex: snapshot.roundIndex + 1 };
+        push();
+        return snapshot;
+      case "resolve_away":
+        snapshot = a.action === "resume" ? { ...snapshot, phase: "runningFocus", awaySec: 0 } : { ...snapshot, phase: "idle", awaySec: 0 };
+        push();
+        return snapshot;
+      case "select_preset": {
+        const preset = presets.find((p) => p.id === a.presetId) ?? presets[0];
+        snapshot = {
+          ...snapshot,
+          presetId: preset.id,
+          presetName: preset.name,
+          mode: preset.mode,
+          roundsBeforeLong: preset.roundsBeforeLong,
+          plannedSec: preset.mode === "free" ? null : preset.focusSec,
+          remainingSec: preset.mode === "free" ? null : snapshot.phase === "idle" ? preset.focusSec : snapshot.remainingSec,
+        };
+        push();
+        return snapshot;
+      }
+      case "set_active_task": {
+        const task = tasks.find((t) => t.id === a.taskId);
+        snapshot = { ...snapshot, activeTaskId: task?.id ?? null, activeTaskTitle: task?.title ?? null };
+        push();
+        return snapshot;
+      }
+      case "submit_subjective_feel":
+        snapshot = { ...snapshot, showFeelPrompt: false };
+        return null;
+      case "list_presets":
+        return presets;
+      case "save_preset": {
+        const p = { ...(a.preset as Preset), id: `p-${Date.now()}` };
+        presets = [...presets, p];
+        return p;
+      }
+      case "remove_preset":
+        presets = presets.filter((p) => p.id !== a.id);
+        return null;
+      case "get_tasks":
+        return a.status ? tasks.filter((t) => t.status === a.status) : tasks;
+      case "add_task": {
+        const raw = String(a.title);
+        const est = raw.match(/~(\d+)(m|h)?\s*$/);
+        const title = est ? raw.slice(0, est.index).trim() : raw;
+        const estimatedSec = est ? Number(est[1]) * (est[2] === "m" ? 60 : 3600) : null;
+        const t: TaskItem = { id: `t-${Date.now()}`, title, notes: null, tag: null, estimatedSec, trackedSec: 0, status: (a.status as TaskItem["status"]) ?? "today", sortOrder: tasks.length, createdAtUtc: now, completedAtUtc: null };
+        tasks = [...tasks, t];
+        return t;
+      }
+      case "edit_task":
+        tasks = tasks.map((t) => (t.id === a.id ? { ...t, ...(a as Partial<TaskItem>) } : t));
+        return tasks.find((t) => t.id === a.id);
+      case "reorder_task_list": {
+        const ids = a.orderedIds as string[];
+        tasks = tasks.map((t) => (ids.includes(t.id) ? { ...t, sortOrder: ids.indexOf(t.id) } : t)).sort((x, y) => x.sortOrder - y.sortOrder);
+        return null;
+      }
+      case "remove_task":
+        tasks = tasks.filter((t) => t.id !== a.id);
+        return null;
+      case "get_today_activity":
+        return activity;
+      case "get_daily_view":
+        return daily(String(a.date));
+      case "get_weekly_view":
+        return weekly(String(a.weekStart));
+      case "get_monthly_view":
+        return monthly(String(a.yearMonth));
+      case "get_patterns_view":
+        return patterns();
+      case "fetch_settings":
+        return settings;
+      case "update_settings":
+        settings = a.settings as AppSettings;
+        void emit("locus:settings-changed", settings);
+        return settings;
+      case "get_app_rules":
+        return rules;
+      case "save_app_rule": {
+        const r = { ...(a.rule as AppRule), id: Date.now() };
+        rules = [...rules, r];
+        return r;
+      }
+      case "reclassify_app": {
+        const app = activity.apps.find((x) => x.appExe === a.appExe);
+        if (app) app.classification = a.classification as typeof app.classification;
+        return null;
+      }
+      case "remove_app_rule":
+        rules = rules.filter((r) => r.id !== a.id);
+        return null;
+      case "export_data":
+        return `C:\\Users\\you\\Downloads\\locus-export.${a.format}`;
+      case "set_pill_offset":
+        return a.offsetX;
+      case "get_dashboard_tab":
+        return params.get("tab") ?? "daily";
+      case "plugin:window|is_visible":
+        return true;
+      default:
+        return null;
+    }
+  },
+  { shouldMockEvents: true },
+);
+
+console.info(`[locus] browser preview backend active (window "${label}", scenario "${scenario}")`);

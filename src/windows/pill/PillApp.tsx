@@ -7,19 +7,19 @@ import {
   onPillHover,
   onPopoverVisibility,
   onSettingsChanged,
-} from "../../lib/api";
-import { playChime } from "../../lib/audio";
-import { formatClockFlat } from "../../lib/format";
-import type { AppSettings, Preset, TimerPhase } from "../../lib/types";
-import { useTimerStore } from "../../stores/useTimerStore";
+} from "@/lib/api";
+import { playChime } from "@/lib/audio";
+import { formatClockFlat } from "@/lib/format";
+import type { AppSettings, Preset, TimerPhase } from "@/lib/types";
+import { useTimerStore } from "@/stores/useTimerStore";
 import {
-  AwayBeaconGlyph,
-  DormantOrbCore,
+  AwayGlyph,
+  BreakGlyph,
   FocusRingGlyph,
-  FocusWaveGlyph,
-  OvertimeBoltGlyph,
-  PausedBadgeGlyph,
-  SteamingCoffeeGlyph,
+  FreeFocusGlyph,
+  IdleDot,
+  OvertimeGlyph,
+  PausedGlyph,
 } from "./PillGlyphs";
 import { RollingDigits } from "./RollingDigits";
 
@@ -39,11 +39,9 @@ export function PillApp() {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-  const [phasePulseKey, setPhasePulseKey] = useState(0);
 
   const settingsRef = useRef<AppSettings | null>(null);
   settingsRef.current = settings;
-  const prevPhaseRef = useRef<TimerPhase | null>(null);
 
   const dragRef = useRef<{
     active: boolean;
@@ -103,14 +101,6 @@ export function PillApp() {
   }, [presetId]);
 
   const phase: TimerPhase = snapshot?.phase ?? "idle";
-
-  // Trigger a subtle radial liquid sheen pulse on phase changes
-  useEffect(() => {
-    if (prevPhaseRef.current !== null && prevPhaseRef.current !== phase) {
-      setPhasePulseKey((k) => k + 1);
-    }
-    prevPhaseRef.current = phase;
-  }, [phase]);
 
   const isDormant = phase === "idle";
   const isOvertime = phase === "overtimeFocus";
@@ -226,33 +216,22 @@ export function PillApp() {
   const roundsTotal = Math.min(6, Math.max(1, snapshot?.roundsBeforeLong ?? 4));
   const roundIdx = snapshot?.roundIndex ?? 1;
 
-  const breakTone: "short" | "long" = snapshot?.kind === "long_break" ? "long" : "short";
-
   const clockColorClass = (() => {
-    if (isOvertime) return "text-[#FDE68A]";
-    if (isBreak) return breakTone === "long" ? "text-[#7DD3FC]" : "text-[#BAE6FD]";
-    if (isPaused) return "text-zinc-300";
-    if (isAway) return "text-amber-200";
-    if (isDistracted) return "text-[#FDA4AF]";
-    if (snapshot?.mode === "free") return "text-[#C7D2FE]";
-    return "text-[#6EE7B7]";
-  })();
-
-  const accentFlashColor = (() => {
-    if (isOvertime) return "rgba(251, 191, 36, 0.24)";
-    if (isBreak) return "rgba(56, 189, 248, 0.22)";
-    if (isFocus) return snapshot?.mode === "free" ? "rgba(129, 140, 248, 0.24)" : "rgba(52, 211, 153, 0.22)";
-    return "rgba(129, 140, 248, 0.2)";
+    if (isOvertime) return "text-overtime";
+    if (isBreak) return "text-break";
+    if (isPaused) return "text-muted-foreground";
+    if (isAway) return "text-overtime";
+    if (isDistracted) return "text-distract";
+    return "text-focus";
   })();
 
   const borderTintStyle = (() => {
-    if (isDistracted) return { borderColor: "rgba(248, 113, 113, 0.48)" };
-    if (isOvertime) return { borderColor: "rgba(245, 185, 66, 0.38)" };
-    if (isAway) return { borderColor: "rgba(245, 185, 66, 0.34)" };
-    if (isBreak) return { borderColor: "rgba(56, 189, 248, 0.34)" };
-    if (isFocus && snapshot?.mode === "free") return { borderColor: "rgba(165, 180, 252, 0.36)" };
-    if (isFocus) return { borderColor: "rgba(52, 211, 153, 0.34)" };
-    if (isPaused) return { borderColor: "rgba(255, 255, 255, 0.22)" };
+    if (isDistracted) return { borderColor: "color-mix(in oklch, var(--distract) 50%, transparent)" };
+    if (isOvertime) return { borderColor: "color-mix(in oklch, var(--overtime) 40%, transparent)" };
+    if (isAway) return { borderColor: "color-mix(in oklch, var(--overtime) 34%, transparent)" };
+    if (isBreak) return { borderColor: "color-mix(in oklch, var(--break) 36%, transparent)" };
+    if (isFocus) return { borderColor: "color-mix(in oklch, var(--focus) 36%, transparent)" };
+    if (isPaused) return { borderColor: "oklch(1 0 0 / 22%)" };
     return undefined;
   })();
 
@@ -307,17 +286,15 @@ export function PillApp() {
         exit: { opacity: 0, transition: { duration: 0.1, ease: EASE_OUT_CUBIC } },
       }
     : {
-        initial: { opacity: 0, scale: 0.92, filter: "blur(2.5px)" },
+        initial: { opacity: 0, scale: 0.92 },
         animate: {
           opacity: 1,
           scale: 1,
-          filter: "blur(0px)",
           transition: { duration: 0.19, ease: EASE_OUT_CUBIC },
         },
         exit: {
           opacity: 0,
           scale: 0.92,
-          filter: "blur(2.5px)",
           transition: { duration: 0.12, ease: EASE_OUT_CUBIC },
         },
       };
@@ -329,17 +306,15 @@ export function PillApp() {
         exit: { opacity: 0, transition: { duration: 0.09, ease: EASE_OUT_CUBIC } },
       }
     : {
-        initial: { opacity: 0, x: 6, filter: "blur(2.5px)" },
+        initial: { opacity: 0, x: 6 },
         animate: {
           opacity: 1,
           x: 0,
-          filter: "blur(0px)",
           transition: { duration: 0.18, ease: EASE_OUT_CUBIC },
         },
         exit: {
           opacity: 0,
           x: 6,
-          filter: "blur(2.5px)",
           transition: { duration: 0.12, ease: EASE_OUT_CUBIC },
         },
       };
@@ -349,10 +324,10 @@ export function PillApp() {
       <div
         onContextMenu={(e) => e.preventDefault()}
         className={`w-full h-full pt-[10px] flex flex-col items-center justify-start overflow-visible transition-opacity duration-200 ${
-          dimmed ? "opacity-35 hover:opacity-100 pill-ambient-dimmed" : "opacity-100"
+          dimmed ? "opacity-35 hover:opacity-100" : "opacity-100"
         }`}
       >
-        {/* Main Obsidian Dynamic Island */}
+        {/* Pill */}
         <motion.div
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -374,24 +349,7 @@ export function PillApp() {
             targetWidth <= 42 ? "px-0 justify-center" : "pl-3 pr-2"
           }`}
         >
-        {/* Phase transition ambient bloom */}
-        <AnimatePresence>
-          {phasePulseKey > 0 && !reducedMotion && (
-            <motion.span
-              key={`flash-${phasePulseKey}`}
-              initial={{ opacity: 0.65 }}
-              animate={{ opacity: 0 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.45, ease: EASE_OUT_CUBIC }}
-              style={{
-                background: `radial-gradient(ellipse at 50% 0%, ${accentFlashColor} 0%, transparent 72%)`,
-              }}
-              className="pointer-events-none absolute inset-0"
-            />
-          )}
-        </AnimatePresence>
-
-        {/* Internal Content Morph */}
+        {/* Content for the current state */}
         <AnimatePresence mode="popLayout" initial={false}>
           {viewKey === "dormant-orb" && (
             <motion.div
@@ -401,7 +359,7 @@ export function PillApp() {
               exit={contentMotion.exit}
               className="w-full h-full flex items-center justify-center"
             >
-              <DormantOrbCore />
+              <IdleDot />
             </motion.div>
           )}
 
@@ -414,7 +372,7 @@ export function PillApp() {
               className="w-full flex items-center justify-between gap-2"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <DormantOrbCore active />
+                <IdleDot active />
                 <span className="text-[12.5px] font-medium tracking-tight text-white/85">
                   {presetLabel}
                 </span>
@@ -434,7 +392,7 @@ export function PillApp() {
               className="w-full flex items-center justify-between gap-2"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <DormantOrbCore active />
+                <IdleDot active />
                 <RollingDigits
                   value={presetLabel}
                   direction="up"
@@ -448,7 +406,7 @@ export function PillApp() {
                 aria-label="Start focus"
                 onClick={(e) => void handleStartFocus(e)}
                 title="Start focus"
-                className="btn-press-icon w-[24px] h-[24px] rounded-full bg-white hover:bg-zinc-200 text-[#050507] flex items-center justify-center shrink-0 cursor-pointer"
+                className="transition-[transform,background-color,color] duration-150 active:scale-95 w-[24px] h-[24px] rounded-full bg-primary hover:bg-primary/85 text-primary-foreground flex items-center justify-center shrink-0 cursor-pointer"
               >
                 <Play aria-hidden="true" strokeWidth={1.75} className="w-3 h-3 fill-current translate-x-[0.5px]" />
               </button>
@@ -465,16 +423,16 @@ export function PillApp() {
                 exit={contentMotion.exit}
                 className="w-full flex items-center justify-between gap-2 min-w-0"
               >
-                {/* Left Morphing Micro-Glyph + Optional Round Pips */}
+                {/* State glyph and round dots */}
                 <div className="flex items-center gap-2 min-w-0 shrink-0">
-                  {isFocus && snapshot?.mode === "free" && <FocusWaveGlyph calm={!isExpanded} />}
+                  {isFocus && snapshot?.mode === "free" && <FreeFocusGlyph distracted={isDistracted} />}
                   {isFocus && snapshot?.mode !== "free" && (
                     <FocusRingGlyph progress={focusProgress} distracted={isDistracted} />
                   )}
-                  {isOvertime && <OvertimeBoltGlyph />}
-                  {isBreak && <SteamingCoffeeGlyph tone={breakTone} />}
-                  {isPaused && <PausedBadgeGlyph />}
-                  {isAway && <AwayBeaconGlyph />}
+                  {isOvertime && <OvertimeGlyph />}
+                  {isBreak && <BreakGlyph />}
+                  {isPaused && <PausedGlyph />}
+                  {isAway && <AwayGlyph />}
 
                   {isFocus && snapshot?.mode === "pomodoro" && isExpanded && (
                     <motion.div
@@ -491,9 +449,9 @@ export function PillApp() {
                             className={`w-[4px] h-[4px] rounded-full transition-colors duration-300 ${
                               filled
                                 ? isDistracted
-                                  ? "bg-rose-300"
-                                  : "bg-emerald-300"
-                                : "bg-white/22"
+                                  ? "bg-distract"
+                                  : "bg-focus"
+                                : "bg-white/20"
                             }`}
                           />
                         );
@@ -502,10 +460,10 @@ export function PillApp() {
                   )}
                 </div>
 
-                {/* Right Counter + Hover/Open Action Cluster */}
+                {/* Clock and controls */}
                 <div className="flex items-center gap-2 min-w-0 shrink-0">
                   {isAway ? (
-                    <span className="text-[13px] font-medium tracking-tight text-amber-200 select-none">
+                    <span className="text-[13px] font-medium tracking-tight text-overtime select-none">
                       Away
                     </span>
                   ) : (
@@ -534,7 +492,7 @@ export function PillApp() {
                             aria-label="Take break now"
                             onClick={(e) => void handleBreakNow(e)}
                             title="Take break now"
-                            className="btn-press-icon w-[24px] h-[24px] rounded-full flex items-center justify-center text-amber-200 hover:text-amber-100 hover:bg-white/14 cursor-pointer"
+                            className="transition-[transform,background-color,color] duration-150 active:scale-95 w-[24px] h-[24px] rounded-full flex items-center justify-center text-overtime hover:brightness-110 hover:bg-white/14 cursor-pointer"
                           >
                             <Coffee aria-hidden="true" strokeWidth={1.75} className="w-3.5 h-3.5" />
                           </button>
@@ -547,7 +505,7 @@ export function PillApp() {
                             aria-label="Skip break"
                             onClick={(e) => void handleSkipBreak(e)}
                             title="Skip break"
-                            className="btn-press-icon w-[24px] h-[24px] rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/14 cursor-pointer"
+                            className="transition-[transform,background-color,color] duration-150 active:scale-95 w-[24px] h-[24px] rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/14 cursor-pointer"
                           >
                             <SkipForward aria-hidden="true" strokeWidth={1.75} className="w-3.5 h-3.5" />
                           </button>
@@ -560,7 +518,7 @@ export function PillApp() {
                             aria-label={isPaused ? "Resume" : "Pause"}
                             onClick={(e) => void handleTogglePause(e)}
                             title={isPaused ? "Resume" : "Pause"}
-                            className="btn-press-icon w-[24px] h-[24px] rounded-full flex items-center justify-center text-white/90 hover:text-white hover:bg-white/14 cursor-pointer"
+                            className="transition-[transform,background-color,color] duration-150 active:scale-95 w-[24px] h-[24px] rounded-full flex items-center justify-center text-white/90 hover:text-white hover:bg-white/14 cursor-pointer"
                           >
                             {isPaused ? (
                               <Play aria-hidden="true" strokeWidth={1.75} className="w-3 h-3 fill-current translate-x-[0.5px]" />
@@ -587,17 +545,6 @@ export function PillApp() {
         </AnimatePresence>
       </motion.div>
 
-      {/* Detached Floating Ambient Shadow */}
-      <motion.div
-        animate={{
-          width: Math.round(targetWidth * 0.78),
-          height: 11,
-          opacity: isDragging ? 0.6 : targetWidth <= 42 ? 0.72 : 0.88,
-          y: isDragging ? 2 : 0,
-        }}
-        transition={pillTransition}
-        className="pill-ambient-shadow pointer-events-none mt-[5px] rounded-full"
-      />
     </div>
     </MotionConfig>
   );
