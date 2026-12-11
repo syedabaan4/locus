@@ -17,7 +17,7 @@ import {
   BreakGlyph,
   FocusRingGlyph,
   FreeFocusGlyph,
-  IdleDot,
+  IdleRing,
   OvertimeGlyph,
   PausedGlyph,
 } from "./PillGlyphs";
@@ -359,7 +359,7 @@ export function PillApp() {
               exit={contentMotion.exit}
               className="w-full h-full flex items-center justify-center"
             >
-              <IdleDot />
+              <IdleRing size="orb" colored={settings?.coloredIdleRing ?? false} />
             </motion.div>
           )}
 
@@ -372,7 +372,7 @@ export function PillApp() {
               className="w-full flex items-center justify-between gap-2"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <IdleDot active />
+                <IdleRing active size="compact" colored={settings?.coloredIdleRing ?? false} />
                 <span className="text-[12.5px] font-medium tracking-tight text-white/85">
                   {presetLabel}
                 </span>
@@ -392,7 +392,7 @@ export function PillApp() {
               className="w-full flex items-center justify-between gap-2"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <IdleDot active />
+                <IdleRing active size="compact" colored={settings?.coloredIdleRing ?? false} />
                 <RollingDigits
                   value={presetLabel}
                   direction="up"

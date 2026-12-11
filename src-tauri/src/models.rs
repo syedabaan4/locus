@@ -44,6 +44,8 @@ pub struct AppSettings {
     pub global_hotkey_start_pause: String,
     pub global_hotkey_toggle_popover: String,
     pub autostart_enabled: bool,
+    #[serde(default)]
+    pub colored_idle_ring: bool,
 }
 
 impl Default for AppSettings {
@@ -60,6 +62,7 @@ impl Default for AppSettings {
             global_hotkey_start_pause: "Ctrl+Alt+S".to_string(),
             global_hotkey_toggle_popover: "Ctrl+Alt+L".to_string(),
             autostart_enabled: false,
+            colored_idle_ring: false,
         }
     }
 }

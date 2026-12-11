@@ -451,6 +451,11 @@ pub fn get_settings(db: &Database) -> Result<AppSettings, String> {
                 s.autostart_enabled = b;
             }
         }
+        if let Some(v) = map.get("colored_idle_ring") {
+            if let Ok(b) = serde_json::from_str(v) {
+                s.colored_idle_ring = b;
+            }
+        }
         Ok(s)
     })
 }
@@ -468,6 +473,7 @@ pub fn save_settings(db: &Database, s: &AppSettings) -> Result<(), String> {
         ("global_hotkey_start_pause", serde_json::to_string(&s.global_hotkey_start_pause).unwrap()),
         ("global_hotkey_toggle_popover", serde_json::to_string(&s.global_hotkey_toggle_popover).unwrap()),
         ("autostart_enabled", serde_json::to_string(&s.autostart_enabled).unwrap()),
+        ("colored_idle_ring", serde_json::to_string(&s.colored_idle_ring).unwrap()),
     ];
     db.with_conn(|conn| {
         let tx = conn.transaction().map_err(|e| e.to_string())?;

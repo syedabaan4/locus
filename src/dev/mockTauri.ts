@@ -59,6 +59,7 @@ let settings: AppSettings = {
   globalHotkeyStartPause: "Ctrl+Alt+S",
   globalHotkeyTogglePopover: "Ctrl+Alt+L",
   autostartEnabled: true,
+  coloredIdleRing: false,
 };
 
 let rules: AppRule[] = [

@@ -36,6 +36,7 @@ export interface AppSettings {
   globalHotkeyStartPause: string;
   globalHotkeyTogglePopover: string;
   autostartEnabled: boolean;
+  coloredIdleRing: boolean;
 }
 
 export interface AppRule {

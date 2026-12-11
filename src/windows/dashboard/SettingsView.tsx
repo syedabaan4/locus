@@ -171,6 +171,16 @@ export function SettingsView() {
             <ToggleGroupItem value="right" className="px-3">Right</ToggleGroupItem>
           </ToggleGroup>
         </SettingRow>
+        <SettingRow
+          title="Colored idle ring"
+          description="Tint the idle pill ring with the app icon gradient instead of monochrome white."
+        >
+          <Switch
+            checked={settings.coloredIdleRing}
+            onCheckedChange={(v) => void update({ coloredIdleRing: v })}
+            aria-label="Colored idle ring"
+          />
+        </SettingRow>
         <SettingRow title="Full-screen apps" description="What the pill does when a game, video or screen share is full screen.">
           <Select
             value={settings.fullscreenBehavior}

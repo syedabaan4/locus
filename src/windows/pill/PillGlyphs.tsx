@@ -1,13 +1,4 @@
-/** Idle state: a plain dot. Brightens when the pill is hovered or the panel is open. */
-export function IdleDot({ active = false }: { active?: boolean }) {
-  return (
-    <span className="inline-flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
-      <span
-        className={`size-[7px] rounded-full transition-colors duration-200 ${active ? "bg-foreground" : "bg-foreground/60"}`}
-      />
-    </span>
-  );
-}
+export { IdleRing } from "./IdleRing";
 
 const RING_RADIUS = 6.6;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
