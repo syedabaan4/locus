@@ -17,6 +17,7 @@ pub struct AppState {
     pub pill_offset_x: Arc<AtomicI32>,
     pub pill_hit_width: Arc<AtomicI32>,
     pub pill_scale_pct: Arc<AtomicI32>,
+    pub pill_idle_notch: Arc<AtomicBool>,
     pub pill_dragging: Arc<AtomicBool>,
     pub dashboard_tab: Arc<Mutex<String>>,
     pub is_quitting: Arc<AtomicBool>,
@@ -27,8 +28,11 @@ impl AppState {
         let initial_offset = engine.settings.pill_offset_x;
         let initial_scale = engine.settings.pill_scale.clamp(0.85, 1.4);
         let initial_scale_pct = (initial_scale * 100.0).round() as i32;
+        let initial_idle_notch =
+            engine.phase == TimerPhase::Idle && engine.settings.idle_pill_style != "orb";
         let initial_hit_width = if engine.phase == TimerPhase::Idle {
-            (26.0 * initial_scale).round() as i32
+            let base = if initial_idle_notch { 40.0 } else { 26.0 };
+            (base * initial_scale).round() as i32
         } else {
             (104.0 * initial_scale).round() as i32
         };
@@ -39,6 +43,7 @@ impl AppState {
             pill_offset_x: Arc::new(AtomicI32::new(initial_offset)),
             pill_hit_width: Arc::new(AtomicI32::new(initial_hit_width)),
             pill_scale_pct: Arc::new(AtomicI32::new(initial_scale_pct)),
+            pill_idle_notch: Arc::new(AtomicBool::new(initial_idle_notch)),
             pill_dragging: Arc::new(AtomicBool::new(false)),
             dashboard_tab: Arc::new(Mutex::new("daily".to_string())),
             is_quitting: Arc::new(AtomicBool::new(false)),
@@ -62,6 +67,9 @@ impl AppState {
 
     pub fn emit_snapshot(&self, app: &AppHandle) {
         if let Ok(guard) = self.timer.lock() {
+            let idle_notch =
+                guard.phase == TimerPhase::Idle && guard.settings.idle_pill_style != "orb";
+            self.pill_idle_notch.store(idle_notch, Ordering::Relaxed);
             let snap = guard.snapshot(self.now_unbiased_ms(), self.now_utc());
             let _ = app.emit("locus:timer-state", &snap);
         }

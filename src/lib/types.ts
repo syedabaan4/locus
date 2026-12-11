@@ -38,6 +38,7 @@ export interface AppSettings {
   autostartEnabled: boolean;
   coloredIdleRing: boolean;
   pillScale: number;
+  idlePillStyle: "notch" | "orb";
 }
 
 export interface AppRule {

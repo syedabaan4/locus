@@ -463,6 +463,13 @@ pub fn get_settings(db: &Database) -> Result<AppSettings, String> {
                 }
             }
         }
+        if let Some(v) = map.get("idle_pill_style") {
+            if let Ok(str_v) = serde_json::from_str::<String>(v) {
+                if str_v == "orb" || str_v == "notch" {
+                    s.idle_pill_style = str_v;
+                }
+            }
+        }
         Ok(s)
     })
 }
@@ -482,6 +489,10 @@ pub fn save_settings(db: &Database, s: &AppSettings) -> Result<(), String> {
         ("autostart_enabled", serde_json::to_string(&s.autostart_enabled).unwrap()),
         ("colored_idle_ring", serde_json::to_string(&s.colored_idle_ring).unwrap()),
         ("pill_scale", serde_json::to_string(&s.pill_scale.clamp(0.85, 1.4)).unwrap()),
+        (
+            "idle_pill_style",
+            serde_json::to_string(if s.idle_pill_style == "orb" { "orb" } else { "notch" }).unwrap(),
+        ),
     ];
     db.with_conn(|conn| {
         let tx = conn.transaction().map_err(|e| e.to_string())?;

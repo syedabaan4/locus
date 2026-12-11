@@ -34,6 +34,10 @@ fn default_pill_scale() -> f64 {
     1.0
 }
 
+fn default_idle_pill_style() -> String {
+    "notch".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -52,6 +56,8 @@ pub struct AppSettings {
     pub colored_idle_ring: bool,
     #[serde(default = "default_pill_scale")]
     pub pill_scale: f64,
+    #[serde(default = "default_idle_pill_style")]
+    pub idle_pill_style: String, // "notch" | "orb"
 }
 
 impl Default for AppSettings {
@@ -70,6 +76,7 @@ impl Default for AppSettings {
             autostart_enabled: false,
             colored_idle_ring: false,
             pill_scale: 1.0,
+            idle_pill_style: "notch".to_string(),
         }
     }
 }

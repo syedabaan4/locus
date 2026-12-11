@@ -191,6 +191,24 @@ export function SettingsView() {
           </div>
         </SettingRow>
         <SettingRow
+          title="Idle style"
+          description="Tuck into a minimal top-edge notch when idle, or float as a circle."
+        >
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            value={settings.idlePillStyle}
+            onValueChange={(v) => {
+              if (v === "notch" || v === "orb") void update({ idlePillStyle: v });
+            }}
+            aria-label="Idle pill style"
+          >
+            <ToggleGroupItem value="notch" className="px-3">Notch</ToggleGroupItem>
+            <ToggleGroupItem value="orb" className="px-3">Orb</ToggleGroupItem>
+          </ToggleGroup>
+        </SettingRow>
+        <SettingRow
           title="Colored idle ring"
           description="Tint the idle pill ring with the app icon gradient instead of monochrome white."
         >

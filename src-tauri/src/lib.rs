@@ -419,10 +419,22 @@ pub fn run() {
 
                             let hit_w = ht_state.pill_hit_width.load(Ordering::Relaxed);
                             let pill_scale = ht_state.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
+                            let is_notch_mode = ht_state.pill_idle_notch.load(Ordering::Relaxed);
+                            let popover_visible = ht_app
+                                .get_webview_window("popover")
+                                .and_then(|w| w.is_visible().ok())
+                                .unwrap_or(false);
+                            let notch_collapsed = is_notch_mode
+                                && currently_ignoring != Some(false)
+                                && !popover_visible;
                             let mut sleep_ms = 60u64;
-                            if let Some((inside, near_band)) =
-                                overlay::pill_cursor_hit_state(&pill, hit_w, pill_scale)
-                            {
+                            if let Some((inside, near_band)) = overlay::pill_cursor_hit_state(
+                                &pill,
+                                hit_w,
+                                pill_scale,
+                                is_notch_mode,
+                                notch_collapsed,
+                            ) {
                                 if inside {
                                     outside_streak = 0;
                                     if currently_ignoring != Some(false) {

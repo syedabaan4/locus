@@ -113,6 +113,7 @@ export function PillApp() {
   const dimmed = snapshot?.fullscreenDimmed ?? false;
 
   const pillScale = Math.min(1.4, Math.max(0.85, settings?.pillScale ?? 1));
+  const idleStyle = settings?.idlePillStyle ?? "notch";
   const btnPx = Math.round(18 * pillScale);
   const chevBtnPx = btnPx;
   const iconSmPx = Math.round(9 * pillScale);
@@ -130,7 +131,7 @@ export function PillApp() {
     if (isDormant) {
       if (isHovered) return sc(108, 28);
       if (popoverOpen) return sc(90, 28);
-      return sc(26, 26);
+      return idleStyle === "notch" ? sc(40, 7) : sc(26, 26);
     }
     if (isOvertime) {
       return isExpanded ? sc(196, 30) : sc(108, 28);
@@ -242,7 +243,7 @@ export function PillApp() {
     if (isDormant) {
       if (isHovered) return "dormant-hover";
       if (popoverOpen) return "dormant-open";
-      return "dormant-orb";
+      return idleStyle === "notch" ? "dormant-notch" : "dormant-orb";
     }
     if (isOvertime) return "overtime";
     if (isBreak) return "break";
@@ -322,30 +323,34 @@ export function PillApp() {
         },
       };
 
+  const isNotchCollapsed = viewKey === "dormant-notch";
+  const isDormantCollapsed = isNotchCollapsed || viewKey === "dormant-orb";
+  const notchBottomRadius = Math.round(7 * pillScale);
+
   // Concentric end-cap padding: match right inset to the circular button's top/bottom clearance
-  const pillPaddingStyle =
-    viewKey === "dormant-orb"
-      ? { paddingLeft: 0, paddingRight: 0 }
-      : isExpanded
-        ? {
-            paddingLeft: Math.round(8 * pillScale),
-            paddingRight: Math.max(2, (targetHeight - chevBtnPx) / 2),
-          }
-        : {
-            paddingLeft: Math.round(9 * pillScale),
-            paddingRight: Math.round(9 * pillScale),
-          };
+  const pillPaddingStyle = isDormantCollapsed
+    ? { paddingLeft: 0, paddingRight: 0 }
+    : isExpanded
+      ? {
+          paddingLeft: Math.round(8 * pillScale),
+          paddingRight: Math.max(2, (targetHeight - chevBtnPx) / 2),
+        }
+      : {
+          paddingLeft: Math.round(9 * pillScale),
+          paddingRight: Math.round(9 * pillScale),
+        };
 
   return (
     <MotionConfig reducedMotion="user">
       <div
         onContextMenu={(e) => e.preventDefault()}
-        className={`w-full h-full pt-[10px] flex flex-col items-center justify-start overflow-visible transition-opacity duration-200 ${
+        className={`w-full h-full flex flex-col items-center justify-start overflow-visible transition-opacity duration-200 ${
           dimmed ? "opacity-35 hover:opacity-100" : "opacity-100"
         }`}
       >
         {/* Pill */}
         <motion.div
+          initial={false}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={(e) => void finishPointer(e, false)}
@@ -353,8 +358,11 @@ export function PillApp() {
           animate={{
             width: targetWidth,
             height: targetHeight,
-            borderRadius: targetRadius,
-            y: isDragging ? -1.5 : 0,
+            borderTopLeftRadius: isNotchCollapsed ? 0 : targetRadius,
+            borderTopRightRadius: isNotchCollapsed ? 0 : targetRadius,
+            borderBottomLeftRadius: isNotchCollapsed ? notchBottomRadius : targetRadius,
+            borderBottomRightRadius: isNotchCollapsed ? notchBottomRadius : targetRadius,
+            y: isDragging ? 12.5 : isNotchCollapsed ? 0 : 14,
           }}
           whileTap={{ scale: 0.96 }}
           transition={pillTransition}
@@ -362,10 +370,28 @@ export function PillApp() {
           title={isDormant ? "Open Locus (Ctrl+Alt+L)" : "Toggle Locus panel (Ctrl+Alt+L)"}
           className={`relative pill-island flex items-center overflow-hidden select-none ${
             isDragging ? "cursor-grabbing" : "cursor-pointer"
-          } ${viewKey === "dormant-orb" ? "justify-center" : "justify-between"}`}
+          } ${isDormantCollapsed ? "justify-center" : "justify-between"}`}
         >
         {/* Content for the current state */}
         <AnimatePresence mode="popLayout" initial={false}>
+          {viewKey === "dormant-notch" && (
+            <motion.div
+              key="dormant-notch"
+              initial={contentMotion.initial}
+              animate={contentMotion.animate}
+              exit={contentMotion.exit}
+              className="w-full h-full flex items-center justify-center pt-[1px]"
+            >
+              <span
+                style={{
+                  width: Math.round(20 * pillScale),
+                  height: Math.max(1.5, +(2 * pillScale).toFixed(1)),
+                }}
+                className="rounded-full bg-white/[0.16]"
+              />
+            </motion.div>
+          )}
+
           {viewKey === "dormant-orb" && (
             <motion.div
               key="dormant-orb"
@@ -444,7 +470,8 @@ export function PillApp() {
             </motion.div>
           )}
 
-          {viewKey !== "dormant-orb" &&
+          {viewKey !== "dormant-notch" &&
+            viewKey !== "dormant-orb" &&
             viewKey !== "dormant-open" &&
             viewKey !== "dormant-hover" && (
               <motion.div

@@ -27,6 +27,9 @@ pub fn update_settings(
     } else {
         1.0
     };
+    if settings.idle_pill_style != "orb" {
+        settings.idle_pill_style = "notch".to_string();
+    }
     save_settings(&state.db, &settings)?;
 
     let prev_autostart = state

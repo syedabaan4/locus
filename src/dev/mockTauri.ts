@@ -61,6 +61,7 @@ let settings: AppSettings = {
   autostartEnabled: true,
   coloredIdleRing: false,
   pillScale: 1.0,
+  idlePillStyle: "notch",
 };
 
 let rules: AppRule[] = [

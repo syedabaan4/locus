@@ -13,12 +13,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 pub const PILL_STAGE_WIDTH_LOGICAL: i32 = 340;
 pub const PILL_STAGE_HEIGHT_LOGICAL: i32 = 84;
-pub const PILL_TOP_GUTTER_LOGICAL: i32 = 10;
+pub const PILL_TOP_GUTTER_LOGICAL: i32 = 14;
 pub const PILL_VISUAL_HEIGHT_LOGICAL: i32 = 28;
 pub const POPOVER_WIDTH_LOGICAL: i32 = 448;
 pub const POPOVER_HEIGHT_LOGICAL: i32 = 592;
 pub const POPOVER_TOP_GUTTER_LOGICAL: i32 = 10;
-pub const TOP_MARGIN_LOGICAL: i32 = 4;
+pub const TOP_MARGIN_LOGICAL: i32 = 0;
 pub const POPOVER_GAP_LOGICAL: i32 = 10;
 
 fn to_win_hwnd(window: &WebviewWindow) -> Option<HWND> {
@@ -124,6 +124,8 @@ pub fn pill_cursor_hit_state(
     window: &WebviewWindow,
     hit_width_logical: i32,
     pill_scale: f64,
+    is_notch_mode: bool,
+    notch_collapsed: bool,
 ) -> Option<(bool, bool)> {
     let hwnd = to_win_hwnd(window)?;
     unsafe {
@@ -139,12 +141,24 @@ pub fn pill_cursor_hit_state(
         let ps = pill_scale.clamp(0.85, 1.4);
         let visual_h = (PILL_VISUAL_HEIGHT_LOGICAL as f64 * ps).round();
         let win_center_x = (wrect.left + wrect.right) / 2;
-        let half_w = (((hit_width_logical.clamp(20, 320) + 10) as f64) * scale / 2.0).round() as i32;
+        let (half_w, hit_top, hit_bottom) = if notch_collapsed {
+            let hw = (((hit_width_logical.clamp(20, 320) + 16) as f64) * scale / 2.0).round() as i32;
+            let ht = wrect.top;
+            let hb = wrect.top + ((14.0 * ps).max(14.0) * scale).round() as i32;
+            (hw, ht, hb)
+        } else {
+            let hw = (((hit_width_logical.clamp(20, 320) + 10) as f64) * scale / 2.0).round() as i32;
+            let ht = if is_notch_mode {
+                wrect.top
+            } else {
+                wrect.top + ((PILL_TOP_GUTTER_LOGICAL - 4) as f64 * scale).round() as i32
+            };
+            let hb = wrect.top
+                + ((PILL_TOP_GUTTER_LOGICAL as f64 + visual_h + 8.0) * scale).round() as i32;
+            (hw, ht, hb)
+        };
         let hit_left = win_center_x - half_w;
         let hit_right = win_center_x + half_w;
-        let hit_top = wrect.top + ((PILL_TOP_GUTTER_LOGICAL - 4) as f64 * scale).round() as i32;
-        let hit_bottom = wrect.top
-            + ((PILL_TOP_GUTTER_LOGICAL as f64 + visual_h + 8.0) * scale).round() as i32;
 
         let inside =
             pt.x >= hit_left && pt.x <= hit_right && pt.y >= hit_top && pt.y <= hit_bottom;
