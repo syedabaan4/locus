@@ -148,8 +148,9 @@ pub fn run() {
 
             if let Some(popover) = app.get_webview_window("popover") {
                 let offset = app_state.pill_offset_x.load(Ordering::Relaxed);
+                let pill_scale = app_state.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
                 #[cfg(target_os = "windows")]
-                overlay::position_popover_window(&popover, offset);
+                overlay::position_popover_window(&popover, offset, pill_scale);
 
                 let app_handle = app.handle().clone();
                 let pop_clone = popover.clone();
@@ -417,9 +418,10 @@ pub fn run() {
                             }
 
                             let hit_w = ht_state.pill_hit_width.load(Ordering::Relaxed);
+                            let pill_scale = ht_state.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
                             let mut sleep_ms = 60u64;
                             if let Some((inside, near_band)) =
-                                overlay::pill_cursor_hit_state(&pill, hit_w)
+                                overlay::pill_cursor_hit_state(&pill, hit_w, pill_scale)
                             {
                                 if inside {
                                     outside_streak = 0;

@@ -61,8 +61,9 @@ pub fn toggle_popover_impl(
     }
 
     let offset = state.pill_offset_x.load(Ordering::Relaxed);
+    let pill_scale = state.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
     #[cfg(target_os = "windows")]
-    overlay::position_popover_window(&popover, offset);
+    overlay::position_popover_window(&popover, offset, pill_scale);
 
     let _ = popover.show();
     let _ = popover.set_focus();
@@ -121,8 +122,9 @@ pub fn set_pill_offset(
 
     if let Some(popover) = app.get_webview_window("popover") {
         if popover.is_visible().unwrap_or(false) {
+            let pill_scale = state.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
             #[cfg(target_os = "windows")]
-            overlay::position_popover_window(&popover, snapped);
+            overlay::position_popover_window(&popover, snapped, pill_scale);
         }
     }
 
@@ -143,7 +145,7 @@ pub fn set_pill_offset(
 pub fn set_pill_hit_width(state: State<'_, AppState>, width: i32) {
     state
         .pill_hit_width
-        .store(width.clamp(36, 320), Ordering::Relaxed);
+        .store(width.clamp(20, 320), Ordering::Relaxed);
 }
 
 #[tauri::command]

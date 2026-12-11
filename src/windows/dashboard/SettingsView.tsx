@@ -171,6 +171,25 @@ export function SettingsView() {
             <ToggleGroupItem value="right" className="px-3">Right</ToggleGroupItem>
           </ToggleGroup>
         </SettingRow>
+        <SettingRow title="Size" description="Adjust the size of the floating pill.">
+          <div className="flex items-center gap-3">
+            <Slider
+              className="w-28"
+              min={0.85}
+              max={1.4}
+              step={0.05}
+              value={[settings.pillScale]}
+              onValueChange={([v]) => {
+                if (v !== settings.pillScale) void update({ pillScale: v });
+              }}
+              onValueCommit={([v]) => void update({ pillScale: v })}
+              aria-label="Pill size"
+            />
+            <span className="w-10 text-right text-sm text-muted-foreground tabular">
+              {Math.round(settings.pillScale * 100)}%
+            </span>
+          </div>
+        </SettingRow>
         <SettingRow
           title="Colored idle ring"
           description="Tint the idle pill ring with the app icon gradient instead of monochrome white."

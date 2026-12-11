@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub const PILL_STAGE_WIDTH_LOGICAL: i32 = 340;
 pub const PILL_STAGE_HEIGHT_LOGICAL: i32 = 84;
 pub const PILL_TOP_GUTTER_LOGICAL: i32 = 10;
-pub const PILL_VISUAL_HEIGHT_LOGICAL: i32 = 38;
+pub const PILL_VISUAL_HEIGHT_LOGICAL: i32 = 28;
 pub const POPOVER_WIDTH_LOGICAL: i32 = 448;
 pub const POPOVER_HEIGHT_LOGICAL: i32 = 592;
 pub const POPOVER_TOP_GUTTER_LOGICAL: i32 = 10;
@@ -120,7 +120,11 @@ pub fn configure_pill_window(window: &WebviewWindow, offset_x: i32) {
 
 /// Returns `(is_cursor_inside_pill_halo, is_cursor_in_upper_screen_band)` using the
 /// visual pill width centered inside the constant-size transparent stage window.
-pub fn pill_cursor_hit_state(window: &WebviewWindow, hit_width_logical: i32) -> Option<(bool, bool)> {
+pub fn pill_cursor_hit_state(
+    window: &WebviewWindow,
+    hit_width_logical: i32,
+    pill_scale: f64,
+) -> Option<(bool, bool)> {
     let hwnd = to_win_hwnd(window)?;
     unsafe {
         let mut pt = POINT::default();
@@ -132,14 +136,15 @@ pub fn pill_cursor_hit_state(window: &WebviewWindow, hit_width_logical: i32) -> 
             return None;
         }
         let scale = dpi_scale_for_hwnd(hwnd);
+        let ps = pill_scale.clamp(0.85, 1.4);
+        let visual_h = (PILL_VISUAL_HEIGHT_LOGICAL as f64 * ps).round();
         let win_center_x = (wrect.left + wrect.right) / 2;
-        let half_w = (((hit_width_logical.clamp(36, 320) + 12) as f64) * scale / 2.0).round() as i32;
+        let half_w = (((hit_width_logical.clamp(20, 320) + 10) as f64) * scale / 2.0).round() as i32;
         let hit_left = win_center_x - half_w;
         let hit_right = win_center_x + half_w;
         let hit_top = wrect.top + ((PILL_TOP_GUTTER_LOGICAL - 4) as f64 * scale).round() as i32;
         let hit_bottom = wrect.top
-            + ((PILL_TOP_GUTTER_LOGICAL + PILL_VISUAL_HEIGHT_LOGICAL + 8) as f64 * scale).round()
-                as i32;
+            + ((PILL_TOP_GUTTER_LOGICAL as f64 + visual_h + 8.0) * scale).round() as i32;
 
         let inside =
             pt.x >= hit_left && pt.x <= hit_right && pt.y >= hit_top && pt.y <= hit_bottom;
@@ -148,7 +153,7 @@ pub fn pill_cursor_hit_state(window: &WebviewWindow, hit_width_logical: i32) -> 
     }
 }
 
-pub fn position_popover_window(window: &WebviewWindow, offset_x: i32) {
+pub fn position_popover_window(window: &WebviewWindow, offset_x: i32, pill_scale: f64) {
     let Some(hwnd) = to_win_hwnd(window) else {
         return;
     };
@@ -163,10 +168,11 @@ pub fn position_popover_window(window: &WebviewWindow, offset_x: i32) {
         disable_dwm_transitions(hwnd);
 
         let scale = dpi_scale_for_hwnd(hwnd);
+        let ps = pill_scale.clamp(0.85, 1.4);
         let pw = (POPOVER_WIDTH_LOGICAL as f64 * scale).round() as i32;
         let ph = (POPOVER_HEIGHT_LOGICAL as f64 * scale).round() as i32;
         let pill_top_gutter = (PILL_TOP_GUTTER_LOGICAL as f64 * scale).round() as i32;
-        let pill_visual_h = (PILL_VISUAL_HEIGHT_LOGICAL as f64 * scale).round() as i32;
+        let pill_visual_h = (PILL_VISUAL_HEIGHT_LOGICAL as f64 * ps * scale).round() as i32;
         let pop_top_gutter = (POPOVER_TOP_GUTTER_LOGICAL as f64 * scale).round() as i32;
         let top_margin = (TOP_MARGIN_LOGICAL as f64 * scale).round() as i32;
         let gap = (POPOVER_GAP_LOGICAL as f64 * scale).round() as i32;

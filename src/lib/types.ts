@@ -37,6 +37,7 @@ export interface AppSettings {
   globalHotkeyTogglePopover: string;
   autostartEnabled: boolean;
   coloredIdleRing: boolean;
+  pillScale: number;
 }
 
 export interface AppRule {

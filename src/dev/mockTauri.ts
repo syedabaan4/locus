@@ -60,6 +60,7 @@ let settings: AppSettings = {
   globalHotkeyTogglePopover: "Ctrl+Alt+L",
   autostartEnabled: true,
   coloredIdleRing: false,
+  pillScale: 1.0,
 };
 
 let rules: AppRule[] = [

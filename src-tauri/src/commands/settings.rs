@@ -4,8 +4,12 @@ use crate::db::queries::{
 };
 use crate::models::{AppRule, AppSettings};
 use crate::state::AppState;
-use tauri::{AppHandle, Emitter, State};
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
+
+#[cfg(target_os = "windows")]
+use crate::platform::windows::overlay;
 
 #[tauri::command]
 pub fn fetch_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
@@ -16,16 +20,39 @@ pub fn fetch_settings(state: State<'_, AppState>) -> Result<AppSettings, String>
 pub fn update_settings(
     app: AppHandle,
     state: State<'_, AppState>,
-    settings: AppSettings,
+    mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    settings.pill_scale = if settings.pill_scale.is_finite() {
+        settings.pill_scale.clamp(0.85, 1.4)
+    } else {
+        1.0
+    };
     save_settings(&state.db, &settings)?;
 
-    // Sync Windows autostart registry via plugin if toggled
-    let autostart = app.autolaunch();
-    if settings.autostart_enabled {
-        let _ = autostart.enable();
-    } else {
-        let _ = autostart.disable();
+    let prev_autostart = state
+        .timer
+        .lock()
+        .ok()
+        .map(|g| g.settings.autostart_enabled);
+    if prev_autostart != Some(settings.autostart_enabled) {
+        let autostart = app.autolaunch();
+        if settings.autostart_enabled {
+            let _ = autostart.enable();
+        } else {
+            let _ = autostart.disable();
+        }
+    }
+
+    state
+        .pill_scale_pct
+        .store((settings.pill_scale * 100.0).round() as i32, Ordering::Relaxed);
+
+    if let Some(popover) = app.get_webview_window("popover") {
+        if popover.is_visible().unwrap_or(false) {
+            let offset = state.pill_offset_x.load(Ordering::Relaxed);
+            #[cfg(target_os = "windows")]
+            overlay::position_popover_window(&popover, offset, settings.pill_scale);
+        }
     }
 
     if let Ok(mut guard) = state.timer.lock() {

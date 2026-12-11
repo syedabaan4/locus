@@ -30,6 +30,10 @@ pub struct TaskItem {
     pub completed_at_utc: Option<i64>,
 }
 
+fn default_pill_scale() -> f64 {
+    1.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -46,6 +50,8 @@ pub struct AppSettings {
     pub autostart_enabled: bool,
     #[serde(default)]
     pub colored_idle_ring: bool,
+    #[serde(default = "default_pill_scale")]
+    pub pill_scale: f64,
 }
 
 impl Default for AppSettings {
@@ -63,6 +69,7 @@ impl Default for AppSettings {
             global_hotkey_toggle_popover: "Ctrl+Alt+L".to_string(),
             autostart_enabled: false,
             colored_idle_ring: false,
+            pill_scale: 1.0,
         }
     }
 }

@@ -16,6 +16,7 @@ pub struct AppState {
     pub last_popover_hide_ms: Arc<AtomicU64>,
     pub pill_offset_x: Arc<AtomicI32>,
     pub pill_hit_width: Arc<AtomicI32>,
+    pub pill_scale_pct: Arc<AtomicI32>,
     pub pill_dragging: Arc<AtomicBool>,
     pub dashboard_tab: Arc<Mutex<String>>,
     pub is_quitting: Arc<AtomicBool>,
@@ -24,10 +25,12 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: Database, engine: TimerEngine) -> Self {
         let initial_offset = engine.settings.pill_offset_x;
+        let initial_scale = engine.settings.pill_scale.clamp(0.85, 1.4);
+        let initial_scale_pct = (initial_scale * 100.0).round() as i32;
         let initial_hit_width = if engine.phase == TimerPhase::Idle {
-            42
+            (26.0 * initial_scale).round() as i32
         } else {
-            184
+            (104.0 * initial_scale).round() as i32
         };
         Self {
             db,
@@ -35,6 +38,7 @@ impl AppState {
             last_popover_hide_ms: Arc::new(AtomicU64::new(0)),
             pill_offset_x: Arc::new(AtomicI32::new(initial_offset)),
             pill_hit_width: Arc::new(AtomicI32::new(initial_hit_width)),
+            pill_scale_pct: Arc::new(AtomicI32::new(initial_scale_pct)),
             pill_dragging: Arc::new(AtomicBool::new(false)),
             dashboard_tab: Arc::new(Mutex::new("daily".to_string())),
             is_quitting: Arc::new(AtomicBool::new(false)),

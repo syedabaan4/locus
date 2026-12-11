@@ -208,10 +208,12 @@ export function IdleRing({
   active = false,
   colored = false,
   size = "orb",
+  scale = 1,
 }: {
   active?: boolean;
   colored?: boolean;
   size?: "orb" | "compact";
+  scale?: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const reducedMotion = useReducedMotion();
@@ -220,10 +222,11 @@ export function IdleRing({
   activeRef.current = active;
   coloredRef.current = colored;
 
-  const cssSize = size === "orb" ? 26 : 18;
-  // Ring fills ~20px visual diameter inside the 38px orb and ~14px inside the 18px compact box
-  const radiusRatio = size === "orb" ? 0.77 : 0.76;
-  const strokeCss = size === "orb" ? 1.8 : 1.55;
+  const s = Math.min(1.4, Math.max(0.85, scale));
+  const cssSize = Math.round((size === "orb" ? 18 : 15) * s);
+  // Ring fills ~76% of the canvas box (~13.5px at 100% orb, scaling cleanly with pill size)
+  const radiusRatio = 0.76;
+  const strokeCss = (size === "orb" ? 1.55 : 1.45) * s;
 
   useEffect(() => {
     const canvas = canvasRef.current;
