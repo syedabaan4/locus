@@ -113,10 +113,10 @@ export function PillApp() {
   const dimmed = snapshot?.fullscreenDimmed ?? false;
 
   const pillScale = Math.min(1.4, Math.max(0.85, settings?.pillScale ?? 1));
-  const btnPx = Math.round(20 * pillScale);
-  const chevBtnPx = Math.round(18 * pillScale);
-  const iconSmPx = Math.round(10 * pillScale);
-  const iconMdPx = Math.round(12 * pillScale);
+  const btnPx = Math.round(18 * pillScale);
+  const chevBtnPx = btnPx;
+  const iconSmPx = Math.round(9 * pillScale);
+  const iconMdPx = Math.round(11 * pillScale);
   const clockFontPx = +(12.5 * pillScale).toFixed(1);
   const labelFontPx = +(12 * pillScale).toFixed(1);
   const dotPx = +(3.5 * pillScale).toFixed(1);
@@ -128,8 +128,8 @@ export function PillApp() {
       height: Math.round(h * pillScale),
     });
     if (isDormant) {
-      if (isHovered) return sc(118, 28);
-      if (popoverOpen) return sc(92, 28);
+      if (isHovered) return sc(108, 28);
+      if (popoverOpen) return sc(90, 28);
       return sc(26, 26);
     }
     if (isOvertime) {
@@ -332,6 +332,20 @@ export function PillApp() {
         },
       };
 
+  // Concentric end-cap padding: match right inset to the circular button's top/bottom clearance
+  const pillPaddingStyle =
+    viewKey === "dormant-orb"
+      ? { paddingLeft: 0, paddingRight: 0 }
+      : isExpanded
+        ? {
+            paddingLeft: Math.round(8 * pillScale),
+            paddingRight: Math.max(2, (targetHeight - 2 - chevBtnPx) / 2),
+          }
+        : {
+            paddingLeft: Math.round(9 * pillScale),
+            paddingRight: Math.round(9 * pillScale),
+          };
+
   return (
     <MotionConfig reducedMotion="user">
       <div
@@ -354,12 +368,12 @@ export function PillApp() {
           }}
           whileTap={{ scale: 0.96 }}
           transition={pillTransition}
-          style={borderTintStyle}
+          style={{ ...borderTintStyle, ...pillPaddingStyle }}
           title={isDormant ? "Open Locus (Ctrl+Alt+L)" : "Toggle Locus panel (Ctrl+Alt+L)"}
-          className={`relative pill-island flex items-center justify-between overflow-hidden select-none ${
+          className={`relative pill-island flex items-center overflow-hidden select-none ${
             isDragging ? "cursor-grabbing" : "cursor-pointer"
           } ${isHovered || popoverOpen ? "pill-island-elevated" : ""} ${
-            viewKey === "dormant-orb" ? "px-0 justify-center" : isExpanded ? "pl-2.5 pr-1.5" : "px-2.5"
+            viewKey === "dormant-orb" ? "justify-center" : "justify-between"
           }`}
         >
         {/* Content for the current state */}
