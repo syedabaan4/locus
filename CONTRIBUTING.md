@@ -4,7 +4,7 @@ Open an issue or pull request for bug reports, UI changes, or Rust backend work.
 
 ## Prerequisites
 
-- Node.js 20 or newer and `pnpm`
+- Node.js 22 or newer and `pnpm`
 - For the full desktop app on Windows 11: the Rust toolchain (`rustup`) and Visual Studio 2022 Build Tools with the "Desktop development with C++" workload
 
 You do not need Windows or Rust for frontend UI work. Browser preview mode mocks the Tauri backend so all three windows run on macOS, Linux, or Windows.

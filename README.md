@@ -55,7 +55,7 @@ Active window tracking uses local Win32 APIs and runs only during focus sessions
 
 ### Prerequisites
 
-- Node.js 20 or newer and `pnpm`
+- Node.js 22 or newer and `pnpm`
 - Rust toolchain via [rustup](https://rustup.rs)
 - Visual Studio 2022 Build Tools with the "Desktop development with C++" workload (Windows 11)
 
