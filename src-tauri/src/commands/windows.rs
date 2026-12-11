@@ -196,7 +196,7 @@ pub fn open_dashboard_blocking(app: AppHandle, tab: Option<String>) -> Result<()
         return Ok(());
     }
 
-    let win = WebviewWindowBuilder::new(&app, "dashboard", WebviewUrl::App("dashboard.html".into()))
+    let mut builder = WebviewWindowBuilder::new(&app, "dashboard", WebviewUrl::App("dashboard.html".into()))
         .title("Locus — Focus & Analytics")
         .background_color(tauri::window::Color(18, 18, 21, 255))
         .inner_size(1160.0, 760.0)
@@ -204,7 +204,11 @@ pub fn open_dashboard_blocking(app: AppHandle, tab: Option<String>) -> Result<()
         .center()
         .resizable(true)
         .decorations(true)
-        .visible(true)
+        .visible(true);
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone()).map_err(|e| format!("Failed setting dashboard icon: {e}"))?;
+    }
+    let win = builder
         .build()
         .map_err(|e| format!("Failed opening dashboard window: {e}"))?;
 

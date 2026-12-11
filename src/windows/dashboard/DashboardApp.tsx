@@ -11,8 +11,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
+import appIcon from "@/assets/app-icon.png";
 import { Hint } from "@/components/locus/hint";
-import { LocusMark } from "@/components/locus/LocusMark";
 import { Button } from "@/components/ui/button";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import {
@@ -116,9 +116,13 @@ export function DashboardApp() {
             <SidebarMenu>
               <SidebarMenuItem>
                 <SidebarMenuButton size="lg" className="pointer-events-none">
-                  <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                    <LocusMark className="size-4" />
-                  </div>
+                  <img
+                    src={appIcon}
+                    alt=""
+                    aria-hidden="true"
+                    draggable={false}
+                    className="size-8 shrink-0 select-none"
+                  />
                   <span className="truncate text-sm font-semibold">Locus</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
