@@ -19,3 +19,6 @@ src-tauri/gen/
 *.log
 .DS_Store
 Thumbs.db
+
+# Local agent/editor state
+.claude/
