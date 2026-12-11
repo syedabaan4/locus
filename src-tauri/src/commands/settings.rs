@@ -27,6 +27,11 @@ pub fn update_settings(
     } else {
         1.0
     };
+    settings.notch_scale = if settings.notch_scale.is_finite() {
+        settings.notch_scale.clamp(0.7, 2.0)
+    } else {
+        1.0
+    };
     if settings.idle_pill_style != "orb" {
         settings.idle_pill_style = "notch".to_string();
     }
@@ -49,6 +54,9 @@ pub fn update_settings(
     state
         .pill_scale_pct
         .store((settings.pill_scale * 100.0).round() as i32, Ordering::Relaxed);
+    state
+        .notch_scale_pct
+        .store((settings.notch_scale * 100.0).round() as i32, Ordering::Relaxed);
 
     if let Some(popover) = app.get_webview_window("popover") {
         if popover.is_visible().unwrap_or(false) {

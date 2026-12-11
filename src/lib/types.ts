@@ -39,6 +39,8 @@ export interface AppSettings {
   coloredIdleRing: boolean;
   pillScale: number;
   idlePillStyle: "notch" | "orb";
+  notchScale: number;
+  notchWhileActive: boolean;
 }
 
 export interface AppRule {

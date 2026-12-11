@@ -62,6 +62,8 @@ let settings: AppSettings = {
   coloredIdleRing: false,
   pillScale: 1.0,
   idlePillStyle: "notch",
+  notchScale: 1.0,
+  notchWhileActive: false,
 };
 
 let rules: AppRule[] = [

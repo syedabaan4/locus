@@ -124,6 +124,7 @@ pub fn pill_cursor_hit_state(
     window: &WebviewWindow,
     hit_width_logical: i32,
     pill_scale: f64,
+    notch_scale: f64,
     is_notch_mode: bool,
     notch_collapsed: bool,
 ) -> Option<(bool, bool)> {
@@ -139,12 +140,14 @@ pub fn pill_cursor_hit_state(
         }
         let scale = dpi_scale_for_hwnd(hwnd);
         let ps = pill_scale.clamp(0.85, 1.4);
+        let ns = notch_scale.clamp(0.7, 2.0);
         let visual_h = (PILL_VISUAL_HEIGHT_LOGICAL as f64 * ps).round();
         let win_center_x = (wrect.left + wrect.right) / 2;
         let (half_w, hit_top, hit_bottom) = if notch_collapsed {
+            let notch_h = (7.0 * ns).round();
             let hw = (((hit_width_logical.clamp(20, 320) + 16) as f64) * scale / 2.0).round() as i32;
             let ht = wrect.top;
-            let hb = wrect.top + ((14.0 * ps).max(14.0) * scale).round() as i32;
+            let hb = wrect.top + ((notch_h + 7.0).max(14.0) * scale).round() as i32;
             (hw, ht, hb)
         } else {
             let hw = (((hit_width_logical.clamp(20, 320) + 10) as f64) * scale / 2.0).round() as i32;

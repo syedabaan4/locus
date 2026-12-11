@@ -470,6 +470,18 @@ pub fn get_settings(db: &Database) -> Result<AppSettings, String> {
                 }
             }
         }
+        if let Some(v) = map.get("notch_scale") {
+            if let Ok(n) = serde_json::from_str::<f64>(v) {
+                if n.is_finite() {
+                    s.notch_scale = n.clamp(0.7, 2.0);
+                }
+            }
+        }
+        if let Some(v) = map.get("notch_while_active") {
+            if let Ok(b) = serde_json::from_str(v) {
+                s.notch_while_active = b;
+            }
+        }
         Ok(s)
     })
 }
@@ -493,6 +505,8 @@ pub fn save_settings(db: &Database, s: &AppSettings) -> Result<(), String> {
             "idle_pill_style",
             serde_json::to_string(if s.idle_pill_style == "orb" { "orb" } else { "notch" }).unwrap(),
         ),
+        ("notch_scale", serde_json::to_string(&s.notch_scale.clamp(0.7, 2.0)).unwrap()),
+        ("notch_while_active", serde_json::to_string(&s.notch_while_active).unwrap()),
     ];
     db.with_conn(|conn| {
         let tx = conn.transaction().map_err(|e| e.to_string())?;

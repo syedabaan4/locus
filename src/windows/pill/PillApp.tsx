@@ -113,7 +113,9 @@ export function PillApp() {
   const dimmed = snapshot?.fullscreenDimmed ?? false;
 
   const pillScale = Math.min(1.4, Math.max(0.85, settings?.pillScale ?? 1));
+  const notchScale = Math.min(2.0, Math.max(0.7, settings?.notchScale ?? 1));
   const idleStyle = settings?.idlePillStyle ?? "notch";
+  const notchWhileActive = idleStyle === "notch" && (settings?.notchWhileActive ?? false);
   const btnPx = Math.round(18 * pillScale);
   const chevBtnPx = btnPx;
   const iconSmPx = Math.round(9 * pillScale);
@@ -128,10 +130,17 @@ export function PillApp() {
       width: Math.round(w * pillScale),
       height: Math.round(h * pillScale),
     });
+    const scNotch = (w: number, h: number) => ({
+      width: Math.round(w * notchScale),
+      height: Math.round(h * notchScale),
+    });
     if (isDormant) {
       if (isHovered) return sc(108, 28);
       if (popoverOpen) return sc(90, 28);
-      return idleStyle === "notch" ? sc(40, 7) : sc(26, 26);
+      return idleStyle === "notch" ? scNotch(40, 7) : sc(26, 26);
+    }
+    if (notchWhileActive && !isExpanded) {
+      return scNotch(40, 7);
     }
     if (isOvertime) {
       return isExpanded ? sc(196, 30) : sc(108, 28);
@@ -245,11 +254,28 @@ export function PillApp() {
       if (popoverOpen) return "dormant-open";
       return idleStyle === "notch" ? "dormant-notch" : "dormant-orb";
     }
+    if (notchWhileActive && !isExpanded) return "active-notch";
     if (isOvertime) return "overtime";
     if (isBreak) return "break";
     if (isAway) return "away";
     if (isPaused) return "paused";
     return "focus";
+  })();
+
+  const notchProgress = (() => {
+    if (isOvertime || isAway) return 1;
+    if (snapshot?.mode === "free" && (isFocus || isPaused)) return 1;
+    const planned = snapshot?.plannedSec;
+    if (!planned || planned <= 0) return 0.12;
+    return Math.min(1, Math.max(0.04, (snapshot?.elapsedSec ?? 0) / planned));
+  })();
+
+  const notchFillClass = (() => {
+    if (isOvertime || isAway) return "bg-overtime";
+    if (isBreak) return "bg-break";
+    if (isPaused) return "bg-white/45";
+    if (isDistracted) return "bg-distract";
+    return "bg-focus";
   })();
 
   const handleStartFocus = async (e: React.MouseEvent) => {
@@ -323,9 +349,11 @@ export function PillApp() {
         },
       };
 
-  const isNotchCollapsed = viewKey === "dormant-notch";
+  const isNotchCollapsed = viewKey === "dormant-notch" || viewKey === "active-notch";
   const isDormantCollapsed = isNotchCollapsed || viewKey === "dormant-orb";
-  const notchBottomRadius = Math.round(7 * pillScale);
+  const notchBottomRadius = Math.round(7 * notchScale);
+  const notchBarWidth = Math.round(24 * notchScale);
+  const notchBarHeight = Math.max(1.5, +(2 * notchScale).toFixed(1));
 
   // Concentric end-cap padding: match right inset to the circular button's top/bottom clearance
   const pillPaddingStyle = isDormantCollapsed
@@ -384,11 +412,34 @@ export function PillApp() {
             >
               <span
                 style={{
-                  width: Math.round(20 * pillScale),
-                  height: Math.max(1.5, +(2 * pillScale).toFixed(1)),
+                  width: notchBarWidth,
+                  height: notchBarHeight,
                 }}
                 className="rounded-full bg-white/[0.16]"
               />
+            </motion.div>
+          )}
+
+          {viewKey === "active-notch" && (
+            <motion.div
+              key="active-notch"
+              initial={contentMotion.initial}
+              animate={contentMotion.animate}
+              exit={contentMotion.exit}
+              className="w-full h-full flex items-center justify-center pt-[1px]"
+            >
+              <div
+                style={{
+                  width: notchBarWidth,
+                  height: notchBarHeight,
+                }}
+                className="rounded-full bg-white/[0.14] overflow-hidden"
+              >
+                <div
+                  style={{ width: `${Math.round(notchProgress * 100)}%` }}
+                  className={`h-full rounded-full transition-[width,background-color] duration-300 ease-out ${notchFillClass}`}
+                />
+              </div>
             </motion.div>
           )}
 
@@ -471,6 +522,7 @@ export function PillApp() {
           )}
 
           {viewKey !== "dormant-notch" &&
+            viewKey !== "active-notch" &&
             viewKey !== "dormant-orb" &&
             viewKey !== "dormant-open" &&
             viewKey !== "dormant-hover" && (

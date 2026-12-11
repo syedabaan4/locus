@@ -419,7 +419,8 @@ pub fn run() {
 
                             let hit_w = ht_state.pill_hit_width.load(Ordering::Relaxed);
                             let pill_scale = ht_state.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
-                            let is_notch_mode = ht_state.pill_idle_notch.load(Ordering::Relaxed);
+                            let notch_scale = ht_state.notch_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
+                            let is_notch_mode = ht_state.pill_notch_active.load(Ordering::Relaxed);
                             let popover_visible = ht_app
                                 .get_webview_window("popover")
                                 .and_then(|w| w.is_visible().ok())
@@ -432,6 +433,7 @@ pub fn run() {
                                 &pill,
                                 hit_w,
                                 pill_scale,
+                                notch_scale,
                                 is_notch_mode,
                                 notch_collapsed,
                             ) {

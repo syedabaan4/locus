@@ -171,7 +171,7 @@ export function SettingsView() {
             <ToggleGroupItem value="right" className="px-3">Right</ToggleGroupItem>
           </ToggleGroup>
         </SettingRow>
-        <SettingRow title="Size" description="Adjust the size of the floating pill.">
+        <SettingRow title="Pill size" description="Adjust the size of the floating pill.">
           <div className="flex items-center gap-3">
             <Slider
               className="w-28"
@@ -208,6 +208,39 @@ export function SettingsView() {
             <ToggleGroupItem value="orb" className="px-3">Orb</ToggleGroupItem>
           </ToggleGroup>
         </SettingRow>
+        {settings.idlePillStyle === "notch" && (
+          <>
+            <SettingRow title="Notch size" description="Adjust the size of the top-edge notch.">
+              <div className="flex items-center gap-3">
+                <Slider
+                  className="w-28"
+                  min={0.7}
+                  max={2.0}
+                  step={0.05}
+                  value={[settings.notchScale]}
+                  onValueChange={([v]) => {
+                    if (v !== settings.notchScale) void update({ notchScale: v });
+                  }}
+                  onValueCommit={([v]) => void update({ notchScale: v })}
+                  aria-label="Notch size"
+                />
+                <span className="w-10 text-right text-sm text-muted-foreground tabular">
+                  {Math.round(settings.notchScale * 100)}%
+                </span>
+              </div>
+            </SettingRow>
+            <SettingRow
+              title="Keep notch during sessions"
+              description="Stay tucked as a notch while a timer runs and show progress on the bar."
+            >
+              <Switch
+                checked={settings.notchWhileActive}
+                onCheckedChange={(v) => void update({ notchWhileActive: v })}
+                aria-label="Keep notch during sessions"
+              />
+            </SettingRow>
+          </>
+        )}
         <SettingRow
           title="Colored idle ring"
           description="Tint the idle pill ring with the app icon gradient instead of monochrome white."
