@@ -111,7 +111,12 @@ export function PopoverApp() {
         visibilitySeen.current = true;
         setVisible(ev.open);
         setInstant(ev.instant);
-        if (!ev.open) setMenusOpenKey((k) => k + 1); // closes any open menus
+        if (!ev.open) {
+          setMenusOpenKey((k) => k + 1); // closes any open menus
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
+        }
       }),
     );
     void getCurrentWindow()
@@ -155,10 +160,17 @@ export function PopoverApp() {
         void (idle ? api.startFocus(presetId, taskId) : api.togglePause()).then(setSnapshot);
       }
     };
+    const onWindowBlur = () => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onWindowBlur);
     return () => {
       unsubs.forEach((u) => u());
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onWindowBlur);
     };
   }, [init, reloadAll, setSnapshot, undoDiscard]);
 
@@ -472,10 +484,10 @@ export function PopoverApp() {
                   />
                 </TabsContent>
               </Tabs>
+              <Toaster position="bottom-center" />
             </div>
           </div>
         </div>
-        <Toaster position="bottom-center" offset={{ bottom: 64 }} toastOptions={{ style: { width: 360 } }} />
       </TooltipProvider>
     </MotionConfig>
   );

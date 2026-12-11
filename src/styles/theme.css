@@ -180,6 +180,24 @@
     0 16px 32px -12px oklch(0 0 0 / 60%);
 }
 
+/* Keep Sonner toasts anchored inside the 400x528 popover card at all viewport widths
+   (Sonner's <=600px mobile rule would otherwise pin toasts to the transparent outer window). */
+.hud-surface [data-sonner-toaster][data-x-position][data-y-position] {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  top: auto;
+  width: auto;
+  transform: none;
+}
+
+.hud-surface [data-sonner-toaster] [data-sonner-toast] {
+  left: 0;
+  right: 0;
+  width: 100%;
+}
+
 .popover-surface {
   transform-origin: top center;
   opacity: 0;
