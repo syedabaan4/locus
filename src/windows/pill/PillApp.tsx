@@ -348,7 +348,8 @@ export function PillApp() {
 
   const isNotchCollapsed = viewKey === "dormant-notch" || viewKey === "active-notch";
   const notchBottomRadius = Math.round(7 * notchScale);
-  const notchBarWidth = Math.round(24 * notchScale);
+  // Keep bar width even to match notchWidth (40 * 0.05k is always even) so left/right margins are exact integers
+  const notchBarWidth = Math.round((24 * notchScale) / 2) * 2;
   const notchBarHeight = Math.max(1.5, +(2 * notchScale).toFixed(1));
 
   const pillBarH = Math.round(28 * pillScale);
