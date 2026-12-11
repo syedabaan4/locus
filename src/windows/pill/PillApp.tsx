@@ -238,16 +238,6 @@ export function PillApp() {
     return "text-focus";
   })();
 
-  const borderTintStyle = (() => {
-    if (isDistracted) return { borderColor: "color-mix(in oklch, var(--distract) 50%, transparent)" };
-    if (isOvertime) return { borderColor: "color-mix(in oklch, var(--overtime) 40%, transparent)" };
-    if (isAway) return { borderColor: "color-mix(in oklch, var(--overtime) 34%, transparent)" };
-    if (isBreak) return { borderColor: "color-mix(in oklch, var(--break) 36%, transparent)" };
-    if (isFocus) return { borderColor: "color-mix(in oklch, var(--focus) 36%, transparent)" };
-    if (isPaused) return { borderColor: "oklch(1 0 0 / 22%)" };
-    return undefined;
-  })();
-
   const viewKey = (() => {
     if (isDormant) {
       if (isHovered) return "dormant-hover";
@@ -339,7 +329,7 @@ export function PillApp() {
       : isExpanded
         ? {
             paddingLeft: Math.round(8 * pillScale),
-            paddingRight: Math.max(2, (targetHeight - 2 - chevBtnPx) / 2),
+            paddingRight: Math.max(2, (targetHeight - chevBtnPx) / 2),
           }
         : {
             paddingLeft: Math.round(9 * pillScale),
@@ -368,13 +358,11 @@ export function PillApp() {
           }}
           whileTap={{ scale: 0.96 }}
           transition={pillTransition}
-          style={{ ...borderTintStyle, ...pillPaddingStyle }}
+          style={pillPaddingStyle}
           title={isDormant ? "Open Locus (Ctrl+Alt+L)" : "Toggle Locus panel (Ctrl+Alt+L)"}
           className={`relative pill-island flex items-center overflow-hidden select-none ${
             isDragging ? "cursor-grabbing" : "cursor-pointer"
-          } ${isHovered || popoverOpen ? "pill-island-elevated" : ""} ${
-            viewKey === "dormant-orb" ? "justify-center" : "justify-between"
-          }`}
+          } ${viewKey === "dormant-orb" ? "justify-center" : "justify-between"}`}
         >
         {/* Content for the current state */}
         <AnimatePresence mode="popLayout" initial={false}>

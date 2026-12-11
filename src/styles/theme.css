@@ -259,12 +259,7 @@
 
 .pill-island {
   background: oklch(0.13 0.004 275);
-  border: 1px solid oklch(1 0 0 / 11%);
   box-shadow: 0 2px 8px oklch(0 0 0 / 45%);
-}
-
-.pill-island-elevated {
-  border-color: oklch(1 0 0 / 18%);
 }
 
 /* ── Scrollbars ──────────────────────────────────────────────────────────── */
