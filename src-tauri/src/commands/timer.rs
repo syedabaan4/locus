@@ -1,5 +1,5 @@
 use crate::db::queries::{
-    delete_preset, get_presets, set_session_subjective_feel, upsert_preset,
+    delete_preset, get_default_preset, get_presets, set_session_subjective_feel, upsert_preset,
 };
 use crate::models::{Preset, TimerPhase, TimerSnapshot};
 use crate::state::AppState;
@@ -251,6 +251,22 @@ pub fn save_preset(
 }
 
 #[tauri::command]
-pub fn remove_preset(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    delete_preset(&state.db, &id)
+pub fn remove_preset(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    delete_preset(&state.db, &id)?;
+    let mut changed_active = false;
+    if let Ok(mut guard) = state.timer.lock() {
+        if guard.preset.id == id {
+            if let Ok(fallback) = get_default_preset(&state.db) {
+                guard.preset = fallback;
+                if guard.phase == TimerPhase::Idle {
+                    guard.round_index = 1;
+                }
+                changed_active = true;
+            }
+        }
+    }
+    if changed_active {
+        state.emit_snapshot(&app);
+    }
+    Ok(())
 }

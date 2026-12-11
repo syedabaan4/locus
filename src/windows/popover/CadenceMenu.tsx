@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { ChevronDown, SlidersHorizontal } from "lucide-react";
+import { useRef, useState } from "react";
+import { ChevronDown, SlidersHorizontal, Trash2 } from "lucide-react";
 import { LocusMark } from "@/components/locus/LocusMark";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,9 +15,21 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
+import { useUndoableDelete } from "@/hooks/use-undoable-delete";
 import { api } from "@/lib/api";
 import type { Preset, TimerSnapshot } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+const BUILTIN_PRESET_IDS = new Set([
+  "preset_free",
+  "preset_25_5",
+  "preset_50_10",
+  "preset_90_20",
+]);
+
+function isBuiltInPreset(p: Preset) {
+  return p.isDefault || BUILTIN_PRESET_IDS.has(p.id);
+}
 
 interface CadenceMenuProps {
   presets: Preset[];
@@ -39,6 +51,44 @@ export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }:
   const [breakMin, setBreakMin] = useState("8");
   const [roundsInput, setRoundsInput] = useState("4");
   const [error, setError] = useState<{ field: "focus" | "break" | "rounds"; message: string } | null>(null);
+  const deletedWasSelectedRef = useRef<string | null>(null);
+
+  const del = useUndoableDelete<Preset>({
+    getId: (p) => p.id,
+    describe: (p) => `${p.name} cadence`,
+    commit: async (p) => {
+      if (deletedWasSelectedRef.current === p.id) {
+        deletedWasSelectedRef.current = null;
+      }
+      await api.removePreset(p.id);
+    },
+    onCommitted: async () => {
+      onPresetsChanged(await api.listPresets());
+      onSnapshot(await api.getTimerState());
+    },
+    onUndo: (p) => {
+      if (deletedWasSelectedRef.current === p.id) {
+        deletedWasSelectedRef.current = null;
+        void api.selectPreset(p.id).then(onSnapshot);
+      }
+    },
+  });
+
+  const visiblePresets = presets.filter((p) => !del.isPending(p));
+
+  const handleDelete = async (p: Preset) => {
+    if (isBuiltInPreset(p)) return;
+    if (snapshot?.presetId === p.id) {
+      deletedWasSelectedRef.current = p.id;
+      const fallback = presets.find((x) => x.isDefault) ?? presets.find(isBuiltInPreset);
+      if (fallback) {
+        onSnapshot(await api.selectPreset(fallback.id));
+      }
+    } else {
+      deletedWasSelectedRef.current = null;
+    }
+    await del.stage(p);
+  };
 
   const phase = snapshot?.phase ?? "idle";
   const isBreak = phase === "runningBreak" || (phase === "paused" && snapshot?.kind !== "focus");
@@ -50,7 +100,7 @@ export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }:
       ? "Long break"
       : "Short break"
     : isFree
-      ? "Free focus"
+      ? "Flow"
       : phase === "idle"
         ? (snapshot?.presetName ?? "Focus")
         : `Round ${snapshot?.roundIndex ?? 1} of ${rounds}`;
@@ -117,14 +167,38 @@ export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }:
         >
           <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Cadence</DropdownMenuLabel>
           <DropdownMenuRadioGroup value={snapshot?.presetId ?? ""} onValueChange={(v) => void select(v)}>
-            {presets.map((p) => (
-              <DropdownMenuRadioItem key={p.id} value={p.id} className="py-2">
-                <div className="flex flex-col gap-0.5">
-                  <span className="font-medium">{p.mode === "free" ? "Free focus" : p.name}</span>
-                  <span className="text-xs text-muted-foreground">{presetDetail(p)}</span>
-                </div>
-              </DropdownMenuRadioItem>
-            ))}
+            {visiblePresets.map((p) => {
+              const builtIn = isBuiltInPreset(p);
+              return (
+                <DropdownMenuRadioItem key={p.id} value={p.id} className="group/cadence py-2 pr-2">
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <span className="truncate font-medium">{p.mode === "free" ? "Flow" : p.name}</span>
+                      <span className="text-xs text-muted-foreground">{presetDetail(p)}</span>
+                    </div>
+                    {!builtIn && (
+                      <button
+                        type="button"
+                        aria-label={`Delete ${p.name} cadence`}
+                        title="Delete cadence"
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void handleDelete(p);
+                        }}
+                        className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/15 hover:text-destructive group-hover/cadence:opacity-100 group-focus/cadence:opacity-100 focus-visible:opacity-100"
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </DropdownMenuRadioItem>
+              );
+            })}
           </DropdownMenuRadioGroup>
           <DropdownMenuSeparator />
           <DropdownMenuItem

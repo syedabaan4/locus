@@ -336,3 +336,40 @@ fn set_rounds_adjusts_cycle_with_min_two_and_preserves_preset_defaults() {
     engine.select_preset(&db, "preset_25_5").unwrap();
     assert_eq!(engine.preset.rounds_before_long, 4);
 }
+
+#[test]
+fn delete_preset_blocks_builtin_and_removes_custom() {
+    let db = Database::open_in_memory().unwrap();
+
+    // All seeded default/built-in cadences must reject deletion
+    for builtin in ["preset_free", "preset_25_5", "preset_50_10", "preset_90_20"] {
+        assert!(
+            crate::db::queries::delete_preset(&db, builtin).is_err(),
+            "Expected built-in preset {builtin} to be protected"
+        );
+    }
+
+    // Creating and deleting a custom cadence should succeed
+    let custom = crate::db::queries::upsert_preset(
+        &db,
+        crate::models::Preset {
+            id: String::new(),
+            name: "40 / 8".to_string(),
+            mode: "pomodoro".to_string(),
+            focus_sec: 2400,
+            short_break_sec: 480,
+            long_break_sec: 960,
+            rounds_before_long: 3,
+            allow_overtime: true,
+            is_default: false,
+            sort_order: 4,
+        },
+    )
+    .unwrap();
+    assert_eq!(crate::db::queries::get_presets(&db).unwrap().len(), 5);
+
+    crate::db::queries::delete_preset(&db, &custom.id).unwrap();
+    let remaining = crate::db::queries::get_presets(&db).unwrap();
+    assert_eq!(remaining.len(), 4);
+    assert!(remaining.iter().all(|p| p.id != custom.id));
+}

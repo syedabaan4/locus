@@ -31,10 +31,18 @@ const now = Math.floor(Date.now() / 1000);
 const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
+const BUILTIN_PRESET_IDS = new Set([
+  "preset_free",
+  "preset_25_5",
+  "preset_50_10",
+  "preset_90_20",
+]);
+
 let presets: Preset[] = [
-  { id: "p-classic", name: "Classic 25 / 5", mode: "pomodoro", focusSec: 1500, shortBreakSec: 300, longBreakSec: 900, roundsBeforeLong: 4, allowOvertime: true, isDefault: true, sortOrder: 0 },
-  { id: "p-deep", name: "Deep 50 / 10", mode: "pomodoro", focusSec: 3000, shortBreakSec: 600, longBreakSec: 1200, roundsBeforeLong: 4, allowOvertime: true, isDefault: false, sortOrder: 1 },
-  { id: "p-free", name: "Free focus", mode: "free", focusSec: 0, shortBreakSec: 300, longBreakSec: 900, roundsBeforeLong: 4, allowOvertime: true, isDefault: false, sortOrder: 2 },
+  { id: "preset_free", name: "Flow", mode: "free", focusSec: 0, shortBreakSec: 300, longBreakSec: 900, roundsBeforeLong: 4, allowOvertime: false, isDefault: false, sortOrder: 0 },
+  { id: "preset_25_5", name: "25 min focus, 5 break", mode: "pomodoro", focusSec: 1500, shortBreakSec: 300, longBreakSec: 900, roundsBeforeLong: 4, allowOvertime: true, isDefault: true, sortOrder: 1 },
+  { id: "preset_50_10", name: "50 min focus, 10 break", mode: "pomodoro", focusSec: 3000, shortBreakSec: 600, longBreakSec: 1200, roundsBeforeLong: 4, allowOvertime: true, isDefault: false, sortOrder: 2 },
+  { id: "preset_90_20", name: "90 min focus, 20 break", mode: "pomodoro", focusSec: 5400, shortBreakSec: 1200, longBreakSec: 1800, roundsBeforeLong: 2, allowOvertime: true, isDefault: false, sortOrder: 3 },
 ];
 
 let tasks: TaskItem[] = empty
@@ -93,7 +101,7 @@ const activity: TodayActivitySummary = empty
     };
 
 function baseSnapshot(): TimerSnapshot {
-  const preset = presets[0];
+  const preset = presets.find((p) => p.isDefault) ?? presets[0];
   const s: TimerSnapshot = {
     phase: "idle",
     prePausePhase: null,
@@ -511,9 +519,29 @@ mockIPC(
         presets = [...presets, p];
         return p;
       }
-      case "remove_preset":
-        presets = presets.filter((p) => p.id !== a.id);
+      case "remove_preset": {
+        const id = String(a.id);
+        if (BUILTIN_PRESET_IDS.has(id)) {
+          throw new Error("Built-in cadences cannot be deleted");
+        }
+        presets = presets.filter((p) => p.id !== id);
+        if (snapshot.presetId === id) {
+          const fallback = presets.find((p) => p.isDefault) ?? presets[0];
+          if (fallback) {
+            snapshot = {
+              ...snapshot,
+              presetId: fallback.id,
+              presetName: fallback.name,
+              mode: fallback.mode,
+              roundsBeforeLong: fallback.roundsBeforeLong,
+              plannedSec: fallback.mode === "free" ? null : fallback.focusSec,
+              remainingSec: fallback.mode === "free" ? null : snapshot.phase === "idle" ? fallback.focusSec : snapshot.remainingSec,
+            };
+            push();
+          }
+        }
         return null;
+      }
       case "get_tasks":
         return a.status ? tasks.filter((t) => t.status === a.status) : tasks;
       case "add_task": {

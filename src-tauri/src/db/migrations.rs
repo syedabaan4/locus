@@ -1,6 +1,6 @@
 use rusqlite::{params, Connection};
 
-const LATEST_VERSION: i64 = 1;
+const LATEST_VERSION: i64 = 2;
 
 pub fn run_migrations(conn: &Connection) -> Result<(), String> {
     let current_version: i64 = conn
@@ -10,10 +10,25 @@ pub fn run_migrations(conn: &Connection) -> Result<(), String> {
     if current_version < 1 {
         migrate_v1(conn)?;
         seed_defaults(conn)?;
+        conn.execute("PRAGMA user_version = 1;", [])
+            .map_err(|e| format!("Failed updating user_version: {e}"))?;
+    }
+
+    if current_version < 2 {
+        migrate_v2(conn)?;
         conn.execute(&format!("PRAGMA user_version = {LATEST_VERSION};"), [])
             .map_err(|e| format!("Failed updating user_version: {e}"))?;
     }
 
+    Ok(())
+}
+
+fn migrate_v2(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "UPDATE presets SET name = 'Flow' WHERE id = 'preset_free' AND name = 'Free Focus'",
+        [],
+    )
+    .map_err(|e| format!("Failed running v2 migration: {e}"))?;
     Ok(())
 }
 

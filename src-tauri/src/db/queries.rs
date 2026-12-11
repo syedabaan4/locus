@@ -134,8 +134,29 @@ pub fn upsert_preset(db: &Database, mut preset: Preset) -> Result<Preset, String
     })
 }
 
+pub const BUILTIN_PRESET_IDS: &[&str] = &[
+    "preset_free",
+    "preset_25_5",
+    "preset_50_10",
+    "preset_90_20",
+];
+
 pub fn delete_preset(db: &Database, id: &str) -> Result<(), String> {
+    if BUILTIN_PRESET_IDS.contains(&id) {
+        return Err("Built-in cadences cannot be deleted".to_string());
+    }
     db.with_conn(|conn| {
+        let is_default: Option<i64> = conn
+            .query_row(
+                "SELECT is_default FROM presets WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if is_default == Some(1) {
+            return Err("Default cadence cannot be deleted".to_string());
+        }
         conn.execute("DELETE FROM presets WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())

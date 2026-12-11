@@ -254,7 +254,11 @@ function LiveSessionCard() {
             </div>
           )}
           <div className="mt-0.5 text-lg font-semibold tracking-tight tabular">
-            {isIdle ? snapshot?.presetName ?? "—" : `${isOvertime ? "+" : ""}${formatClockFlat(seconds)}`}
+            {isIdle
+              ? snapshot?.mode === "free"
+                ? "Flow"
+                : (snapshot?.presetName ?? "—")
+              : `${isOvertime ? "+" : ""}${formatClockFlat(seconds)}`}
           </div>
         </div>
         {!isAway && (

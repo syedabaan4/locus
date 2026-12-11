@@ -7,6 +7,7 @@ interface Options<T> {
   describe: (item: T) => string;
   commit: (item: T) => Promise<unknown>;
   onCommitted?: () => void;
+  onUndo?: (item: T) => void;
 }
 
 /**
@@ -14,12 +15,12 @@ interface Options<T> {
  * The item is hidden immediately and only removed from the backend once the
  * toast closes, another delete is staged, or the component unmounts.
  */
-export function useUndoableDelete<T>({ getId, describe, commit, onCommitted }: Options<T>) {
+export function useUndoableDelete<T>({ getId, describe, commit, onCommitted, onUndo }: Options<T>) {
   const [pending, setPending] = useState<T | null>(null);
   const pendingRef = useRef<T | null>(null);
   const toastIdRef = useRef<string | number | null>(null);
-  const opts = useRef({ getId, describe, commit, onCommitted });
-  opts.current = { getId, describe, commit, onCommitted };
+  const opts = useRef({ getId, describe, commit, onCommitted, onUndo });
+  opts.current = { getId, describe, commit, onCommitted, onUndo };
 
   const finalize = useCallback(async (item: T) => {
     const current = pendingRef.current;
@@ -36,6 +37,7 @@ export function useUndoableDelete<T>({ getId, describe, commit, onCommitted }: O
     pendingRef.current = null;
     setPending(null);
     if (toastIdRef.current !== null) toast.dismiss(toastIdRef.current);
+    opts.current.onUndo?.(item);
     toast.success(`Restored ${opts.current.describe(item)}`, { duration: 2000 });
   }, []);
 

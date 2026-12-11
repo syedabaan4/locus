@@ -216,7 +216,7 @@ export function PillApp() {
 
   const activePreset = presets.find((p) => p.id === snapshot?.presetId);
   const presetLabel = (() => {
-    if (snapshot?.mode === "free" || activePreset?.mode === "free") return "Free";
+    if (snapshot?.mode === "free" || activePreset?.mode === "free") return "Flow";
     const sec = activePreset?.focusSec ?? 1500;
     return `${Math.max(1, Math.round(sec / 60))}m`;
   })();
