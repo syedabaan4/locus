@@ -28,7 +28,8 @@ interface CadenceMenuProps {
 
 function presetDetail(p: Preset) {
   if (p.mode === "free") return "Count up, break when you like";
-  return `${Math.round(p.focusSec / 60)}m focus · ${Math.round(p.shortBreakSec / 60)}m break`;
+  const r = Math.max(2, p.roundsBeforeLong);
+  return `${Math.round(p.focusSec / 60)}m focus · ${Math.round(p.shortBreakSec / 60)}m break · ${r} rounds`;
 }
 
 export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }: CadenceMenuProps) {
@@ -36,12 +37,13 @@ export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }:
   const [customOpen, setCustomOpen] = useState(false);
   const [focusMin, setFocusMin] = useState("40");
   const [breakMin, setBreakMin] = useState("8");
-  const [error, setError] = useState<{ field: "focus" | "break"; message: string } | null>(null);
+  const [roundsInput, setRoundsInput] = useState("4");
+  const [error, setError] = useState<{ field: "focus" | "break" | "rounds"; message: string } | null>(null);
 
   const phase = snapshot?.phase ?? "idle";
   const isBreak = phase === "runningBreak" || (phase === "paused" && snapshot?.kind !== "focus");
   const isFree = snapshot?.mode === "free";
-  const rounds = Math.max(1, snapshot?.roundsBeforeLong ?? 4);
+  const rounds = Math.max(2, snapshot?.roundsBeforeLong ?? 4);
 
   const label = isBreak
     ? snapshot?.kind === "long_break"
@@ -61,6 +63,7 @@ export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }:
     e.preventDefault();
     const f = Number(focusMin);
     const b = Number(breakMin);
+    const r = Number(roundsInput);
     if (!Number.isFinite(f) || f < 5 || f > 180) {
       setError({ field: "focus", message: "Focus must be between 5 and 180 minutes." });
       return;
@@ -69,9 +72,14 @@ export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }:
       setError({ field: "break", message: "Break must be between 1 and 60 minutes." });
       return;
     }
+    if (!Number.isFinite(r) || r < 2 || r > 12) {
+      setError({ field: "rounds", message: "Rounds must be between 2 and 12." });
+      return;
+    }
     setError(null);
     const fm = Math.round(f);
     const bm = Math.round(b);
+    const rm = Math.round(r);
     const saved = await api.savePreset({
       id: "",
       name: `${fm} / ${bm}`,
@@ -79,7 +87,7 @@ export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }:
       focusSec: fm * 60,
       shortBreakSec: bm * 60,
       longBreakSec: Math.min(45, bm * 2) * 60,
-      roundsBeforeLong: 4,
+      roundsBeforeLong: rm,
       allowOvertime: true,
       isDefault: false,
       sortOrder: presets.length,
@@ -137,10 +145,10 @@ export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }:
             <LocusMark className="size-4 text-muted-foreground" />
             <p className="text-sm font-medium">Custom cadence</p>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-2.5">
             <div className="space-y-1.5">
               <Label htmlFor="cad-focus" className="text-xs">
-                Focus (min)
+                Focus (m)
               </Label>
               <Input
                 id="cad-focus"
@@ -160,7 +168,7 @@ export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }:
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="cad-break" className="text-xs">
-                Break (min)
+                Break (m)
               </Label>
               <Input
                 id="cad-break"
@@ -173,6 +181,25 @@ export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }:
                 onChange={(e) => {
                   setBreakMin(e.target.value);
                   if (error?.field === "break") setError(null);
+                }}
+                className="tabular"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="cad-rounds" className="text-xs">
+                Rounds
+              </Label>
+              <Input
+                id="cad-rounds"
+                type="number"
+                inputMode="numeric"
+                min={2}
+                max={12}
+                value={roundsInput}
+                aria-invalid={error?.field === "rounds" || undefined}
+                onChange={(e) => {
+                  setRoundsInput(e.target.value);
+                  if (error?.field === "rounds") setError(null);
                 }}
                 className="tabular"
               />

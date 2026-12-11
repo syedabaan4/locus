@@ -213,7 +213,7 @@ export function PillApp() {
     return Math.min(1, Math.max(0.03, (snapshot?.elapsedSec ?? 0) / planned));
   })();
 
-  const roundsTotal = Math.min(6, Math.max(1, snapshot?.roundsBeforeLong ?? 4));
+  const roundsTotal = Math.min(12, Math.max(2, snapshot?.roundsBeforeLong ?? 4));
   const roundIdx = snapshot?.roundIndex ?? 1;
 
   const clockColorClass = (() => {
@@ -441,21 +441,31 @@ export function PillApp() {
                       transition={{ duration: 0.16, ease: EASE_OUT_CUBIC }}
                       className="flex items-center gap-[3.5px] pl-0.5"
                     >
-                      {Array.from({ length: roundsTotal }).map((_, i) => {
-                        const filled = i + 1 <= roundIdx;
-                        return (
-                          <span
-                            key={i}
-                            className={`w-[4px] h-[4px] rounded-full transition-colors duration-300 ${
-                              filled
-                                ? isDistracted
-                                  ? "bg-distract"
-                                  : "bg-focus"
-                                : "bg-white/20"
-                            }`}
-                          />
-                        );
-                      })}
+                      {roundsTotal <= 6 ? (
+                        Array.from({ length: roundsTotal }).map((_, i) => {
+                          const filled = i + 1 <= roundIdx;
+                          return (
+                            <span
+                              key={i}
+                              className={`w-[4px] h-[4px] rounded-full transition-colors duration-300 ${
+                                filled
+                                  ? isDistracted
+                                    ? "bg-distract"
+                                    : "bg-focus"
+                                  : "bg-white/20"
+                              }`}
+                            />
+                          );
+                        })
+                      ) : (
+                        <span
+                          className={`text-[11px] font-medium tabular ${
+                            isDistracted ? "text-distract" : "text-white/65"
+                          }`}
+                        >
+                          {roundIdx}/{roundsTotal}
+                        </span>
+                      )}
                     </motion.div>
                   )}
                 </div>

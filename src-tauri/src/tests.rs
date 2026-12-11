@@ -306,3 +306,33 @@ fn delete_recorded_session_cascades_and_recomputes_rollups() {
     assert!(after.task_allocations.is_empty());
     assert_eq!(after.app_breakdown.total_tracked_sec, 0);
 }
+
+#[test]
+fn set_rounds_adjusts_cycle_with_min_two_and_preserves_preset_defaults() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+
+    // Default 25m preset starts at 4 rounds
+    assert_eq!(engine.preset.id, "preset_25_5");
+    assert_eq!(engine.preset.rounds_before_long, 4);
+
+    // Increase to 6, then clamp at max 12
+    engine.set_rounds(&db, 6, 1_000).unwrap();
+    assert_eq!(engine.preset.rounds_before_long, 6);
+    engine.set_rounds(&db, 99, 1_000).unwrap();
+    assert_eq!(engine.preset.rounds_before_long, 12);
+
+    // Decreasing below 2 always clamps to minimum 2
+    engine.round_index = 4;
+    engine.set_rounds(&db, 1, 1_000).unwrap();
+    assert_eq!(engine.preset.rounds_before_long, 2);
+    assert_eq!(engine.round_index, 2);
+
+    // Switching presets restores each preset's default (2 for 90m, 4 for 50m & 25m)
+    engine.select_preset(&db, "preset_90_20").unwrap();
+    assert_eq!(engine.preset.rounds_before_long, 2);
+    engine.select_preset(&db, "preset_50_10").unwrap();
+    assert_eq!(engine.preset.rounds_before_long, 4);
+    engine.select_preset(&db, "preset_25_5").unwrap();
+    assert_eq!(engine.preset.rounds_before_long, 4);
+}

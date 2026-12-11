@@ -105,6 +105,7 @@ pub fn run() {
             commands::timer::skip_break,
             commands::timer::resolve_away,
             commands::timer::select_preset,
+            commands::timer::set_rounds,
             commands::timer::set_active_task,
             commands::timer::submit_subjective_feel,
             commands::timer::list_presets,

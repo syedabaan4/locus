@@ -28,6 +28,7 @@ export const api = {
   resolveAway: (action: "keep_pre_lock" | "resume" | "count_offline" | "discard") =>
     invoke<TimerSnapshot>("resolve_away", { action }),
   selectPreset: (presetId: string) => invoke<TimerSnapshot>("select_preset", { presetId }),
+  setRounds: (rounds: number) => invoke<TimerSnapshot>("set_rounds", { rounds }),
   setActiveTask: (taskId: string | null) => invoke<TimerSnapshot>("set_active_task", { taskId }),
   submitSubjectiveFeel: (sessionId: string, feel: 1 | 2 | 3) =>
     invoke<void>("submit_subjective_feel", { sessionId, feel }),

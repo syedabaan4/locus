@@ -13,6 +13,9 @@ use chrono::{Duration, Local};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub const MIN_ROUNDS: i64 = 2;
+pub const MAX_ROUNDS: i64 = 12;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveActivity {
     pub app_exe: String,
@@ -234,6 +237,25 @@ impl TimerEngine {
         if self.phase == TimerPhase::Idle {
             self.round_index = 1;
             self.cycle_group_id = None;
+        } else if self.round_index > self.preset.rounds_before_long {
+            self.round_index = self.preset.rounds_before_long.max(MIN_ROUNDS);
+        }
+        Ok(())
+    }
+
+    pub fn set_rounds(
+        &mut self,
+        db: &Database,
+        rounds: i64,
+        now_unbiased_ms: u64,
+    ) -> Result<(), String> {
+        let clamped = rounds.clamp(MIN_ROUNDS, MAX_ROUNDS);
+        self.preset.rounds_before_long = clamped;
+        if self.round_index > clamped {
+            self.round_index = clamped;
+        }
+        if self.phase != TimerPhase::Idle {
+            self.persist_checkpoint(db, now_unbiased_ms);
         }
         Ok(())
     }

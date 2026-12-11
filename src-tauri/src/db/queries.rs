@@ -85,7 +85,8 @@ pub fn get_default_preset(db: &Database) -> Result<Preset, String> {
         .ok_or_else(|| "No presets found in database".to_string())
 }
 
-pub fn upsert_preset(db: &Database, preset: Preset) -> Result<Preset, String> {
+pub fn upsert_preset(db: &Database, mut preset: Preset) -> Result<Preset, String> {
+    preset.rounds_before_long = preset.rounds_before_long.clamp(2, 12);
     db.with_conn(|conn| {
         let id = if preset.id.trim().is_empty() {
             format!("preset_{}", Uuid::new_v4().simple())

@@ -33,7 +33,7 @@ const iso = (d: Date) =>
 
 let presets: Preset[] = [
   { id: "p-classic", name: "Classic 25 / 5", mode: "pomodoro", focusSec: 1500, shortBreakSec: 300, longBreakSec: 900, roundsBeforeLong: 4, allowOvertime: true, isDefault: true, sortOrder: 0 },
-  { id: "p-deep", name: "Deep 50 / 10", mode: "pomodoro", focusSec: 3000, shortBreakSec: 600, longBreakSec: 1200, roundsBeforeLong: 3, allowOvertime: true, isDefault: false, sortOrder: 1 },
+  { id: "p-deep", name: "Deep 50 / 10", mode: "pomodoro", focusSec: 3000, shortBreakSec: 600, longBreakSec: 1200, roundsBeforeLong: 4, allowOvertime: true, isDefault: false, sortOrder: 1 },
   { id: "p-free", name: "Free focus", mode: "free", focusSec: 0, shortBreakSec: 300, longBreakSec: 900, roundsBeforeLong: 4, allowOvertime: true, isDefault: false, sortOrder: 2 },
 ];
 
@@ -473,8 +473,19 @@ mockIPC(
           presetName: preset.name,
           mode: preset.mode,
           roundsBeforeLong: preset.roundsBeforeLong,
+          roundIndex: snapshot.phase === "idle" ? 1 : Math.min(snapshot.roundIndex, preset.roundsBeforeLong),
           plannedSec: preset.mode === "free" ? null : preset.focusSec,
           remainingSec: preset.mode === "free" ? null : snapshot.phase === "idle" ? preset.focusSec : snapshot.remainingSec,
+        };
+        push();
+        return snapshot;
+      }
+      case "set_rounds": {
+        const nextRounds = Math.min(12, Math.max(2, Math.round(Number(a.rounds) || 2)));
+        snapshot = {
+          ...snapshot,
+          roundsBeforeLong: nextRounds,
+          roundIndex: Math.min(snapshot.roundIndex, nextRounds),
         };
         push();
         return snapshot;

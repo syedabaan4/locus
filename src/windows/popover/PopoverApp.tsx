@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Coffee, LayoutDashboard, Pause, Play, Settings2, SkipForward, Square, Target, Trash2 } from "lucide-react";
+import { Coffee, LayoutDashboard, Minus, Pause, Play, Plus, Settings2, SkipForward, Square, Target, Trash2 } from "lucide-react";
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
 import { Hint } from "@/components/locus/hint";
@@ -192,10 +192,19 @@ export function PopoverApp() {
   }[tone];
 
   const todayTaskCount = tasks.filter((t) => t.status === "today" && t.id !== hiddenTaskId).length;
-  const roundsTotal = Math.max(1, snapshot?.roundsBeforeLong ?? 4);
+  const roundsTotal = Math.min(12, Math.max(2, snapshot?.roundsBeforeLong ?? 4));
   const roundIdx = snapshot?.roundIndex ?? 1;
   const roundProgress =
     isIdle || isBreak || !snapshot?.plannedSec ? 0 : Math.min(1, (snapshot.elapsedSec ?? 0) / snapshot.plannedSec);
+
+  const adjustRounds = useCallback(
+    async (delta: number) => {
+      const next = Math.min(12, Math.max(2, roundsTotal + delta));
+      if (next === roundsTotal) return;
+      setSnapshot(await api.setRounds(next));
+    },
+    [roundsTotal, setSnapshot],
+  );
 
   const controlsKey = isIdle ? "idle" : isOvertime ? "overtime" : isBreak && !isPaused ? "break" : "running";
   const swap = reducedMotion
@@ -335,30 +344,63 @@ export function PopoverApp() {
                 </div>
 
                 {snapshot?.mode === "pomodoro" && (
-                  <div
-                    role="progressbar"
-                    aria-label="Rounds until long break"
-                    aria-valuemin={0}
-                    aria-valuemax={roundsTotal}
-                    aria-valuenow={roundIdx - 1 + roundProgress}
-                    className="mt-4 grid gap-1.5"
-                    style={{ gridTemplateColumns: `repeat(${roundsTotal}, 1fr)` }}
-                  >
-                    {Array.from({ length: roundsTotal }).map((_, i) => {
-                      const n = i + 1;
-                      const fill = n < roundIdx ? 1 : n === roundIdx ? (isOvertime ? 1 : roundProgress) : 0;
-                      return (
-                        <div key={i} className="h-1.5 overflow-hidden rounded-full bg-foreground/10">
-                          <div
-                            className={cn(
-                              "h-full rounded-full transition-transform duration-500 ease-(--ease-out)",
-                              n === roundIdx && isOvertime ? "bg-overtime" : n === roundIdx && !isIdle ? "bg-focus" : "bg-foreground/70",
-                            )}
-                            style={{ transform: `scaleX(${fill})`, transformOrigin: "left" }}
-                          />
-                        </div>
-                      );
-                    })}
+                  <div className="mt-4 flex items-center gap-2.5">
+                    <div
+                      role="progressbar"
+                      aria-label="Rounds until long break"
+                      aria-valuemin={0}
+                      aria-valuemax={roundsTotal}
+                      aria-valuenow={roundIdx - 1 + roundProgress}
+                      className="grid flex-1 gap-1.5"
+                      style={{ gridTemplateColumns: `repeat(${roundsTotal}, 1fr)` }}
+                    >
+                      {Array.from({ length: roundsTotal }).map((_, i) => {
+                        const n = i + 1;
+                        const fill = n < roundIdx ? 1 : n === roundIdx ? (isOvertime ? 1 : roundProgress) : 0;
+                        return (
+                          <div key={i} className="h-1.5 overflow-hidden rounded-full bg-foreground/10">
+                            <div
+                              className={cn(
+                                "h-full rounded-full transition-transform duration-500 ease-(--ease-out)",
+                                n === roundIdx && isOvertime ? "bg-overtime" : n === roundIdx && !isIdle ? "bg-focus" : "bg-foreground/70",
+                              )}
+                              style={{ transform: `scaleX(${fill})`, transformOrigin: "left" }}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5 select-none">
+                      <Hint label="Fewer rounds" side="bottom">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label="Decrease rounds"
+                          disabled={roundsTotal <= 2}
+                          onClick={() => void adjustRounds(-1)}
+                          className="text-muted-foreground"
+                        >
+                          <Minus />
+                        </Button>
+                      </Hint>
+                      <span className="min-w-4 text-center text-xs text-muted-foreground tabular" aria-label={`${roundsTotal} rounds`}>
+                        {roundsTotal}
+                      </span>
+                      <Hint label="More rounds" side="bottom" align="end">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label="Increase rounds"
+                          disabled={roundsTotal >= 12}
+                          onClick={() => void adjustRounds(1)}
+                          className="text-muted-foreground"
+                        >
+                          <Plus />
+                        </Button>
+                      </Hint>
+                    </div>
                   </div>
                 )}
 

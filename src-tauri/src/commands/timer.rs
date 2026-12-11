@@ -185,6 +185,21 @@ pub fn select_preset(
 }
 
 #[tauri::command]
+pub fn set_rounds(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rounds: i64,
+) -> Result<TimerSnapshot, String> {
+    let now_u = state.now_unbiased_ms();
+    {
+        let mut guard = state.timer.lock().map_err(|_| "Mutex poisoned".to_string())?;
+        guard.set_rounds(&state.db, rounds, now_u)?;
+    }
+    state.emit_snapshot(&app);
+    state.current_snapshot()
+}
+
+#[tauri::command]
 pub fn set_active_task(
     app: AppHandle,
     state: State<'_, AppState>,
