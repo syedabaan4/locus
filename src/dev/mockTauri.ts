@@ -91,6 +91,37 @@ let rules: AppRule[] = [
   { id: 6, appExe: "windowsterminal.exe", titlePattern: null, displayLabel: "Terminal", classification: "focused", priority: 60 },
 ];
 
+const sessionActivity: TodayActivitySummary = empty
+  ? { totalTrackedSec: 0, focusedSec: 0, neutralSec: 0, distractingSec: 0, focusedPct: 0, apps: [] }
+  : {
+      totalTrackedSec: 840,
+      focusedSec: 600,
+      neutralSec: 0,
+      distractingSec: 240,
+      focusedPct: 71.4,
+      apps: [
+        { appExe: "code.exe", appName: "VS Code", classification: "focused", durationSec: 600, percentage: 71.4, iconDataUri: null, sessionOverride: false, defaultClassification: "focused" },
+        { appExe: "chrome.exe", appName: "Video / Stream", classification: "distracting", durationSec: 240, percentage: 28.6, iconDataUri: null, sessionOverride: false, defaultClassification: "distracting" },
+      ],
+    };
+
+function recomputeSummary(summary: TodayActivitySummary) {
+  let focused = 0;
+  let neutral = 0;
+  let distracting = 0;
+  for (const a of summary.apps) {
+    if (a.classification === "focused") focused += a.durationSec;
+    else if (a.classification === "distracting") distracting += a.durationSec;
+    else neutral += a.durationSec;
+  }
+  const total = focused + neutral + distracting;
+  summary.totalTrackedSec = total;
+  summary.focusedSec = focused;
+  summary.neutralSec = neutral;
+  summary.distractingSec = distracting;
+  summary.focusedPct = total > 0 ? ((focused + neutral) / total) * 100 : 100;
+}
+
 const activity: TodayActivitySummary = empty
   ? { totalTrackedSec: 0, focusedSec: 0, neutralSec: 0, distractingSec: 0, focusedPct: 0, apps: [] }
   : {
@@ -616,6 +647,10 @@ mockIPC(
         return null;
       case "get_today_activity":
         return activity;
+      case "get_session_activity":
+        return snapshot.phase === "idle"
+          ? { totalTrackedSec: 0, focusedSec: 0, neutralSec: 0, distractingSec: 0, focusedPct: 100, apps: [] }
+          : sessionActivity;
       case "get_daily_view":
         return daily(String(a.date));
       case "get_weekly_view":
@@ -644,8 +679,45 @@ mockIPC(
         return r;
       }
       case "reclassify_app": {
-        const app = activity.apps.find((x) => x.appExe === a.appExe);
-        if (app) app.classification = a.classification as typeof app.classification;
+        const scope = String(a.scope ?? "always");
+        const label = a.displayLabel ? String(a.displayLabel) : null;
+        const cls = a.classification as "focused" | "neutral" | "distracting";
+        const match = (x: { appExe: string; appName: string }) =>
+          x.appExe === a.appExe && (!label || x.appName === label);
+        if (scope === "session") {
+          for (const app of sessionActivity.apps) {
+            if (match(app)) {
+              app.classification = cls;
+              app.sessionOverride = true;
+            }
+          }
+          recomputeSummary(sessionActivity);
+        } else if (scope === "reset") {
+          for (const app of sessionActivity.apps) {
+            if (match(app)) {
+              app.classification = app.defaultClassification ?? "neutral";
+              app.sessionOverride = false;
+            }
+          }
+          recomputeSummary(sessionActivity);
+        } else {
+          for (const app of sessionActivity.apps) {
+            if (match(app)) {
+              app.classification = cls;
+              app.defaultClassification = cls;
+              app.sessionOverride = false;
+            }
+          }
+          recomputeSummary(sessionActivity);
+          for (const app of activity.apps) {
+            if (match(app)) {
+              app.classification = cls;
+              app.defaultClassification = cls;
+            }
+          }
+          recomputeSummary(activity);
+        }
+        void emit("locus:activity-changed", null);
         return null;
       }
       case "remove_app_rule":

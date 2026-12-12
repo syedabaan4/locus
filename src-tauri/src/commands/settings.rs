@@ -112,18 +112,33 @@ pub fn reclassify_app(
     app_exe: String,
     display_label: Option<String>,
     classification: String,
+    scope: Option<String>,
 ) -> Result<(), String> {
-    set_app_classification(&state.db, &app_exe, display_label, &classification)?;
-    if let Ok(mut guard) = state.timer.lock() {
-        guard.refresh_config(&state.db);
-        if let Some(ref mut act) = guard.current_activity {
-            if act.app_exe == app_exe.to_lowercase() {
-                act.classification = classification.clone();
+    let now_u = state.now_unbiased_ms();
+    match scope.as_deref().unwrap_or("always") {
+        "session" => {
+            let label = display_label.unwrap_or_else(|| app_exe.clone());
+            if let Ok(mut guard) = state.timer.lock() {
+                guard.apply_session_override(&state.db, &app_exe, &label, &classification, now_u);
             }
         }
-        for act in &mut guard.activities {
-            if act.app_exe == app_exe.to_lowercase() {
-                act.classification = classification.clone();
+        "reset" => {
+            let label = display_label.unwrap_or_else(|| app_exe.clone());
+            if let Ok(mut guard) = state.timer.lock() {
+                guard.reset_session_override(&state.db, &app_exe, &label, now_u);
+            }
+        }
+        _ => {
+            set_app_classification(&state.db, &app_exe, display_label.clone(), &classification)?;
+            if let Ok(mut guard) = state.timer.lock() {
+                guard.refresh_config(&state.db);
+                guard.apply_default_classification_to_live(
+                    &state.db,
+                    &app_exe,
+                    display_label.as_deref(),
+                    &classification,
+                    now_u,
+                );
             }
         }
     }

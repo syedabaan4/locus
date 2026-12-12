@@ -32,6 +32,7 @@ export function PopoverApp() {
   const [presets, setPresets] = useState<Preset[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [activity, setActivity] = useState<TodayActivitySummary | null>(null);
+  const [sessionActivity, setSessionActivity] = useState<TodayActivitySummary | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [visible, setVisible] = useState(false);
   const [instant, setInstant] = useState(false);
@@ -45,11 +46,24 @@ export function PopoverApp() {
   const visibilitySeen = useRef(false);
   const discardUndoRef = useRef<{ toastId: string | number; active: boolean } | null>(null);
 
+  const refreshActivity = useCallback(async () => {
+    const [a, sa] = await Promise.all([api.getTodayActivity(), api.getSessionActivity()]);
+    setActivity(a);
+    setSessionActivity(sa);
+  }, []);
+
   const reloadAll = useCallback(async () => {
-    const [p, t, a, s] = await Promise.all([api.listPresets(), api.getTasks(), api.getTodayActivity(), api.fetchSettings()]);
+    const [p, t, a, sa, s] = await Promise.all([
+      api.listPresets(),
+      api.getTasks(),
+      api.getTodayActivity(),
+      api.getSessionActivity(),
+      api.fetchSettings(),
+    ]);
     setPresets(p);
     setTasks(t);
     setActivity(a);
+    setSessionActivity(sa);
     setSettings(s);
   }, []);
 
@@ -111,7 +125,7 @@ export function PopoverApp() {
     track(init());
     void reloadAll();
     track(onTasksChanged(() => void api.getTasks().then(setTasks)));
-    track(onActivityChanged(() => void api.getTodayActivity().then(setActivity)));
+    track(onActivityChanged(() => void refreshActivity()));
     track(onSessionsChanged(() => void reloadAll()));
     track(onSettingsChanged(setSettings));
     track(
@@ -201,7 +215,7 @@ export function PopoverApp() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", onWindowBlur);
     };
-  }, [init, reloadAll, setSnapshot, undoDiscard]);
+  }, [init, refreshActivity, reloadAll, setSnapshot, undoDiscard]);
 
   const seconds = isOvertime
     ? (snapshot?.overtimeSec ?? 0)
@@ -520,13 +534,15 @@ export function PopoverApp() {
                 <TabsContent value="session" className="scroll-fade min-h-0 overflow-y-auto overscroll-contain px-4 pt-3 pb-4">
                   <SessionTab
                     activity={activity}
+                    sessionActivity={sessionActivity}
                     settings={settings}
                     tasks={tasks.filter((t) => t.id !== hiddenTaskId && (t.status === "today" || t.status === "backlog"))}
                     activeTaskId={snapshot?.activeTaskId ?? null}
                     todayFocusSec={snapshot?.todayFocusSec ?? 0}
                     isIdle={isIdle}
+                    isBreak={isBreak}
                     onStartFocus={() => void startFocus()}
-                    onRefreshActivity={() => void api.getTodayActivity().then(setActivity)}
+                    onRefreshActivity={() => void refreshActivity()}
                     onSelectTask={async (id) => setSnapshot(await api.setActiveTask(id))}
                     onToggleTracking={async () => {
                       if (!settings) return;

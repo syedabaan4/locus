@@ -444,3 +444,99 @@ fn task_reminders_spaced_custom_coalescing_focus_hold_and_completion() {
     let restored = poll_due_reminders(&db, real_due - 1800, false, false).unwrap();
     assert_eq!(restored.len(), 1);
 }
+
+#[test]
+fn session_app_override_isolates_from_previous_and_future_sessions() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    let t0_utc = chrono::Utc::now().timestamp() - 3600;
+
+    // Session 1: YouTube ("Video / Stream") is distracting by default
+    engine.start_focus(&db, None, None, 1_000, t0_utc).unwrap();
+    engine.on_foreground_change("chrome.exe", "Funny Cats - YouTube - Google Chrome", 1_000, t0_utc);
+    engine
+        .stop_and_commit(&db, 301_000, t0_utc + 300, false)
+        .unwrap();
+    engine.clear_session_overrides();
+
+    // Session 2: User overrides ("chrome.exe", "Video / Stream") -> "focused" for this session only
+    engine
+        .start_focus(&db, None, None, 400_000, t0_utc + 400)
+        .unwrap();
+    engine.on_foreground_change(
+        "chrome.exe",
+        "MIT 6.824 Lecture 1 - YouTube - Google Chrome",
+        400_000,
+        t0_utc + 400,
+    );
+    assert_eq!(
+        engine.current_activity.as_ref().map(|a| a.classification.as_str()),
+        Some("distracting")
+    );
+
+    engine.apply_session_override(&db, "chrome.exe", "Video / Stream", "focused", 500_000);
+    assert_eq!(
+        engine.current_activity.as_ref().map(|a| a.classification.as_str()),
+        Some("focused")
+    );
+
+    // Other browser categories on chrome.exe remain unaffected (e.g. GitHub -> Dev Tools focused, Reddit -> Social distracting)
+    engine.on_foreground_change(
+        "chrome.exe",
+        "r/rust - Reddit - Google Chrome",
+        600_000,
+        t0_utc + 600,
+    );
+    assert_eq!(
+        engine.current_activity.as_ref().map(|a| a.classification.as_str()),
+        Some("distracting")
+    );
+
+    // Returning to YouTube in the same session still uses the focused override
+    engine.on_foreground_change(
+        "chrome.exe",
+        "MIT 6.824 Lecture 2 - YouTube - Google Chrome",
+        700_000,
+        t0_utc + 700,
+    );
+    assert_eq!(
+        engine.current_activity.as_ref().map(|a| a.classification.as_str()),
+        Some("focused")
+    );
+
+    engine
+        .stop_and_commit(&db, 900_000, t0_utc + 900, false)
+        .unwrap();
+    engine.clear_session_overrides();
+
+    // Today's breakdown must preserve BOTH Session 1's distracting YouTube AND Session 2's focused YouTube
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
+    let yt_distracting = daily
+        .app_breakdown
+        .apps
+        .iter()
+        .find(|a| a.app_name == "Video / Stream" && a.classification == "distracting");
+    let yt_focused = daily
+        .app_breakdown
+        .apps
+        .iter()
+        .find(|a| a.app_name == "Video / Stream" && a.classification == "focused");
+    assert_eq!(yt_distracting.map(|a| a.duration_sec), Some(300));
+    assert_eq!(yt_focused.map(|a| a.duration_sec), Some(400));
+
+    // Session 3: Back to global default ("distracting") automatically
+    engine
+        .start_focus(&db, None, None, 1_000_000, t0_utc + 1000)
+        .unwrap();
+    engine.on_foreground_change(
+        "chrome.exe",
+        "Random Stream - YouTube - Google Chrome",
+        1_000_000,
+        t0_utc + 1000,
+    );
+    assert_eq!(
+        engine.current_activity.as_ref().map(|a| a.classification.as_str()),
+        Some("distracting")
+    );
+}

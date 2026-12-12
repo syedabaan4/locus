@@ -1014,43 +1014,61 @@ pub fn set_app_classification(
     classification: &str,
 ) -> Result<(), String> {
     let exe = app_exe.trim().to_lowercase();
+    let label = display_label
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     db.with_conn(|conn| {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        let existing_id: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM app_rules WHERE app_exe = ?1 AND title_pattern IS NULL LIMIT 1",
-                params![&exe],
+
+        // First look for a specific display_label rule (e.g. "Video / Stream" on chrome.exe or "*")
+        let label_rule_id: Option<i64> = if let Some(ref lbl) = label {
+            tx.query_row(
+                "
+                SELECT id FROM app_rules
+                WHERE (app_exe = ?1 OR app_exe = '*') AND display_label = ?2
+                ORDER BY CASE WHEN app_exe = ?1 THEN 0 ELSE 1 END, priority DESC, id ASC
+                LIMIT 1
+                ",
+                params![&exe, lbl],
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+        } else {
+            None
+        };
 
-        if let Some(id) = existing_id {
+        if let Some(id) = label_rule_id {
             tx.execute(
-                "UPDATE app_rules SET classification = ?2, display_label = COALESCE(?3, display_label) WHERE id = ?1",
-                params![id, classification, display_label],
+                "UPDATE app_rules SET classification = ?2 WHERE id = ?1",
+                params![id, classification],
             )
             .map_err(|e| e.to_string())?;
         } else {
-            tx.execute(
-                "INSERT INTO app_rules (app_exe, title_pattern, display_label, classification, priority) VALUES (?1, NULL, ?2, ?3, 60)",
-                params![&exe, display_label, classification],
-            )
-            .map_err(|e| e.to_string())?;
+            let existing_id: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM app_rules WHERE app_exe = ?1 AND title_pattern IS NULL LIMIT 1",
+                    params![&exe],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+
+            if let Some(id) = existing_id {
+                tx.execute(
+                    "UPDATE app_rules SET classification = ?2, display_label = COALESCE(?3, display_label) WHERE id = ?1",
+                    params![id, classification, &label],
+                )
+                .map_err(|e| e.to_string())?;
+            } else {
+                tx.execute(
+                    "INSERT INTO app_rules (app_exe, title_pattern, display_label, classification, priority) VALUES (?1, NULL, ?2, ?3, 60)",
+                    params![&exe, &label, classification],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
 
-        // Also retroactively update today's activity_events for immediate live feedback
-        let today = Local::now().format("%Y-%m-%d").to_string();
-        tx.execute(
-            "
-            UPDATE activity_events
-            SET classification = ?2
-            WHERE app_exe = ?1
-              AND session_id IN (SELECT id FROM sessions WHERE local_date = ?3)
-            ",
-            params![&exe, classification, &today],
-        )
-        .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     })
@@ -1361,6 +1379,86 @@ pub fn get_today_focus_sec(db: &Database, local_date: &str) -> Result<i64, Strin
     })
 }
 
+pub fn summarize_activity_rows(
+    rows: Vec<(String, String, String, i64)>,
+    icon_lookup: &dyn Fn(&str) -> Option<String>,
+) -> TodayActivitySummary {
+    let mut by_app: HashMap<(String, String, String), i64> = HashMap::new();
+    let mut focused_sec = 0i64;
+    let mut neutral_sec = 0i64;
+    let mut distracting_sec = 0i64;
+
+    for (exe, name, class, dur) in rows {
+        if dur <= 0 {
+            continue;
+        }
+        match class.as_str() {
+            "focused" => focused_sec += dur,
+            "distracting" => distracting_sec += dur,
+            _ => neutral_sec += dur,
+        }
+        *by_app.entry((exe, name, class)).or_insert(0) += dur;
+    }
+
+    let total_tracked_sec = focused_sec + neutral_sec + distracting_sec;
+    let focused_pct = if total_tracked_sec > 0 {
+        ((focused_sec + neutral_sec) as f64 / total_tracked_sec as f64) * 100.0
+    } else {
+        100.0
+    };
+
+    let mut apps: Vec<TodayAppBreakdown> = by_app
+        .into_iter()
+        .map(|((app_exe, app_name, classification), duration_sec)| {
+            let percentage = if total_tracked_sec > 0 {
+                (duration_sec as f64 / total_tracked_sec as f64) * 100.0
+            } else {
+                0.0
+            };
+            let icon_data_uri = icon_lookup(&app_exe);
+            TodayAppBreakdown {
+                app_exe,
+                app_name,
+                classification,
+                duration_sec,
+                percentage,
+                icon_data_uri,
+                session_override: false,
+                default_classification: None,
+            }
+        })
+        .collect();
+
+    apps.sort_by(|a, b| b.duration_sec.cmp(&a.duration_sec));
+    TodayActivitySummary {
+        total_tracked_sec,
+        focused_sec,
+        neutral_sec,
+        distracting_sec,
+        focused_pct,
+        apps,
+    }
+}
+
+pub fn summarize_live_activity(
+    live_events: &[ActivityEventRecord],
+    icon_lookup: &dyn Fn(&str) -> Option<String>,
+) -> TodayActivitySummary {
+    let rows = live_events
+        .iter()
+        .filter(|ev| ev.duration_sec > 0)
+        .map(|ev| {
+            (
+                ev.app_exe.clone(),
+                ev.app_name.clone(),
+                ev.classification.clone(),
+                ev.duration_sec,
+            )
+        })
+        .collect();
+    summarize_activity_rows(rows, icon_lookup)
+}
+
 pub fn get_activity_summary_for_date(
     db: &Database,
     local_date: &str,
@@ -1405,62 +1503,7 @@ pub fn get_activity_summary_for_date(
         }
     }
 
-    let mut by_app: HashMap<(String, String), (String, i64)> = HashMap::new();
-    let mut focused_sec = 0i64;
-    let mut neutral_sec = 0i64;
-    let mut distracting_sec = 0i64;
-
-    for (exe, name, class, dur) in rows {
-        if dur <= 0 {
-            continue;
-        }
-        match class.as_str() {
-            "focused" => focused_sec += dur,
-            "distracting" => distracting_sec += dur,
-            _ => neutral_sec += dur,
-        }
-        let key = (exe, name);
-        let entry = by_app.entry(key).or_insert((class.clone(), 0));
-        entry.1 += dur;
-        entry.0 = class;
-    }
-
-    let total_tracked_sec = focused_sec + neutral_sec + distracting_sec;
-    let focused_pct = if total_tracked_sec > 0 {
-        ((focused_sec + neutral_sec) as f64 / total_tracked_sec as f64) * 100.0
-    } else {
-        100.0
-    };
-
-    let mut apps: Vec<TodayAppBreakdown> = by_app
-        .into_iter()
-        .map(|((app_exe, app_name), (classification, duration_sec))| {
-            let percentage = if total_tracked_sec > 0 {
-                (duration_sec as f64 / total_tracked_sec as f64) * 100.0
-            } else {
-                0.0
-            };
-            let icon_data_uri = icon_lookup(&app_exe);
-            TodayAppBreakdown {
-                app_exe,
-                app_name,
-                classification,
-                duration_sec,
-                percentage,
-                icon_data_uri,
-            }
-        })
-        .collect();
-
-    apps.sort_by(|a, b| b.duration_sec.cmp(&a.duration_sec));
-    Ok(TodayActivitySummary {
-        total_tracked_sec,
-        focused_sec,
-        neutral_sec,
-        distracting_sec,
-        focused_pct,
-        apps,
-    })
+    Ok(summarize_activity_rows(rows, icon_lookup))
 }
 
 pub fn classify_window(

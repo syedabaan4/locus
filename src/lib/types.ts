@@ -84,6 +84,8 @@ export interface TodayAppBreakdown {
   durationSec: number;
   percentage: number;
   iconDataUri: string | null;
+  sessionOverride?: boolean;
+  defaultClassification?: "focused" | "neutral" | "distracting" | null;
 }
 
 export interface TodayActivitySummary {

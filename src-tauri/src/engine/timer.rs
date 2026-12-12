@@ -11,6 +11,7 @@ use crate::models::{
 };
 use chrono::{Duration, Local};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 pub const MIN_ROUNDS: i64 = 2;
@@ -45,6 +46,8 @@ pub struct CheckpointData {
     pub segments: Vec<SessionSegmentRecord>,
     pub activities: Vec<ActivityEventRecord>,
     pub was_overtime: bool,
+    #[serde(default)]
+    pub session_overrides: Vec<(String, String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +73,7 @@ pub struct DiscardedSession {
     pub session_started_utc: i64,
     pub segments: Vec<SessionSegmentRecord>,
     pub activities: Vec<ActivityEventRecord>,
+    pub session_overrides: HashMap<(String, String), String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +122,7 @@ pub struct TimerEngine {
     pub last_checkpoint_utc: i64,
     pub settings: AppSettings,
     pub rules: Vec<AppRule>,
+    pub session_overrides: HashMap<(String, String), String>,
     pub last_discarded: Option<DiscardedSession>,
 }
 
@@ -168,6 +173,7 @@ impl TimerEngine {
             last_checkpoint_utc: 0,
             settings,
             rules,
+            session_overrides: HashMap::new(),
             last_discarded: None,
         };
 
@@ -204,6 +210,11 @@ impl TimerEngine {
                     self.session_started_utc = cp.session_started_utc;
                     self.segments = cp.segments;
                     self.activities = cp.activities;
+                    self.session_overrides = cp
+                        .session_overrides
+                        .into_iter()
+                        .map(|(exe, name, cls)| ((exe, name), cls))
+                        .collect();
                     self.pause_start_utc = Some(now_utc);
                     self.current_segment_start_utc = now_utc;
                     self.current_segment_type = "paused".to_string();
@@ -237,6 +248,7 @@ impl TimerEngine {
         if self.phase == TimerPhase::Idle {
             self.round_index = 1;
             self.cycle_group_id = None;
+            self.session_overrides.clear();
         } else if self.round_index > self.preset.rounds_before_long {
             self.round_index = self.preset.rounds_before_long.max(MIN_ROUNDS);
         }
@@ -271,10 +283,11 @@ impl TimerEngine {
         } else {
             None
         };
+        let task_changed = self.active_task_id != task_id;
         if matches!(
             self.phase,
             TimerPhase::RunningFocus | TimerPhase::OvertimeFocus
-        ) && self.active_task_id != task_id
+        ) && task_changed
         {
             self.close_current_segment(now_utc);
             self.current_segment_task_id = task_id.clone();
@@ -285,9 +298,123 @@ impl TimerEngine {
                 "active".to_string()
             };
         }
+        if task_changed {
+            self.session_overrides.clear();
+        }
         self.active_task_id = task_id;
         self.active_task_title = title;
         Ok(())
+    }
+
+    pub fn clear_session_overrides(&mut self) {
+        self.session_overrides.clear();
+    }
+
+    pub fn default_classification_for_app(&self, app_exe_lower: &str, app_name: &str) -> String {
+        let mut sorted: Vec<&AppRule> = self.rules.iter().collect();
+        sorted.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
+        // First try an exact label match (covers browser title-pattern categories like "Video / Stream")
+        for rule in &sorted {
+            let exe_ok = rule.app_exe == "*" || rule.app_exe == app_exe_lower;
+            if exe_ok && rule.display_label.as_deref() == Some(app_name) {
+                return rule.classification.clone();
+            }
+        }
+        // Fallback to exe-level rule without title pattern
+        for rule in &sorted {
+            let exe_ok = rule.app_exe == "*" || rule.app_exe == app_exe_lower;
+            if exe_ok && rule.title_pattern.as_deref().unwrap_or("").is_empty() {
+                return rule.classification.clone();
+            }
+        }
+        "neutral".to_string()
+    }
+
+    pub fn apply_session_override(
+        &mut self,
+        db: &Database,
+        app_exe: &str,
+        app_name: &str,
+        classification: &str,
+        now_unbiased_ms: u64,
+    ) {
+        let exe = app_exe.trim().to_lowercase();
+        let name = app_name.trim().to_string();
+        let cls = classification.to_string();
+        self.session_overrides
+            .insert((exe.clone(), name.clone()), cls.clone());
+        if let Some(ref mut curr) = self.current_activity {
+            if curr.app_exe == exe && curr.app_name == name {
+                curr.classification = cls.clone();
+            }
+        }
+        for act in &mut self.activities {
+            if act.app_exe == exe && act.app_name == name {
+                act.classification = cls.clone();
+            }
+        }
+        if self.phase != TimerPhase::Idle {
+            self.persist_checkpoint(db, now_unbiased_ms);
+        }
+    }
+
+    pub fn reset_session_override(
+        &mut self,
+        db: &Database,
+        app_exe: &str,
+        app_name: &str,
+        now_unbiased_ms: u64,
+    ) {
+        let exe = app_exe.trim().to_lowercase();
+        let name = app_name.trim().to_string();
+        self.session_overrides.remove(&(exe.clone(), name.clone()));
+        let fallback = self.default_classification_for_app(&exe, &name);
+        if let Some(ref mut curr) = self.current_activity {
+            if curr.app_exe == exe && curr.app_name == name {
+                curr.classification = fallback.clone();
+            }
+        }
+        for act in &mut self.activities {
+            if act.app_exe == exe && act.app_name == name {
+                act.classification = fallback.clone();
+            }
+        }
+        if self.phase != TimerPhase::Idle {
+            self.persist_checkpoint(db, now_unbiased_ms);
+        }
+    }
+
+    pub fn apply_default_classification_to_live(
+        &mut self,
+        db: &Database,
+        app_exe: &str,
+        app_name: Option<&str>,
+        classification: &str,
+        now_unbiased_ms: u64,
+    ) {
+        let exe = app_exe.trim().to_lowercase();
+        let cls = classification.to_string();
+        if let Some(name) = app_name {
+            self.session_overrides
+                .remove(&(exe.clone(), name.to_string()));
+        } else {
+            self.session_overrides.retain(|(e, _), _| e != &exe);
+        }
+        if let Some(ref mut curr) = self.current_activity {
+            let name_ok = app_name.map(|n| curr.app_name == n).unwrap_or(true);
+            if curr.app_exe == exe && name_ok {
+                curr.classification = cls.clone();
+            }
+        }
+        for act in &mut self.activities {
+            let name_ok = app_name.map(|n| act.app_name == n).unwrap_or(true);
+            if act.app_exe == exe && name_ok {
+                act.classification = cls.clone();
+            }
+        }
+        if self.phase != TimerPhase::Idle {
+            self.persist_checkpoint(db, now_unbiased_ms);
+        }
     }
 
     pub fn start_focus(
@@ -314,6 +441,9 @@ impl TimerEngine {
         if self.cycle_group_id.is_none() && self.preset.mode == "pomodoro" {
             self.cycle_group_id = Some(format!("cyc_{}", Uuid::new_v4().simple()));
             self.round_index = 1;
+            self.session_overrides.clear();
+        } else if self.preset.mode != "pomodoro" {
+            self.session_overrides.clear();
         }
 
         self.session_id = Some(format!("ses_{}", Uuid::new_v4().simple()));
@@ -509,7 +639,9 @@ impl TimerEngine {
                     self.idle_trimmed_sec += trimmed;
                 }
                 self.phase = TimerPhase::Paused;
-                self.stop_and_commit(db, now_unbiased_ms, now_utc, false)
+                let res = self.stop_and_commit(db, now_unbiased_ms, now_utc, false);
+                self.session_overrides.clear();
+                res
             }
             "count_offline" => {
                 if let Some(p_start) = self.pause_start_utc.take() {
@@ -562,6 +694,7 @@ impl TimerEngine {
         if self.round_index >= self.preset.rounds_before_long {
             self.round_index = 1;
             self.cycle_group_id = Some(format!("cyc_{}", Uuid::new_v4().simple()));
+            self.session_overrides.clear();
         } else {
             self.round_index += 1;
         }
@@ -705,9 +838,13 @@ impl TimerEngine {
             if self.round_index >= self.preset.rounds_before_long {
                 self.round_index = 1;
                 self.cycle_group_id = None;
+                self.session_overrides.clear();
             } else {
                 self.round_index += 1;
             }
+        } else if self.cycle_group_id.is_none() {
+            // Non-cycle (Flow) session finished
+            self.session_overrides.clear();
         }
 
         self.phase = TimerPhase::Idle;
@@ -772,6 +909,7 @@ impl TimerEngine {
                 session_started_utc: self.session_started_utc,
                 segments: std::mem::take(&mut self.segments),
                 activities: std::mem::take(&mut self.activities),
+                session_overrides: std::mem::take(&mut self.session_overrides),
             });
         }
 
@@ -826,6 +964,7 @@ impl TimerEngine {
         self.session_started_utc = d.session_started_utc;
         self.segments = d.segments;
         self.activities = d.activities;
+        self.session_overrides = d.session_overrides;
         self.current_activity = None;
         self.last_checkpoint_utc = now_utc;
 
@@ -1001,8 +1140,14 @@ impl TimerEngine {
             return;
         }
 
-        let (app_name, classification, matched_hint) =
+        let (app_name, mut classification, matched_hint) =
             classify_window(&self.rules, &exe_lower, window_title);
+        if let Some(overridden) = self
+            .session_overrides
+            .get(&(exe_lower.clone(), app_name.clone()))
+        {
+            classification = overridden.clone();
+        }
         let title_hint = if self.settings.privacy_mode {
             None
         } else {
@@ -1229,6 +1374,11 @@ impl TimerEngine {
             activities: self.live_activity_events(now_unbiased_ms),
             was_overtime: self.phase == TimerPhase::OvertimeFocus
                 || self.pre_pause_phase == Some(TimerPhase::OvertimeFocus),
+            session_overrides: self
+                .session_overrides
+                .iter()
+                .map(|((exe, name), cls)| (exe.clone(), name.clone(), cls.clone()))
+                .collect(),
         };
         if let Ok(json) = serde_json::to_string(&cp) {
             let _ = save_checkpoint(db, &json);

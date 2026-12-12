@@ -75,6 +75,7 @@ export const api = {
   removeTask: (id: string) => invoke<void>("remove_task", { id }),
 
   getTodayActivity: () => invoke<TodayActivitySummary>("get_today_activity"),
+  getSessionActivity: () => invoke<TodayActivitySummary>("get_session_activity"),
   getDailyView: (date: string) => invoke<DailyAnalytics>("get_daily_view", { date }),
   getWeeklyView: (weekStart: string) => invoke<WeeklyAnalytics>("get_weekly_view", { weekStart }),
   getMonthlyView: (yearMonth: string) =>
@@ -90,7 +91,8 @@ export const api = {
     appExe: string,
     displayLabel: string | null,
     classification: "focused" | "neutral" | "distracting",
-  ) => invoke<void>("reclassify_app", { appExe, displayLabel, classification }),
+    scope?: "session" | "always" | "reset",
+  ) => invoke<void>("reclassify_app", { appExe, displayLabel, classification, scope: scope ?? "always" }),
   removeAppRule: (id: number) => invoke<void>("remove_app_rule", { id }),
   exportData: (format: "json" | "csv") => invoke<string>("export_data", { format }),
 

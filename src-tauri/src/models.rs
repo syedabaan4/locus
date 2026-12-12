@@ -225,6 +225,10 @@ pub struct TodayAppBreakdown {
     pub duration_sec: i64,
     pub percentage: f64,
     pub icon_data_uri: Option<String>,
+    #[serde(default)]
+    pub session_override: bool,
+    #[serde(default)]
+    pub default_classification: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

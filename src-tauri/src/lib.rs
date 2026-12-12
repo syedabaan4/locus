@@ -174,6 +174,7 @@ pub fn run() {
             commands::tasks::reorder_task_list,
             commands::tasks::remove_task,
             commands::analytics::get_today_activity,
+            commands::analytics::get_session_activity,
             commands::analytics::get_daily_view,
             commands::analytics::get_weekly_view,
             commands::analytics::get_monthly_view,

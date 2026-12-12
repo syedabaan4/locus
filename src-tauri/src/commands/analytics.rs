@@ -1,4 +1,6 @@
-use crate::db::queries::{delete_session, get_activity_summary_for_date};
+use crate::db::queries::{
+    delete_session, get_activity_summary_for_date, summarize_live_activity,
+};
 use crate::engine::analytics::{
     get_daily_analytics, get_monthly_analytics, get_weekly_analytics,
 };
@@ -8,6 +10,7 @@ use crate::models::{
 };
 use crate::state::AppState;
 use chrono::Local;
+use std::collections::HashMap;
 use tauri::{AppHandle, Emitter, State};
 
 #[cfg(target_os = "windows")]
@@ -25,15 +28,60 @@ fn icon_for_exe(state: &AppState, exe: &str) -> Option<String> {
     }
 }
 
+fn enrich_activity_summary(
+    summary: &mut TodayActivitySummary,
+    overrides: &HashMap<(String, String), String>,
+    default_lookup: impl Fn(&str, &str) -> String,
+) {
+    for app in &mut summary.apps {
+        let exe_lower = app.app_exe.to_lowercase();
+        app.default_classification = Some(default_lookup(&exe_lower, &app.app_name));
+        if let Some(cls) = overrides.get(&(exe_lower, app.app_name.clone())) {
+            if cls == &app.classification {
+                app.session_override = true;
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub fn get_today_activity(state: State<'_, AppState>) -> Result<TodayActivitySummary, String> {
     let today = Local::now().format("%Y-%m-%d").to_string();
-    let live = {
+    let (live, overrides) = {
         let now_u = state.now_unbiased_ms();
         let guard = state.timer.lock().map_err(|_| "Mutex poisoned".to_string())?;
-        guard.live_activity_events(now_u)
+        (
+            guard.live_activity_events(now_u),
+            guard.session_overrides.clone(),
+        )
     };
-    get_activity_summary_for_date(&state.db, &today, &live, &|exe| icon_for_exe(&state, exe))
+    let mut summary =
+        get_activity_summary_for_date(&state.db, &today, &live, &|exe| icon_for_exe(&state, exe))?;
+    if let Ok(guard) = state.timer.lock() {
+        enrich_activity_summary(&mut summary, &overrides, |exe, name| {
+            guard.default_classification_for_app(exe, name)
+        });
+    }
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn get_session_activity(state: State<'_, AppState>) -> Result<TodayActivitySummary, String> {
+    let (live, overrides) = {
+        let now_u = state.now_unbiased_ms();
+        let guard = state.timer.lock().map_err(|_| "Mutex poisoned".to_string())?;
+        (
+            guard.live_activity_events(now_u),
+            guard.session_overrides.clone(),
+        )
+    };
+    let mut summary = summarize_live_activity(&live, &|exe| icon_for_exe(&state, exe));
+    if let Ok(guard) = state.timer.lock() {
+        enrich_activity_summary(&mut summary, &overrides, |exe, name| {
+            guard.default_classification_for_app(exe, name)
+        });
+    }
+    Ok(summary)
 }
 
 #[tauri::command]

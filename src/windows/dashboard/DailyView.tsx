@@ -269,7 +269,7 @@ export function DailyView() {
                     <ul className="-mx-2">
                       {data.appBreakdown.apps.slice(0, 7).map((app) => (
                         <li
-                          key={`${app.appExe}:${app.appName}`}
+                          key={`${app.appExe}:${app.appName}:${app.classification}`}
                           className="flex items-center gap-3 rounded-md px-2 py-2 text-sm hover:bg-accent/40"
                         >
                           <AppIcon name={app.appName} src={app.iconDataUri} />
