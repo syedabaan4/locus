@@ -1,0 +1,292 @@
+<!doctype html>
+<!--
+  Demo stage for the README recording (dev only, served by `pnpm dev`).
+  Composes the real pill, popover and dashboard pages over a wallpaper so
+  scripts/demo/record.mjs can drive and capture them. Not part of the app build.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Locus demo stage</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        width: 1600px;
+        height: 900px;
+        overflow: hidden;
+        background: #111;
+      }
+      #camera {
+        position: absolute;
+        inset: 0;
+        width: 1600px;
+        height: 900px;
+        transform-origin: 0 0;
+        transition: transform 1100ms cubic-bezier(0.65, 0, 0.35, 1);
+      }
+      #wallpaper {
+        position: absolute;
+        inset: 0;
+        background: url("./wallpaper.webp") center / cover no-repeat;
+      }
+      iframe {
+        position: absolute;
+        border: 0;
+        background: transparent;
+        color-scheme: dark;
+      }
+      #pill {
+        left: 630px;
+        top: 0;
+        width: 340px;
+        height: 84px;
+        z-index: 30;
+      }
+      #popover {
+        left: 576px;
+        top: 42px;
+        width: 448px;
+        height: 592px;
+        z-index: 20;
+        pointer-events: none;
+      }
+      #popover.open {
+        pointer-events: auto;
+      }
+      #window {
+        position: absolute;
+        left: 220px;
+        top: 96px;
+        width: 1160px;
+        border-radius: 10px;
+        overflow: hidden;
+        z-index: 10;
+        background: rgb(18, 18, 21);
+        box-shadow:
+          0 0 0 1px rgb(255 255 255 / 0.08),
+          0 24px 64px -16px rgb(0 0 0 / 0.7);
+        opacity: 0;
+        transform: translateY(14px) scale(0.985);
+        transition:
+          opacity 260ms cubic-bezier(0.23, 1, 0.32, 1),
+          transform 360ms cubic-bezier(0.23, 1, 0.32, 1);
+        pointer-events: none;
+      }
+      #window.open {
+        opacity: 1;
+        transform: none;
+        pointer-events: auto;
+      }
+      #titlebar {
+        display: flex;
+        align-items: center;
+        height: 34px;
+        padding-left: 12px;
+        gap: 8px;
+        font: 12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+        color: rgb(255 255 255 / 0.8);
+        background: rgb(32, 32, 36);
+        user-select: none;
+      }
+      #titlebar img {
+        width: 16px;
+        height: 16px;
+      }
+      #titlebar .caption {
+        margin-left: auto;
+        display: flex;
+      }
+      #titlebar .caption span {
+        width: 46px;
+        height: 34px;
+        display: grid;
+        place-items: center;
+        color: rgb(255 255 255 / 0.75);
+        font-size: 13px;
+      }
+      #dashboard {
+        position: static;
+        display: block;
+        width: 1160px;
+        height: 760px;
+      }
+      #cursor {
+        position: absolute;
+        left: 0;
+        top: 0;
+        z-index: 100;
+        width: 22px;
+        height: 22px;
+        pointer-events: none;
+        will-change: transform;
+        filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.45));
+      }
+      #cursor .zoom {
+        display: block;
+        transform: scale(var(--cs, 1));
+        transform-origin: 3px 2px;
+        transition: transform 1100ms cubic-bezier(0.65, 0, 0.35, 1);
+      }
+      #cursor.press svg {
+        transform: scale(0.88);
+        transform-origin: 3px 3px;
+      }
+      #cursor svg {
+        display: block;
+        transition: transform 90ms ease-out;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="camera">
+      <div id="wallpaper"></div>
+      <div id="window">
+        <div id="titlebar">
+          <img src="/src/assets/app-icon.png" alt="" />
+          <span>Locus</span>
+          <div class="caption"><span>&#x2013;</span><span>&#x25A1;</span><span>&#x2715;</span></div>
+        </div>
+        <iframe id="dashboard" src="/dashboard.html?state=idle" allowtransparency="true"></iframe>
+      </div>
+      <iframe id="popover" src="/popover.html?state=idle" allowtransparency="true"></iframe>
+      <!-- ringScale: the idle ring is a canvas, so draw it at 4x to stay sharp under the 3.2x camera zoom -->
+      <iframe id="pill" src="/pill.html?state=idle&ringScale=4" allowtransparency="true"></iframe>
+    </div>
+    <div id="cursor"><span class="zoom">
+      <svg viewBox="0 0 24 24" width="22" height="22">
+        <path
+          d="M3 2.5 L3 19.2 L7.6 15.1 L10.6 21.6 L13.6 20.3 L10.7 13.9 L17 13.9 Z"
+          fill="#fff"
+          stroke="#111"
+          stroke-width="1.3"
+          stroke-linejoin="round"
+        />
+      </svg>
+    </span></div>
+
+    <script type="module">
+      const $ = (id) => document.getElementById(id);
+      const frames = { pill: $("pill"), popover: $("popover"), dashboard: $("dashboard") };
+      const cam = { s: 1, tx: 0, ty: 0 };
+      const cursor = { x: 1180, y: 640 };
+
+      const hook = (name) => frames[name].contentWindow.__locus;
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+      function placeCursor() {
+        $("cursor").style.transform = `translate3d(${cursor.x - 3}px, ${cursor.y - 2}px, 0)`;
+      }
+      placeCursor();
+
+      /** Desktop point to screen point under the current camera. */
+      const toScreen = (x, y) => ({ x: x * cam.s + cam.tx, y: y * cam.s + cam.ty });
+
+      const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+      window.stage = {
+        ready() {
+          return ["pill", "popover", "dashboard"].every((n) => {
+            const w = frames[n].contentWindow;
+            return w && w.__locus && w.document.querySelector("#root")?.children.length;
+          });
+        },
+
+        setup() {
+          hook("popover").popover(false, true);
+          // keep every window on the same timer: the pill's mock is the source of truth
+          setInterval(() => {
+            const snap = hook("pill").get();
+            hook("popover").timer({ ...snap });
+            hook("dashboard").timer({ ...snap });
+          }, 250);
+        },
+
+        /** Zoom so desktop point (cx, cy) sits at screen point (sx, sy). */
+        camera(s, cx, cy, sx = 800, sy = 450, instant = false) {
+          cam.s = s;
+          cam.tx = sx - cx * s;
+          cam.ty = sy - cy * s;
+          const el = $("camera");
+          if (instant) el.style.transition = "none";
+          el.style.transform = `translate(${cam.tx}px, ${cam.ty}px) scale(${s})`;
+          // grow the cursor a little with the zoom so it stays in proportion without dominating
+          $("cursor").style.setProperty("--cs", String(Math.min(1.8, Math.max(1, s * 0.55))));
+          if (instant) {
+            el.getBoundingClientRect();
+            el.style.transition = "";
+          }
+        },
+
+        /** Screen-space center of an element inside one of the frames. */
+        locate(frame, selector, text = null, dx = 0, dy = 0) {
+          const f = frames[frame];
+          const all = [...f.contentDocument.querySelectorAll(selector)];
+          const el = text ? all.find((e) => e.textContent.trim().startsWith(text)) : all[0];
+          if (!el) throw new Error(`no ${selector} ${text ?? ""} in ${frame}`);
+          const r = el.getBoundingClientRect();
+          const fr = f.getBoundingClientRect(); // already includes the camera transform
+          const k = fr.width / f.offsetWidth;
+          return { x: fr.left + (r.left + r.width / 2 + dx) * k, y: fr.top + (r.top + r.height / 2 + dy) * k };
+        },
+
+        cursorAt() {
+          return { ...cursor };
+        },
+
+        /** Glide the drawn cursor to a screen point. */
+        async moveCursor(x, y, ms = 700) {
+          const from = { ...cursor };
+          const t0 = performance.now();
+          await new Promise((resolve) => {
+            const step = (now) => {
+              const t = Math.min(1, (now - t0) / ms);
+              const e = ease(t);
+              cursor.x = from.x + (x - from.x) * e;
+              cursor.y = from.y + (y - from.y) * e;
+              placeCursor();
+              if (t < 1) requestAnimationFrame(step);
+              else resolve();
+            };
+            requestAnimationFrame(step);
+          });
+        },
+
+        async press() {
+          $("cursor").classList.add("press");
+          await sleep(110);
+          $("cursor").classList.remove("press");
+        },
+
+        /** Drop focus in every frame so clicked tabs don't keep a keyboard focus ring. */
+        blurAll() {
+          for (const f of Object.values(frames)) f.contentDocument.activeElement?.blur?.();
+        },
+
+        hover(on) {
+          hook("pill").hover(on);
+        },
+
+        popover(open) {
+          hook("pill").popover(open);
+          hook("popover").popover(open);
+          frames.popover.classList.toggle("open", open);
+        },
+
+        window(open) {
+          $("window").classList.toggle("open", open);
+        },
+
+        timer(patch) {
+          hook("pill").timer(patch);
+        },
+
+        phase(name) {
+          hook("pill").phase(name);
+        },
+
+        toScreen,
+      };
+    </script>
+  </body>
+</html>

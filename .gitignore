@@ -25,3 +25,7 @@ Thumbs.db
 
 # Local notes
 notes/
+
+# Demo recording
+scripts/demo/out/
+scripts/demo/wallpaper.*

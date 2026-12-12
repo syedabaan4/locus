@@ -4,6 +4,17 @@ import { useReducedMotion } from "motion/react";
 const EPOCH_MS = typeof performance !== "undefined" ? performance.now() : 0;
 const TAU = Math.PI * 2;
 
+/**
+ * The canvas matches physical pixels, so it is sharp at any display scaling. A CSS transform
+ * applied from outside the page (the README demo's camera zoom) can't be detected, so in dev
+ * `?ringScale=N` renders the ring at N times resolution instead. Always 1 in production.
+ */
+const OVERSAMPLE = (() => {
+  if (!import.meta.env.DEV || typeof window === "undefined") return 1;
+  const n = Number(new URLSearchParams(window.location.search).get("ringScale"));
+  return Number.isFinite(n) && n > 1 ? Math.min(8, n) : 1;
+})();
+
 interface ColorStop {
   pos: number;
   r: number;
@@ -238,8 +249,8 @@ export function IdleRing({
     let geo: GeometryCache | null = null;
 
     const syncPhysicalSize = (pw: number, ph: number) => {
-      const nextW = Math.max(16, Math.round(pw));
-      const nextH = Math.max(16, Math.round(ph));
+      const nextW = Math.max(16, Math.round(pw * OVERSAMPLE));
+      const nextH = Math.max(16, Math.round(ph * OVERSAMPLE));
       if (geo && geo.pw === nextW && geo.ph === nextH) return;
       canvas.width = nextW;
       canvas.height = nextH;

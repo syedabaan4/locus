@@ -12,7 +12,8 @@
  *   __locus.timer({ remainingSec: 3 })  patch the timer snapshot
  *   __locus.settings({ idlePillStyle: "orb" })
  *   __locus.hover(true)                 what Rust's pill hit-test emits
- *   __locus.popover(true)               popover shown / hidden
+ *   __locus.popover(true)               popover shown / hidden (pass true as 2nd arg for instant)
+ *   __locus.get()                       current timer snapshot
  */
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -767,6 +768,9 @@ mockIPC(
     snapshot = baseSnapshot(name);
     push();
   },
+  get() {
+    return snapshot;
+  },
   timer(patch: Partial<TimerSnapshot>) {
     snapshot = { ...snapshot, ...patch };
     push();
@@ -778,8 +782,8 @@ mockIPC(
   hover(hovered: boolean) {
     void emit("locus:pill-hover", hovered);
   },
-  popover(open: boolean) {
-    void emit("locus:popover-visibility", { open, instant: false });
+  popover(open: boolean, instant = false) {
+    void emit("locus:popover-visibility", { open, instant });
   },
 };
 

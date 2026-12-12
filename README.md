@@ -12,7 +12,9 @@
 
 Locus runs as a small notch or pill at the top of your screen, with a drop-down panel for timer controls and tasks plus a separate window for session analytics. All data lives locally in SQLite with no accounts or telemetry. The app is built with Tauri 2, Rust, and React 19.
 
-<!-- Add desktop screenshots here once captured (for example: docs/screenshots/overview.png) -->
+<p align="center">
+  <img src="docs/demo.gif" width="1000" alt="Locus demo: the top-edge notch expands on hover, starts a focus session, turns red on a distracting app, counts into overtime, takes a break, opens the drop-down panel with Today, Tasks and Insights tabs, then the analytics window with Daily, Weekly, Patterns and Settings views" />
+</p>
 
 ## What it does
 
@@ -88,6 +90,16 @@ pnpm tauri build
 ```
 
 The build writes the NSIS installer to `src-tauri/target/release/bundle/nsis/`.
+
+### Re-record the demo
+
+The README demo is scripted against the browser preview. With `pnpm dev` running, put a background image at `scripts/demo/wallpaper.webp` and run:
+
+```bash
+node scripts/demo/record.mjs
+```
+
+It drives Microsoft Edge headlessly and needs `ffmpeg` on `PATH` (or in the `FFMPEG` environment variable). It writes `docs/demo.gif` and a full-quality `scripts/demo/out/demo.mp4`. Add `--stills` to save a screenshot per scene instead.
 
 ## Contributing
 
