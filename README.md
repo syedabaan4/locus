@@ -47,7 +47,7 @@ Release installers are currently unsigned, so Windows Defender SmartScreen will 
 
 ## Privacy and local storage
 
-Locus stores everything on your machine at `%LOCALAPPDATA%\Locus\locus.db`. It makes no outbound network requests and sends no analytics or crash reports.
+Locus stores everything on your machine at `%LOCALAPPDATA%\Locus\locus.db` and sends no analytics, telemetry, or crash reports. The only optional outbound request is checking GitHub Releases for signed app updates, which can be turned off in Settings to run completely offline.
 
 Active window tracking uses local Win32 APIs and runs only during focus sessions. Turning on Privacy mode in Settings saves only executable names and categories and drops window and browser tab titles, or you can turn off app tracking completely. Export your data as JSON or CSV from Settings at any time.
 

@@ -66,6 +66,21 @@ export interface AppSettings {
   holdRemindersDuringFocus: boolean;
   autoSortByDeadline: boolean;
   pillDeadlineIndicator: boolean;
+  autoCheckUpdates: boolean;
+}
+
+export interface UpdateInfo {
+  currentVersion: string;
+  available: boolean;
+  version: string | null;
+  notes: string | null;
+  pubDate: string | null;
+}
+
+export interface UpdateProgressEvent {
+  stage: "downloading" | "installing" | "restarting";
+  downloadedBytes: number;
+  totalBytes: number | null;
 }
 
 export interface AppRule {

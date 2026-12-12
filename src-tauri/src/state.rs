@@ -1,6 +1,6 @@
 use crate::db::Database;
 use crate::engine::timer::{TimerEngine, TimerSideEffect};
-use crate::models::{TimerPhase, TimerSnapshot};
+use crate::models::{TimerPhase, TimerSnapshot, UpdateInfo};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
@@ -21,6 +21,7 @@ pub struct AppState {
     pub pill_notch_active: Arc<AtomicBool>,
     pub pill_dragging: Arc<AtomicBool>,
     pub dashboard_tab: Arc<Mutex<String>>,
+    pub pending_update: Arc<Mutex<Option<UpdateInfo>>>,
     pub is_quitting: Arc<AtomicBool>,
 }
 
@@ -51,6 +52,7 @@ impl AppState {
             pill_notch_active: Arc::new(AtomicBool::new(initial_notch_active)),
             pill_dragging: Arc::new(AtomicBool::new(false)),
             dashboard_tab: Arc::new(Mutex::new("daily".to_string())),
+            pending_update: Arc::new(Mutex::new(None)),
             is_quitting: Arc::new(AtomicBool::new(false)),
         }
     }

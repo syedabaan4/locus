@@ -80,6 +80,7 @@ let settings: AppSettings = {
   holdRemindersDuringFocus: false,
   autoSortByDeadline: false,
   pillDeadlineIndicator: true,
+  autoCheckUpdates: true,
 };
 
 let rules: AppRule[] = [
@@ -729,6 +730,20 @@ mockIPC(
         return a.offsetX;
       case "get_dashboard_tab":
         return params.get("tab") ?? "daily";
+      case "get_app_version":
+        return "0.1.0";
+      case "get_cached_update":
+        return null;
+      case "check_for_update":
+        return {
+          currentVersion: "0.1.0",
+          available: false,
+          version: null,
+          notes: null,
+          pubDate: null,
+        };
+      case "install_update":
+        return null;
       case "plugin:window|is_visible":
         return true;
       default:

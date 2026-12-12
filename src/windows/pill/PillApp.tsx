@@ -150,8 +150,8 @@ export function PillApp() {
       height: Math.round(h * notchScale),
     });
     if (isDormant) {
-      if (isHovered) return sc(108, 28);
       if (popoverOpen) return sc(90, 28);
+      if (isHovered) return sc(108, 28);
       return idleStyle === "notch" ? scNotch(40, 7) : sc(26, 26);
     }
     if (notchWhileActive && !isExpanded) {
@@ -270,8 +270,7 @@ export function PillApp() {
   // never unmounts or remounts the clock, chevron, glyph, or dots
   const viewKey = (() => {
     if (isDormant) {
-      if (isHovered) return "dormant-hover";
-      if (popoverOpen) return "dormant-open";
+      if (popoverOpen || isHovered) return "dormant-bar";
       return idleStyle === "notch" ? "dormant-notch" : "dormant-orb";
     }
     if (notchWhileActive && !isExpanded) return "active-notch";
@@ -522,9 +521,9 @@ export function PillApp() {
             </motion.div>
           )}
 
-          {viewKey === "dormant-open" && (
+          {viewKey === "dormant-bar" && (
             <motion.div
-              key="dormant-open"
+              key="dormant-bar"
               initial={pillContentMotion.initial}
               animate={pillContentMotion.animate}
               exit={pillContentMotion.exit}
@@ -533,10 +532,11 @@ export function PillApp() {
             >
               <div
                 style={{
-                  width: dormantOpenW,
+                  width: popoverOpen ? dormantOpenW : dormantHoverW,
                   height: dormantBarH,
                   paddingLeft: dormantPadL,
                   paddingRight: dormantPadR,
+                  transition: `width ${shellDurationMs}ms ${SHELL_EASE_CSS}`,
                 }}
                 className="shrink-0 flex items-center justify-between gap-1.5"
               >
@@ -551,55 +551,7 @@ export function PillApp() {
                       />
                     )}
                   </div>
-                  <span style={{ fontSize: labelFontPx }} className="font-medium tracking-tight text-white/85">
-                    {presetLabel}
-                  </span>
-                </div>
-                <span
-                  style={{ width: chevBtnPx, height: chevBtnPx }}
-                  className="rounded-full bg-white/[0.1] flex items-center justify-center text-white/85 shrink-0"
-                >
-                  <ChevronDown
-                    aria-hidden="true"
-                    strokeWidth={1.75}
-                    style={{ width: iconMdPx, height: iconMdPx }}
-                    className="rotate-180"
-                  />
-                </span>
-              </div>
-            </motion.div>
-          )}
-
-          {viewKey === "dormant-hover" && (
-            <motion.div
-              key="dormant-hover"
-              initial={pillContentMotion.initial}
-              animate={pillContentMotion.animate}
-              exit={pillContentMotion.exit}
-              style={{ transform: "translate3d(0, 0, 0)" }}
-              className="absolute inset-0 flex items-center justify-center"
-            >
-              <div
-                style={{
-                  width: dormantHoverW,
-                  height: dormantBarH,
-                  paddingLeft: dormantPadL,
-                  paddingRight: dormantPadR,
-                }}
-                className="shrink-0 flex items-center justify-between gap-1.5"
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <div className="relative flex items-center justify-center shrink-0">
-                    <IdleRing active size="compact" scale={pillScale} colored={settings?.coloredIdleRing ?? false} />
-                    {deadlineDotClass && (
-                      <span
-                        aria-hidden="true"
-                        style={{ width: pillDeadlineDotPx, height: pillDeadlineDotPx }}
-                        className={`absolute -top-[1px] -right-[1px] rounded-full ring-[1.5px] ring-black/80 ${deadlineDotClass}`}
-                      />
-                    )}
-                  </div>
-                  <span style={{ fontSize: labelFontPx }}>
+                  <span style={{ fontSize: labelFontPx }} className="inline-flex items-center leading-none">
                     <RollingDigits
                       value={presetLabel}
                       direction="up"
@@ -608,22 +560,57 @@ export function PillApp() {
                   </span>
                 </div>
 
-                <button
-                  type="button"
-                  data-no-drag="true"
-                  aria-label="Start focus"
-                  onClick={(e) => void handleStartFocus(e)}
-                  title="Start focus"
+                {/* Single persistent circular action slot — pure-opacity crossfade on permanent GPU layers (zero snap) */}
+                <div
                   style={{ width: btnPx, height: btnPx }}
-                  className="transition-[transform,background-color,color] duration-150 active:scale-95 rounded-full bg-primary hover:bg-primary/85 text-primary-foreground flex items-center justify-center shrink-0 cursor-pointer"
+                  className="relative shrink-0"
                 >
-                  <Play
-                    aria-hidden="true"
-                    strokeWidth={1.75}
-                    style={{ width: iconSmPx, height: iconSmPx }}
-                    className="fill-current translate-x-[0.5px]"
-                  />
-                </button>
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    tabIndex={popoverOpen ? -1 : 0}
+                    aria-hidden={popoverOpen || undefined}
+                    aria-label="Start focus"
+                    onClick={(e) => void handleStartFocus(e)}
+                    title="Start focus"
+                    style={{
+                      width: btnPx,
+                      height: btnPx,
+                      opacity: popoverOpen ? 0 : 1,
+                      transform: "translate3d(0, 0, 0)",
+                      pointerEvents: popoverOpen ? "none" : "auto",
+                      transition: `opacity 160ms ${SHELL_EASE_CSS}, background-color 150ms ease`,
+                    }}
+                    className="absolute inset-0 rounded-full bg-primary hover:bg-primary/85 active:bg-primary/75 text-primary-foreground flex items-center justify-center cursor-pointer"
+                  >
+                    <Play
+                      aria-hidden="true"
+                      strokeWidth={1.75}
+                      style={{ width: iconSmPx, height: iconSmPx }}
+                      className="fill-current translate-x-[0.5px]"
+                    />
+                  </button>
+
+                  <span
+                    aria-hidden={!popoverOpen || undefined}
+                    style={{
+                      width: chevBtnPx,
+                      height: chevBtnPx,
+                      opacity: popoverOpen ? 1 : 0,
+                      transform: "translate3d(0, 0, 0)",
+                      pointerEvents: "none",
+                      transition: `opacity 160ms ${SHELL_EASE_CSS}`,
+                    }}
+                    className="absolute inset-0 rounded-full bg-white/[0.11] flex items-center justify-center text-white/90"
+                  >
+                    <ChevronDown
+                      aria-hidden="true"
+                      strokeWidth={1.75}
+                      style={{ width: iconMdPx, height: iconMdPx }}
+                      className="rotate-180"
+                    />
+                  </span>
+                </div>
               </div>
             </motion.div>
           )}

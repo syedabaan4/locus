@@ -119,6 +119,8 @@ pub struct AppSettings {
     pub auto_sort_by_deadline: bool,
     #[serde(default = "default_true")]
     pub pill_deadline_indicator: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppSettings {
@@ -148,8 +150,27 @@ impl Default for AppSettings {
             hold_reminders_during_focus: false,
             auto_sort_by_deadline: false,
             pill_deadline_indicator: true,
+            auto_check_updates: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub available: bool,
+    pub version: Option<String>,
+    pub notes: Option<String>,
+    pub pub_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressEvent {
+    pub stage: String, // "downloading" | "installing" | "restarting"
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

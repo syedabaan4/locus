@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { api, onActivityChanged, onPopoverVisibility, onReminderFired, onSessionsChanged, onSettingsChanged, onTasksChanged } from "@/lib/api";
+import { api, onActivityChanged, onPopoverVisibility, onReminderFired, onSessionsChanged, onSettingsChanged, onTasksChanged, onUpdateAvailable } from "@/lib/api";
 import { defaultDeadlineDraft, taskToDeadlineDraft, type DeadlineDraft } from "@/lib/deadlines";
 import { formatClock, formatDuration } from "@/lib/format";
 import { isTypingTarget } from "@/lib/keyboard";
@@ -37,6 +37,7 @@ export function PopoverApp() {
   const [visible, setVisible] = useState(false);
   const [instant, setInstant] = useState(false);
   const [menusOpenKey, setMenusOpenKey] = useState(0);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [draftDeadline, setDraftDeadline] = useState<DeadlineDraft | null>(null);
   const [deadlineTarget, setDeadlineTarget] = useState<
     | { kind: "task"; task: TaskItem }
@@ -128,6 +129,17 @@ export function PopoverApp() {
     track(onActivityChanged(() => void refreshActivity()));
     track(onSessionsChanged(() => void reloadAll()));
     track(onSettingsChanged(setSettings));
+    void api
+      .getCachedUpdate()
+      .then((info) => {
+        if (info?.available && info.version) setUpdateVersion(info.version);
+      })
+      .catch(() => undefined);
+    track(
+      onUpdateAvailable((info) => {
+        setUpdateVersion(info.available ? info.version : null);
+      }),
+    );
     track(
       onReminderFired((ev) => {
         const heading = ev.isOverdueCatchup
@@ -298,9 +310,20 @@ export function PopoverApp() {
                       <LayoutDashboard />
                     </Button>
                   </Hint>
-                  <Hint label="Settings" shortcut="Ctrl+," side="bottom" align="end">
-                    <Button variant="ghost" size="icon-sm" aria-label="Settings" onClick={() => void api.openDashboard("settings")}>
+                  <Hint
+                    label={updateVersion ? `Settings · Update v${updateVersion} available` : "Settings"}
+                    shortcut="Ctrl+,"
+                    side="bottom"
+                    align="end"
+                  >
+                    <Button variant="ghost" size="icon-sm" aria-label="Settings" className="relative" onClick={() => void api.openDashboard("settings")}>
                       <Settings2 />
+                      {updateVersion && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-1 right-1 size-1.5 rounded-full bg-focus"
+                        />
+                      )}
                     </Button>
                   </Hint>
                 </div>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Download, Minus, Plus, Search, Trash2, Volume2, X } from "lucide-react";
+import { Download, Minus, Plus, RefreshCw, Search, Trash2, Volume2, X } from "lucide-react";
 import { toast } from "sonner";
 import { ClassificationBadge, CLASSIFICATION_DOT, CLASSIFICATION_LABEL, CLASSIFICATIONS, type Classification } from "@/components/locus/classification";
 import { Hint } from "@/components/locus/hint";
@@ -19,10 +19,10 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useUndoableDelete } from "@/hooks/use-undoable-delete";
-import { api } from "@/lib/api";
+import { api, onUpdateAvailable, onUpdateProgress } from "@/lib/api";
 import { playChime } from "@/lib/audio";
 import { spacingToUnitParts, unitPartsToSec } from "@/lib/deadlines";
-import type { AppRule, AppSettings, ReminderMode } from "@/lib/types";
+import type { AppRule, AppSettings, ReminderMode, UpdateInfo, UpdateProgressEvent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const SHORTCUTS: Array<[string, string]> = [
@@ -423,6 +423,8 @@ export function SettingsView() {
 
       <RulesCard rules={rules} setRules={setRules} recentExes={recentExes} />
 
+      <UpdatesCard settings={settings} onToggleAutoCheck={(v) => void update({ autoCheckUpdates: v })} />
+
       <div className="grid items-start gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>
@@ -445,6 +447,124 @@ export function SettingsView() {
         <ExportCard />
       </div>
     </div>
+  );
+}
+
+function UpdatesCard({
+  settings,
+  onToggleAutoCheck,
+}: {
+  settings: AppSettings;
+  onToggleAutoCheck: (enabled: boolean) => void;
+}) {
+  const [version, setVersion] = useState<string>("");
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [progress, setProgress] = useState<UpdateProgressEvent | null>(null);
+  const [checkedUpToDate, setCheckedUpToDate] = useState(false);
+
+  useEffect(() => {
+    void api.getAppVersion().then(setVersion).catch(() => undefined);
+    void api.getCachedUpdate().then((info) => info && setUpdateInfo(info)).catch(() => undefined);
+    let unsubAvail: (() => void) | undefined;
+    let unsubProg: (() => void) | undefined;
+    void onUpdateAvailable((info) => {
+      setUpdateInfo(info);
+      setCheckedUpToDate(false);
+    }).then((fn) => {
+      unsubAvail = fn;
+    });
+    void onUpdateProgress((ev) => setProgress(ev)).then((fn) => {
+      unsubProg = fn;
+    });
+    return () => {
+      unsubAvail?.();
+      unsubProg?.();
+    };
+  }, []);
+
+  const checkNow = async () => {
+    setChecking(true);
+    setCheckedUpToDate(false);
+    try {
+      const info = await api.checkForUpdate();
+      setUpdateInfo(info);
+      if (!info.available) {
+        setCheckedUpToDate(true);
+        toast("Locus is up to date", { duration: 2500 });
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const installNow = async () => {
+    setInstalling(true);
+    setProgress({ stage: "downloading", downloadedBytes: 0, totalBytes: null });
+    try {
+      await api.installUpdate();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      setInstalling(false);
+      setProgress(null);
+    }
+  };
+
+  const pct =
+    progress?.stage === "downloading" && progress.totalBytes && progress.totalBytes > 0
+      ? Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100))
+      : null;
+
+  const statusText = installing
+    ? progress?.stage === "restarting"
+      ? "Restarting Locus…"
+      : progress?.stage === "installing"
+        ? "Installing update…"
+        : pct !== null
+          ? `Downloading update (${pct}%)…`
+          : "Downloading update…"
+    : updateInfo?.available && updateInfo.version
+      ? `Version ${updateInfo.version} is available.`
+      : checkedUpToDate
+        ? `Version ${version || updateInfo?.currentVersion || "0.1.0"} — up to date.`
+        : `Currently running version ${version || "0.1.0"}.`;
+
+  return (
+    <Card className="gap-0 py-0">
+      <SectionHeader title="Updates" description="Signed updates fetched directly from GitHub Releases" />
+      <SettingRow title="App version" description={statusText}>
+        <div className="flex items-center gap-2">
+          {updateInfo?.available && !installing && (
+            <Button size="sm" onClick={() => void installNow()}>
+              <Download />
+              Install & restart
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={checking || installing}
+            onClick={() => void checkNow()}
+          >
+            <RefreshCw className={cn(checking && "animate-spin")} />
+            {checking ? "Checking…" : "Check for updates"}
+          </Button>
+        </div>
+      </SettingRow>
+      <SettingRow
+        title="Check automatically on launch"
+        description="Quietly check GitHub Releases for a newer version when Locus starts. Turn off to stay strictly offline."
+      >
+        <Switch
+          checked={settings.autoCheckUpdates}
+          onCheckedChange={onToggleAutoCheck}
+          aria-label="Check automatically on launch"
+        />
+      </SettingRow>
+    </Card>
   );
 }
 

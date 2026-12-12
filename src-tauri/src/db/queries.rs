@@ -845,6 +845,11 @@ pub fn get_settings(db: &Database) -> Result<AppSettings, String> {
                 s.pill_deadline_indicator = b;
             }
         }
+        if let Some(v) = map.get("auto_check_updates") {
+            if let Ok(b) = serde_json::from_str(v) {
+                s.auto_check_updates = b;
+            }
+        }
         Ok(s)
     })
 }
@@ -909,6 +914,10 @@ pub fn save_settings(db: &Database, s: &AppSettings) -> Result<(), String> {
         (
             "pill_deadline_indicator",
             serde_json::to_string(&s.pill_deadline_indicator).unwrap(),
+        ),
+        (
+            "auto_check_updates",
+            serde_json::to_string(&s.auto_check_updates).unwrap(),
         ),
     ];
     db.with_conn(|conn| {

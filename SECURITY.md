@@ -6,7 +6,7 @@ Locus is in active development. Security fixes target the latest release on `mai
 
 ## Data and privacy model
 
-Locus saves session history, tasks, rules, and settings locally in a SQLite database at `%LOCALAPPDATA%\Locus\locus.db`. The app makes no outbound network requests and sends no telemetry.
+Locus saves session history, tasks, rules, and settings locally in a SQLite database at `%LOCALAPPDATA%\Locus\locus.db`. The app sends no telemetry or analytics. The only optional outbound request is checking GitHub Releases for signed app updates (verified with Minisign), which can be turned off in Settings.
 
 Active window tracking runs locally through Win32 APIs when enabled. Turning on Privacy mode in Settings saves only executable names and categories and does not store window or tab titles. You can also turn off active app tracking completely in Settings.
 

@@ -12,6 +12,8 @@ import type {
   TaskItem,
   TimerSnapshot,
   TodayActivitySummary,
+  UpdateInfo,
+  UpdateProgressEvent,
   WeeklyAnalytics,
 } from "./types";
 
@@ -105,6 +107,11 @@ export const api = {
   getDashboardTab: () => invoke<string>("get_dashboard_tab"),
   openDashboard: (tab?: string | null) =>
     invoke<void>("open_dashboard", { tab: tab ?? null }),
+
+  getAppVersion: () => invoke<string>("get_app_version"),
+  getCachedUpdate: () => invoke<UpdateInfo | null>("get_cached_update"),
+  checkForUpdate: () => invoke<UpdateInfo>("check_for_update"),
+  installUpdate: () => invoke<void>("install_update"),
 };
 
 export function onTimerState(cb: (snap: TimerSnapshot) => void): Promise<UnlistenFn> {
@@ -158,4 +165,12 @@ export function onDashboardTab(cb: (tab: string) => void): Promise<UnlistenFn> {
 
 export function onReminderFired(cb: (ev: FiredReminderEvent) => void): Promise<UnlistenFn> {
   return listen<FiredReminderEvent>("locus:reminder-fired", (e) => cb(e.payload));
+}
+
+export function onUpdateAvailable(cb: (info: UpdateInfo) => void): Promise<UnlistenFn> {
+  return listen<UpdateInfo>("locus:update-available", (e) => cb(e.payload));
+}
+
+export function onUpdateProgress(cb: (ev: UpdateProgressEvent) => void): Promise<UnlistenFn> {
+  return listen<UpdateProgressEvent>("locus:update-progress", (e) => cb(e.payload));
 }

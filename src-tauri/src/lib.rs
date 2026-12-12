@@ -107,6 +107,7 @@ pub fn run() {
             let _ = toggle_popover_impl(app, &state, false);
         }))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -194,6 +195,10 @@ pub fn run() {
             commands::windows::set_pill_dragging,
             commands::windows::get_dashboard_tab,
             commands::windows::open_dashboard,
+            commands::updater::get_app_version,
+            commands::updater::get_cached_update,
+            commands::updater::check_for_update,
+            commands::updater::install_update,
         ])
         .setup(move |app| {
             // Configure constant-stage floating pill & pre-warmed popover
@@ -646,6 +651,27 @@ pub fn run() {
                                 }
                             }
                         }
+                    }
+                })
+                .ok();
+
+            // Quiet background update check on startup (only if user opted in)
+            let upd_app = app.handle().clone();
+            let upd_state = app_state.clone();
+            std::thread::Builder::new()
+                .name("locus-update-delay".to_string())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_secs(12));
+                    let enabled = upd_state
+                        .timer
+                        .lock()
+                        .ok()
+                        .map(|g| g.settings.auto_check_updates)
+                        .unwrap_or(false);
+                    if enabled {
+                        tauri::async_runtime::spawn(async move {
+                            let _ = commands::updater::run_update_check(&upd_app, &upd_state).await;
+                        });
                     }
                 })
                 .ok();

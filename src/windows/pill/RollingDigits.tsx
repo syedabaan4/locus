@@ -18,7 +18,20 @@ export function RollingDigits({
 }: RollingDigitsProps) {
   const reducedMotion = useReducedMotion();
   const chars = Array.from(value);
+  const hasDigits = chars.some((c) => DIGIT_RE.test(c));
   const dir = direction === "down" ? 1 : -1;
+
+  if (!hasDigits) {
+    return (
+      <span
+        dir="ltr"
+        className={`inline-flex items-center h-[1.24em] leading-none select-none ${className}`}
+        aria-label={value}
+      >
+        {value}
+      </span>
+    );
+  }
 
   return (
     <span
