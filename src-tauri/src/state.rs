@@ -112,25 +112,16 @@ impl AppState {
             }
         }
         if let Some(phase) = needs_pill_resize {
-            let (notch_active, pill_scale, notch_scale) = if let Ok(guard) = self.timer.lock() {
-                (
-                    guard.settings.idle_pill_style != "orb"
-                        && (phase == TimerPhase::Idle || guard.settings.notch_while_active),
-                    guard.settings.pill_scale.clamp(0.85, 1.4),
-                    guard.settings.notch_scale.clamp(0.7, 2.0),
-                )
+            let notch_active = if let Ok(guard) = self.timer.lock() {
+                guard.settings.idle_pill_style != "orb"
+                    && (phase == TimerPhase::Idle || guard.settings.notch_while_active)
             } else {
-                (false, 1.0, 1.0)
+                false
             };
             self.pill_notch_active.store(notch_active, Ordering::Relaxed);
-            let hit_w = if notch_active {
-                (40.0 * notch_scale).round() as i32
-            } else if phase == TimerPhase::Idle {
-                (26.0 * pill_scale).round() as i32
-            } else {
-                (104.0 * pill_scale).round() as i32
-            };
-            self.pill_hit_width.store(hit_w, Ordering::Relaxed);
+            // The hit width is left to the pill frontend (set_pill_hit_width), which knows whether the
+            // pill is expanded. Overwriting it with a collapsed width here shrank the hit area under
+            // the cursor whenever the phase changed from the open pill (pause, resume), collapsing it.
             if let Some(pill) = app.get_webview_window("pill") {
                 let _ = &pill;
                 #[cfg(target_os = "windows")]
