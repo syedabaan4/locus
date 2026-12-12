@@ -68,6 +68,12 @@ export function playChime(kind: string, volume = 0.65) {
     return;
   }
 
+  if (kind === "reminder") {
+    playTone(ctx, 698.46, 0, 0.34, vol * 0.72); // F5
+    playTone(ctx, 880.0, 0.14, 0.52, vol * 0.68); // A5
+    return;
+  }
+
   // "focus_done" — gentle warm ascending triad (E5 -> G#5 -> B5)
   playTone(ctx, 659.25, 0, 0.7, vol);
   playTone(ctx, 830.61, 0.18, 0.8, vol * 0.88);

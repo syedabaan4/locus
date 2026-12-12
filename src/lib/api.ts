@@ -4,9 +4,11 @@ import type {
   AppRule,
   AppSettings,
   DailyAnalytics,
+  FiredReminderEvent,
   MonthlyAnalytics,
   PatternAnalytics,
   Preset,
+  ReminderMode,
   TaskItem,
   TimerSnapshot,
   TodayActivitySummary,
@@ -58,6 +60,17 @@ export const api = {
     estimatedSec?: number | null;
     status?: string;
   }) => invoke<TaskItem>("edit_task", payload),
+  setTaskDeadline: (payload: {
+    id: string;
+    dueAtUtc: number | null;
+    reminderMode: ReminderMode;
+    reminderCount: number;
+    reminderSpacingSec: number;
+    remindAtDue: boolean;
+    reminderOffsetsSec: number[];
+  }) => invoke<TaskItem>("set_task_deadline", payload),
+  snoozeTaskReminder: (id: string, snoozeSec: number) =>
+    invoke<void>("snooze_task_reminder", { id, snoozeSec }),
   reorderTaskList: (orderedIds: string[]) => invoke<void>("reorder_task_list", { orderedIds }),
   removeTask: (id: string) => invoke<void>("remove_task", { id }),
 
@@ -139,4 +152,8 @@ export function onPillHover(cb: (hovered: boolean) => void): Promise<UnlistenFn>
 
 export function onDashboardTab(cb: (tab: string) => void): Promise<UnlistenFn> {
   return listen<string>("locus:dashboard-tab", (e) => cb(e.payload));
+}
+
+export function onReminderFired(cb: (ev: FiredReminderEvent) => void): Promise<UnlistenFn> {
+  return listen<FiredReminderEvent>("locus:reminder-fired", (e) => cb(e.payload));
 }

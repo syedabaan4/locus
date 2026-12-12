@@ -11,6 +11,8 @@ export interface Preset {
   sortOrder: number;
 }
 
+export type ReminderMode = "none" | "spaced" | "custom";
+
 export interface TaskItem {
   id: string;
   title: string;
@@ -22,6 +24,21 @@ export interface TaskItem {
   sortOrder: number;
   createdAtUtc: number;
   completedAtUtc: number | null;
+  dueAtUtc: number | null;
+  reminderMode: ReminderMode;
+  reminderCount: number;
+  reminderSpacingSec: number;
+  remindAtDue: boolean;
+  reminderOffsetsSec: number[];
+}
+
+export interface FiredReminderEvent {
+  taskId: string;
+  taskTitle: string;
+  dueAtUtc: number;
+  isAtDue: boolean;
+  isOverdueCatchup: boolean;
+  remainingSec: number;
 }
 
 export interface AppSettings {
@@ -41,6 +58,14 @@ export interface AppSettings {
   idlePillStyle: "notch" | "orb";
   notchScale: number;
   notchWhileActive: boolean;
+  defaultReminderMode: ReminderMode;
+  defaultReminderCount: number;
+  defaultReminderSpacingSec: number;
+  defaultRemindAtDue: boolean;
+  defaultReminderOffsetsSec: number[];
+  holdRemindersDuringFocus: boolean;
+  autoSortByDeadline: boolean;
+  pillDeadlineIndicator: boolean;
 }
 
 export interface AppRule {

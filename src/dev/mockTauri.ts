@@ -48,11 +48,11 @@ let presets: Preset[] = [
 let tasks: TaskItem[] = empty
   ? []
   : [
-      { id: "t1", title: "Write architecture spec for sync engine", notes: null, tag: "Spec", estimatedSec: 7200, trackedSec: 4380, status: "today", sortOrder: 0, createdAtUtc: now, completedAtUtc: null },
-      { id: "t2", title: "Review onboarding PR", notes: null, tag: "Review", estimatedSec: 2700, trackedSec: 900, status: "today", sortOrder: 1, createdAtUtc: now, completedAtUtc: null },
-      { id: "t3", title: "Draft Q1 roadmap narrative", notes: null, tag: null, estimatedSec: null, trackedSec: 0, status: "today", sortOrder: 2, createdAtUtc: now, completedAtUtc: null },
-      { id: "t4", title: "Benchmark SQLite WAL settings", notes: null, tag: "Perf", estimatedSec: 3600, trackedSec: 0, status: "backlog", sortOrder: 3, createdAtUtc: now, completedAtUtc: null },
-      { id: "t5", title: "Refactor timer engine state machine", notes: null, tag: "Eng", estimatedSec: 5400, trackedSec: 6120, status: "done", sortOrder: 4, createdAtUtc: now, completedAtUtc: now },
+      { id: "t1", title: "Write architecture spec for sync engine", notes: null, tag: "Spec", estimatedSec: 7200, trackedSec: 4380, status: "today", sortOrder: 0, createdAtUtc: now, completedAtUtc: null, dueAtUtc: now + 2700, reminderMode: "spaced", reminderCount: 2, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [3600, 1800, 0] },
+      { id: "t2", title: "Review onboarding PR", notes: null, tag: "Review", estimatedSec: 2700, trackedSec: 900, status: "today", sortOrder: 1, createdAtUtc: now, completedAtUtc: null, dueAtUtc: now + 14400, reminderMode: "custom", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [3600, 900, 0] },
+      { id: "t3", title: "Draft Q1 roadmap narrative", notes: null, tag: null, estimatedSec: null, trackedSec: 0, status: "today", sortOrder: 2, createdAtUtc: now, completedAtUtc: null, dueAtUtc: null, reminderMode: "none", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [] },
+      { id: "t4", title: "Benchmark SQLite WAL settings", notes: null, tag: "Perf", estimatedSec: 3600, trackedSec: 0, status: "backlog", sortOrder: 3, createdAtUtc: now, completedAtUtc: null, dueAtUtc: now + 86400, reminderMode: "spaced", reminderCount: 2, reminderSpacingSec: 3600, remindAtDue: true, reminderOffsetsSec: [7200, 3600, 0] },
+      { id: "t5", title: "Refactor timer engine state machine", notes: null, tag: "Eng", estimatedSec: 5400, trackedSec: 6120, status: "done", sortOrder: 4, createdAtUtc: now, completedAtUtc: now, dueAtUtc: null, reminderMode: "none", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [] },
     ];
 
 let settings: AppSettings = {
@@ -72,6 +72,14 @@ let settings: AppSettings = {
   idlePillStyle: "notch",
   notchScale: 1.0,
   notchWhileActive: false,
+  defaultReminderMode: "spaced",
+  defaultReminderCount: 2,
+  defaultReminderSpacingSec: 1800,
+  defaultRemindAtDue: true,
+  defaultReminderOffsetsSec: [3600, 900],
+  holdRemindersDuringFocus: false,
+  autoSortByDeadline: false,
+  pillDeadlineIndicator: true,
 };
 
 let rules: AppRule[] = [
@@ -549,13 +557,57 @@ mockIPC(
         const est = raw.match(/~(\d+)(m|h)?\s*$/);
         const title = est ? raw.slice(0, est.index).trim() : raw;
         const estimatedSec = est ? Number(est[1]) * (est[2] === "m" ? 60 : 3600) : null;
-        const t: TaskItem = { id: `t-${Date.now()}`, title, notes: null, tag: null, estimatedSec, trackedSec: 0, status: (a.status as TaskItem["status"]) ?? "today", sortOrder: tasks.length, createdAtUtc: now, completedAtUtc: null };
+        const t: TaskItem = {
+          id: `t-${Date.now()}`,
+          title,
+          notes: null,
+          tag: null,
+          estimatedSec,
+          trackedSec: 0,
+          status: (a.status as TaskItem["status"]) ?? "today",
+          sortOrder: tasks.length,
+          createdAtUtc: Math.floor(Date.now() / 1000),
+          completedAtUtc: null,
+          dueAtUtc: null,
+          reminderMode: "none",
+          reminderCount: 0,
+          reminderSpacingSec: 1800,
+          remindAtDue: true,
+          reminderOffsetsSec: [],
+        };
         tasks = [...tasks, t];
+        void emit("locus:tasks-changed", null);
         return t;
       }
       case "edit_task":
         tasks = tasks.map((t) => (t.id === a.id ? { ...t, ...(a as Partial<TaskItem>) } : t));
+        void emit("locus:tasks-changed", null);
         return tasks.find((t) => t.id === a.id);
+      case "set_task_deadline": {
+        const dueAtUtc = (a.dueAtUtc as number | null) ?? null;
+        const reminderMode = dueAtUtc ? ((a.reminderMode as TaskItem["reminderMode"]) ?? "none") : "none";
+        const reminderCount = Number(a.reminderCount ?? 0);
+        const reminderSpacingSec = Number(a.reminderSpacingSec ?? 1800);
+        const remindAtDue = Boolean(a.remindAtDue ?? true);
+        const reminderOffsetsSec = Array.isArray(a.reminderOffsetsSec) ? (a.reminderOffsetsSec as number[]) : [];
+        tasks = tasks.map((t) =>
+          t.id === a.id
+            ? {
+                ...t,
+                dueAtUtc,
+                reminderMode,
+                reminderCount,
+                reminderSpacingSec,
+                remindAtDue,
+                reminderOffsetsSec,
+              }
+            : t,
+        );
+        void emit("locus:tasks-changed", null);
+        return tasks.find((t) => t.id === a.id);
+      }
+      case "snooze_task_reminder":
+        return null;
       case "reorder_task_list": {
         const ids = a.orderedIds as string[];
         tasks = tasks.map((t) => (ids.includes(t.id) ? { ...t, sortOrder: ids.indexOf(t.id) } : t)).sort((x, y) => x.sortOrder - y.sortOrder);

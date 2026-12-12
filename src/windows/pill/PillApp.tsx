@@ -7,10 +7,12 @@ import {
   onPillHover,
   onPopoverVisibility,
   onSettingsChanged,
+  onTasksChanged,
 } from "@/lib/api";
 import { playChime } from "@/lib/audio";
+import { getOverallDeadlineUrgency } from "@/lib/deadlines";
 import { formatClockFlat } from "@/lib/format";
-import type { AppSettings, Preset, TimerPhase } from "@/lib/types";
+import type { AppSettings, Preset, TaskItem, TimerPhase } from "@/lib/types";
 import { useTimerStore } from "@/stores/useTimerStore";
 import {
   AwayGlyph,
@@ -31,6 +33,8 @@ export function PillApp() {
   const { snapshot, init, setSnapshot } = useTimerStore();
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -51,6 +55,7 @@ export function PillApp() {
     let unlistenSettings: (() => void) | undefined;
     let unlistenVisibility: (() => void) | undefined;
     let unlistenHover: (() => void) | undefined;
+    let unlistenTasks: (() => void) | undefined;
 
     void init().then((fn) => {
       unlistenTimer = fn;
@@ -58,10 +63,19 @@ export function PillApp() {
 
     void api.fetchSettings().then((s) => setSettings(s));
     void api.listPresets().then((p) => setPresets(p));
+    void api.getTasks().then((t) => setTasks(t));
 
     void onSettingsChanged((s) => setSettings(s)).then((fn) => {
       unlistenSettings = fn;
     });
+
+    void onTasksChanged(() => {
+      void api.getTasks().then((t) => setTasks(t));
+    }).then((fn) => {
+      unlistenTasks = fn;
+    });
+
+    const clockId = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30_000);
 
     void onPopoverVisibility((ev) => setPopoverOpen(ev.open)).then((fn) => {
       unlistenVisibility = fn;
@@ -86,6 +100,8 @@ export function PillApp() {
       unlistenSettings?.();
       unlistenVisibility?.();
       unlistenHover?.();
+      unlistenTasks?.();
+      window.clearInterval(clockId);
     };
   }, [init]);
 
@@ -351,6 +367,22 @@ export function PillApp() {
   // Keep bar width even to match notchWidth (40 * 0.05k is always even) so left/right margins are exact integers
   const notchBarWidth = Math.round((24 * notchScale) / 2) * 2;
   const notchBarHeight = Math.max(1.5, +(2 * notchScale).toFixed(1));
+  const deadlineUrgency =
+    (settings?.pillDeadlineIndicator ?? true) ? getOverallDeadlineUrgency(tasks, nowSec) : "none";
+  const deadlineDotClass =
+    deadlineUrgency === "overdue"
+      ? "bg-distract"
+      : deadlineUrgency === "approaching"
+        ? "bg-overtime"
+        : null;
+  const deadlineFillClass =
+    deadlineUrgency === "overdue"
+      ? "fill-distract"
+      : deadlineUrgency === "approaching"
+        ? "fill-overtime"
+        : null;
+  const notchDeadlineSvgPx = Math.max(6, Math.round(7 * notchScale));
+  const pillDeadlineDotPx = Math.max(4, Math.round(4.5 * pillScale));
 
   const pillBarH = Math.round(28 * pillScale);
   const glyphSlotPx = Math.round(15 * pillScale);
@@ -398,19 +430,25 @@ export function PillApp() {
       >
         {/* Pill — single synchronized CSS timeline so width, height, radius, y, and inner transforms finish on the exact same frame */}
         <div
+          style={{
+            width: targetWidth,
+            height: targetHeight,
+            transform: `translate3d(0, ${pillY}px, 0)`,
+            transition: shellTransitionCss,
+          }}
+          className="relative"
+        >
+        <div
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={(e) => void finishPointer(e, false)}
           onPointerCancel={(e) => void finishPointer(e, true)}
           style={{
-            width: targetWidth,
-            height: targetHeight,
             borderRadius: pillBorderRadius,
-            transform: `translate3d(0, ${pillY}px, 0)`,
-            transition: shellTransitionCss,
+            transition: `border-radius ${shellDurationMs}ms ${SHELL_EASE_CSS}`,
           }}
           title={isDormant ? "Open Locus (Ctrl+Alt+L)" : "Toggle Locus panel (Ctrl+Alt+L)"}
-          className={`relative pill-island overflow-hidden select-none ${
+          className={`relative size-full pill-island overflow-hidden select-none ${
             isDragging ? "cursor-grabbing" : "cursor-pointer"
           }`}
         >
@@ -469,6 +507,18 @@ export function PillApp() {
               className="absolute inset-0 flex items-center justify-center"
             >
               <IdleRing size="orb" scale={pillScale} colored={settings?.coloredIdleRing ?? false} />
+              {deadlineDotClass && (
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: pillDeadlineDotPx,
+                    height: pillDeadlineDotPx,
+                    top: Math.round(3.5 * pillScale),
+                    right: Math.round(3.5 * pillScale),
+                  }}
+                  className={`absolute rounded-full ring-[1.5px] ring-black/80 ${deadlineDotClass}`}
+                />
+              )}
             </motion.div>
           )}
 
@@ -491,7 +541,16 @@ export function PillApp() {
                 className="shrink-0 flex items-center justify-between gap-1.5"
               >
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <IdleRing active size="compact" scale={pillScale} colored={settings?.coloredIdleRing ?? false} />
+                  <div className="relative flex items-center justify-center shrink-0">
+                    <IdleRing active size="compact" scale={pillScale} colored={settings?.coloredIdleRing ?? false} />
+                    {deadlineDotClass && (
+                      <span
+                        aria-hidden="true"
+                        style={{ width: pillDeadlineDotPx, height: pillDeadlineDotPx }}
+                        className={`absolute -top-[1px] -right-[1px] rounded-full ring-[1.5px] ring-black/80 ${deadlineDotClass}`}
+                      />
+                    )}
+                  </div>
                   <span style={{ fontSize: labelFontPx }} className="font-medium tracking-tight text-white/85">
                     {presetLabel}
                   </span>
@@ -530,7 +589,16 @@ export function PillApp() {
                 className="shrink-0 flex items-center justify-between gap-1.5"
               >
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <IdleRing active size="compact" scale={pillScale} colored={settings?.coloredIdleRing ?? false} />
+                  <div className="relative flex items-center justify-center shrink-0">
+                    <IdleRing active size="compact" scale={pillScale} colored={settings?.coloredIdleRing ?? false} />
+                    {deadlineDotClass && (
+                      <span
+                        aria-hidden="true"
+                        style={{ width: pillDeadlineDotPx, height: pillDeadlineDotPx }}
+                        className={`absolute -top-[1px] -right-[1px] rounded-full ring-[1.5px] ring-black/80 ${deadlineDotClass}`}
+                      />
+                    )}
+                  </div>
                   <span style={{ fontSize: labelFontPx }}>
                     <RollingDigits
                       value={presetLabel}
@@ -581,7 +649,7 @@ export function PillApp() {
                   {/* Uniform 15x15 glyph slot so switching Focus/Paused/Break never shifts layout */}
                   <div
                     style={{ width: glyphSlotPx, height: glyphSlotPx }}
-                    className="flex items-center justify-center shrink-0"
+                    className="relative flex items-center justify-center shrink-0"
                   >
                     {isFocus && snapshot?.mode === "free" && <FreeFocusGlyph distracted={isDistracted} scale={pillScale} />}
                     {isFocus && snapshot?.mode !== "free" && (
@@ -591,6 +659,13 @@ export function PillApp() {
                     {isBreak && <BreakGlyph scale={pillScale} />}
                     {isPaused && <PausedGlyph scale={pillScale} />}
                     {isAway && <AwayGlyph scale={pillScale} />}
+                    {deadlineDotClass && (
+                      <span
+                        aria-hidden="true"
+                        style={{ width: pillDeadlineDotPx, height: pillDeadlineDotPx }}
+                        className={`absolute -top-[1px] -right-[1px] rounded-full ring-[1.5px] ring-black/80 ${deadlineDotClass}`}
+                      />
+                    )}
                   </div>
 
                   {/* Round dots — positioned absolutely next to glyph (zero layout reflow on expand/collapse) */}
@@ -742,6 +817,30 @@ export function PillApp() {
               </motion.div>
             )}
         </AnimatePresence>
+      </div>
+
+      {/* Protruding sticky deadline dot attached to the lower-right curve of the collapsed notch */}
+      {deadlineFillClass && (
+        <svg
+          aria-hidden="true"
+          width={notchDeadlineSvgPx}
+          height={notchDeadlineSvgPx}
+          viewBox="0 0 12 12"
+          style={{
+            right: -Math.round(notchDeadlineSvgPx * 0.3),
+            bottom: -Math.round(notchDeadlineSvgPx * 0.25),
+            opacity: isNotchCollapsed ? 1 : 0,
+            transform: isNotchCollapsed ? "scale(1)" : "scale(0.6)",
+            transition: isNotchCollapsed
+              ? `opacity 130ms ${SHELL_EASE_CSS} ${reducedMotion ? 0 : 70}ms, transform 150ms ${SHELL_EASE_CSS} ${reducedMotion ? 0 : 70}ms`
+              : `opacity 60ms ${SHELL_EASE_CSS}, transform 60ms ${SHELL_EASE_CSS}`,
+          }}
+          className="pointer-events-none absolute block"
+        >
+          <circle cx="6" cy="6" r="5.6" fill="oklch(0.13 0.004 275)" />
+          <circle cx="6" cy="6" r="3.6" className={deadlineFillClass} />
+        </svg>
+      )}
       </div>
 
     </div>

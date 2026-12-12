@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Download, Plus, Search, Trash2, Volume2, X } from "lucide-react";
+import { Download, Minus, Plus, Search, Trash2, Volume2, X } from "lucide-react";
 import { toast } from "sonner";
 import { ClassificationBadge, CLASSIFICATION_DOT, CLASSIFICATION_LABEL, CLASSIFICATIONS, type Classification } from "@/components/locus/classification";
 import { Hint } from "@/components/locus/hint";
@@ -21,7 +21,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useUndoableDelete } from "@/hooks/use-undoable-delete";
 import { api } from "@/lib/api";
 import { playChime } from "@/lib/audio";
-import type { AppRule, AppSettings } from "@/lib/types";
+import { spacingToUnitParts, unitPartsToSec } from "@/lib/deadlines";
+import type { AppRule, AppSettings, ReminderMode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const SHORTCUTS: Array<[string, string]> = [
@@ -138,6 +139,155 @@ export function SettingsView() {
             </div>
             <Switch checked={settings.soundEnabled} onCheckedChange={(v) => void update({ soundEnabled: v })} aria-label="Completion chime" />
           </div>
+        </SettingRow>
+      </Card>
+
+      <Card className="gap-0 py-0">
+        <SectionHeader title="Tasks & reminders" description="Defaults for task deadlines and approaching notifications" />
+        <SettingRow title="Default reminder schedule" description="Pre-filled when you add a deadline to a task.">
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            value={settings.defaultReminderMode}
+            onValueChange={(v) => {
+              if (v === "spaced" || v === "custom" || v === "none") {
+                void update({ defaultReminderMode: v as ReminderMode });
+              }
+            }}
+            aria-label="Default reminder schedule"
+          >
+            <ToggleGroupItem value="spaced" className="px-3">Spaced</ToggleGroupItem>
+            <ToggleGroupItem value="custom" className="px-3">Custom</ToggleGroupItem>
+            <ToggleGroupItem value="none" className="px-3">Off</ToggleGroupItem>
+          </ToggleGroup>
+        </SettingRow>
+        {settings.defaultReminderMode === "spaced" && (() => {
+          const parts = spacingToUnitParts(settings.defaultReminderSpacingSec);
+          return (
+            <SettingRow title="Default count and spacing" description="How many reminders to send before a deadline and how far apart.">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-xs"
+                    aria-label="Fewer default reminders"
+                    disabled={settings.defaultReminderCount <= 0}
+                    onClick={() => void update({ defaultReminderCount: Math.max(0, settings.defaultReminderCount - 1) })}
+                  >
+                    <Minus />
+                  </Button>
+                  <span className="w-7 text-center text-sm font-medium tabular">{settings.defaultReminderCount}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-xs"
+                    aria-label="More default reminders"
+                    disabled={settings.defaultReminderCount >= 10}
+                    onClick={() => void update({ defaultReminderCount: Math.min(10, settings.defaultReminderCount + 1) })}
+                  >
+                    <Plus />
+                  </Button>
+                </div>
+                {settings.defaultReminderCount > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs text-muted-foreground">every</span>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={parts.unit === "day" ? 7 : parts.unit === "hr" ? 168 : 1440}
+                      value={parts.value}
+                      onChange={(e) => {
+                        const v = Math.max(1, Number(e.target.value) || 1);
+                        void update({ defaultReminderSpacingSec: unitPartsToSec(v, parts.unit) });
+                      }}
+                      aria-label="Default reminder spacing value"
+                      className="h-8 w-16 text-center tabular"
+                    />
+                    <Select
+                      value={parts.unit}
+                      onValueChange={(u) =>
+                        void update({
+                          defaultReminderSpacingSec: unitPartsToSec(parts.value, u as "min" | "hr" | "day"),
+                        })
+                      }
+                    >
+                      <SelectTrigger className="h-8 w-20" aria-label="Default reminder spacing unit">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent align="end">
+                        <SelectItem value="min">min</SelectItem>
+                        <SelectItem value="hr">hr</SelectItem>
+                        <SelectItem value="day">day</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </div>
+            </SettingRow>
+          );
+        })()}
+        {settings.defaultReminderMode === "custom" && (
+          <SettingRow title="Default lead times" description="Which offsets are pre-selected in custom reminder mode.">
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { label: "15m", sec: 900 },
+                { label: "30m", sec: 1800 },
+                { label: "1h", sec: 3600 },
+                { label: "3h", sec: 10800 },
+                { label: "1d", sec: 86400 },
+              ].map((opt) => {
+                const active = settings.defaultReminderOffsetsSec.includes(opt.sec);
+                return (
+                  <Button
+                    key={opt.sec}
+                    type="button"
+                    size="xs"
+                    variant={active ? "default" : "outline"}
+                    onClick={() => {
+                      const next = active
+                        ? settings.defaultReminderOffsetsSec.filter((x) => x !== opt.sec)
+                        : [...settings.defaultReminderOffsetsSec, opt.sec].sort((a, b) => b - a);
+                      void update({ defaultReminderOffsetsSec: next });
+                    }}
+                  >
+                    {opt.label}
+                  </Button>
+                );
+              })}
+            </div>
+          </SettingRow>
+        )}
+        {settings.defaultReminderMode !== "none" && (
+          <SettingRow title="Notify at deadline" description="Include a final notification right when a task is due.">
+            <Switch
+              checked={settings.defaultRemindAtDue}
+              onCheckedChange={(v) => void update({ defaultRemindAtDue: v })}
+              aria-label="Notify at deadline by default"
+            />
+          </SettingRow>
+        )}
+        <SettingRow title="Sort tasks by deadline" description="Automatically float overdue and approaching tasks to the top of the list.">
+          <Switch
+            checked={settings.autoSortByDeadline}
+            onCheckedChange={(v) => void update({ autoSortByDeadline: v })}
+            aria-label="Sort tasks by deadline"
+          />
+        </SettingRow>
+        <SettingRow title="Hold early reminders during focus" description="Wait for a break or end of session before showing early reminders. Final due-time alerts still notify.">
+          <Switch
+            checked={settings.holdRemindersDuringFocus}
+            onCheckedChange={(v) => void update({ holdRemindersDuringFocus: v })}
+            aria-label="Hold early reminders during focus"
+          />
+        </SettingRow>
+        <SettingRow title="Deadline dot on pill" description="Show a subtle amber or red dot on the pill when a task is approaching or overdue.">
+          <Switch
+            checked={settings.pillDeadlineIndicator}
+            onCheckedChange={(v) => void update({ pillDeadlineIndicator: v })}
+            aria-label="Deadline dot on pill"
+          />
         </SettingRow>
       </Card>
 

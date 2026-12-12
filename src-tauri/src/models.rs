@@ -28,6 +28,23 @@ pub struct TaskItem {
     pub sort_order: i64,
     pub created_at_utc: i64,
     pub completed_at_utc: Option<i64>,
+    pub due_at_utc: Option<i64>,
+    pub reminder_mode: String, // "none" | "spaced" | "custom"
+    pub reminder_count: i64,
+    pub reminder_spacing_sec: i64,
+    pub remind_at_due: bool,
+    pub reminder_offsets_sec: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FiredReminderEvent {
+    pub task_id: String,
+    pub task_title: String,
+    pub due_at_utc: i64,
+    pub is_at_due: bool,
+    pub is_overdue_catchup: bool,
+    pub remaining_sec: i64,
 }
 
 fn default_pill_scale() -> f64 {
@@ -40,6 +57,26 @@ fn default_notch_scale() -> f64 {
 
 fn default_idle_pill_style() -> String {
     "notch".to_string()
+}
+
+fn default_reminder_mode() -> String {
+    "spaced".to_string()
+}
+
+fn default_reminder_count() -> i64 {
+    2
+}
+
+fn default_reminder_spacing_sec() -> i64 {
+    1800
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_reminder_offsets_sec() -> Vec<i64> {
+    vec![3600, 900]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +103,22 @@ pub struct AppSettings {
     pub notch_scale: f64,
     #[serde(default)]
     pub notch_while_active: bool,
+    #[serde(default = "default_reminder_mode")]
+    pub default_reminder_mode: String, // "spaced" | "custom" | "none"
+    #[serde(default = "default_reminder_count")]
+    pub default_reminder_count: i64,
+    #[serde(default = "default_reminder_spacing_sec")]
+    pub default_reminder_spacing_sec: i64,
+    #[serde(default = "default_true")]
+    pub default_remind_at_due: bool,
+    #[serde(default = "default_reminder_offsets_sec")]
+    pub default_reminder_offsets_sec: Vec<i64>,
+    #[serde(default)]
+    pub hold_reminders_during_focus: bool,
+    #[serde(default)]
+    pub auto_sort_by_deadline: bool,
+    #[serde(default = "default_true")]
+    pub pill_deadline_indicator: bool,
 }
 
 impl Default for AppSettings {
@@ -87,6 +140,14 @@ impl Default for AppSettings {
             idle_pill_style: "notch".to_string(),
             notch_scale: 1.0,
             notch_while_active: false,
+            default_reminder_mode: "spaced".to_string(),
+            default_reminder_count: 2,
+            default_reminder_spacing_sec: 1800,
+            default_remind_at_due: true,
+            default_reminder_offsets_sec: vec![3600, 900],
+            hold_reminders_during_focus: false,
+            auto_sort_by_deadline: false,
+            pill_deadline_indicator: true,
         }
     }
 }

@@ -1,6 +1,6 @@
 use crate::db::queries::{
     delete_app_rule, export_all_json, export_sessions_csv, get_settings, list_app_rules,
-    save_settings, set_app_classification, upsert_app_rule,
+    normalize_reminder_mode, save_settings, set_app_classification, upsert_app_rule,
 };
 use crate::models::{AppRule, AppSettings};
 use crate::state::AppState;
@@ -35,6 +35,18 @@ pub fn update_settings(
     if settings.idle_pill_style != "orb" {
         settings.idle_pill_style = "notch".to_string();
     }
+    settings.default_reminder_mode = normalize_reminder_mode(&settings.default_reminder_mode);
+    settings.default_reminder_count = settings.default_reminder_count.clamp(0, 10);
+    settings.default_reminder_spacing_sec =
+        settings.default_reminder_spacing_sec.clamp(60, 604_800);
+    settings
+        .default_reminder_offsets_sec
+        .retain(|&v| (60..=2_592_000).contains(&v));
+    settings
+        .default_reminder_offsets_sec
+        .sort_unstable_by(|a, b| b.cmp(a));
+    settings.default_reminder_offsets_sec.dedup();
+    settings.default_reminder_offsets_sec.truncate(10);
     save_settings(&state.db, &settings)?;
 
     let prev_autostart = state

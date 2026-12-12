@@ -9,11 +9,12 @@ pub mod state;
 mod tests;
 
 use crate::commands::windows::{toggle_popover_impl, PopoverVisibilityPayload};
-use crate::db::queries::{get_settings, save_settings};
+use crate::db::queries::{get_settings, poll_due_reminders, save_settings};
 use crate::db::Database;
 use crate::engine::timer::TimerEngine;
-use crate::models::TimerPhase;
+use crate::models::{FiredReminderEvent, TimerPhase};
 use crate::state::AppState;
+use chrono::{Local, TimeZone};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,6 +24,7 @@ use tauri::{
     Emitter, Manager, RunEvent, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
 
 #[cfg(target_os = "windows")]
 use crate::platform::windows::{fullscreen, icons, overlay, power, watcher};
@@ -32,6 +34,59 @@ fn epoch_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn format_lead_duration(sec: i64) -> String {
+    let mins = ((sec.max(60) + 30) / 60).max(1);
+    if mins >= 1440 {
+        let days = mins / 1440;
+        let rem_h = (mins % 1440) / 60;
+        if rem_h > 0 {
+            format!("{days}d {rem_h}h")
+        } else {
+            format!("{days}d")
+        }
+    } else if mins >= 60 {
+        let hours = mins / 60;
+        let rem_m = mins % 60;
+        if rem_m > 0 {
+            format!("{hours}h {rem_m}m")
+        } else {
+            format!("{hours}h")
+        }
+    } else {
+        format!("{mins}m")
+    }
+}
+
+fn format_reminder_notification(ev: &FiredReminderEvent) -> (String, String) {
+    let due_time = Local
+        .timestamp_opt(ev.due_at_utc, 0)
+        .single()
+        .map(|dt| dt.format("%H:%M").to_string())
+        .unwrap_or_default();
+    if ev.is_overdue_catchup {
+        (
+            "Missed deadline".to_string(),
+            if due_time.is_empty() {
+                ev.task_title.clone()
+            } else {
+                format!("{} — was due at {}", ev.task_title, due_time)
+            },
+        )
+    } else if ev.is_at_due {
+        ("Task due now".to_string(), ev.task_title.clone())
+    } else {
+        let lead = format_lead_duration(ev.remaining_sec);
+        (
+            format!("Upcoming deadline (in {lead})"),
+            if due_time.is_empty() {
+                ev.task_title.clone()
+            } else {
+                format!("{} — due at {}", ev.task_title, due_time)
+            },
+        )
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -114,6 +169,8 @@ pub fn run() {
             commands::tasks::get_tasks,
             commands::tasks::add_task,
             commands::tasks::edit_task,
+            commands::tasks::set_task_deadline,
+            commands::tasks::snooze_task_reminder,
             commands::tasks::reorder_task_list,
             commands::tasks::remove_task,
             commands::analytics::get_today_activity,
@@ -551,6 +608,42 @@ pub fn run() {
                         }
                         if emit_activity {
                             let _ = tick_app.emit("locus:activity-changed", ());
+                        }
+
+                        // Poll task deadline reminders every 5 seconds
+                        if tick_count % 5 == 1 {
+                            let (in_focus, hold_early) = if let Ok(g) = tick_state.timer.lock() {
+                                (
+                                    matches!(
+                                        g.phase,
+                                        TimerPhase::RunningFocus | TimerPhase::OvertimeFocus
+                                    ),
+                                    g.settings.hold_reminders_during_focus,
+                                )
+                            } else {
+                                (false, false)
+                            };
+                            if let Ok(fired) = poll_due_reminders(
+                                &tick_state.db,
+                                now_utc,
+                                in_focus,
+                                hold_early,
+                            ) {
+                                if !fired.is_empty() {
+                                    let _ = tick_app.emit("locus:chime", "reminder");
+                                    for ev in &fired {
+                                        let (title, body) = format_reminder_notification(ev);
+                                        let _ = tick_app
+                                            .notification()
+                                            .builder()
+                                            .title(&title)
+                                            .body(&body)
+                                            .show();
+                                        let _ = tick_app.emit("locus:reminder-fired", ev);
+                                    }
+                                    let _ = tick_app.emit("locus:tasks-changed", ());
+                                }
+                            }
                         }
                     }
                 })

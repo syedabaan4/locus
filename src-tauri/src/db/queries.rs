@@ -1,7 +1,7 @@
 use crate::db::Database;
 use crate::models::{
-    ActivityEventRecord, AppRule, AppSettings, Preset, SessionRecord, SessionSegmentRecord,
-    TaskItem, TodayActivitySummary, TodayAppBreakdown,
+    ActivityEventRecord, AppRule, AppSettings, FiredReminderEvent, Preset, SessionRecord,
+    SessionSegmentRecord, TaskItem, TodayActivitySummary, TodayAppBreakdown,
 };
 use chrono::{Datelike, Local, TimeZone};
 use regex::Regex;
@@ -163,6 +163,130 @@ pub fn delete_preset(db: &Database, id: &str) -> Result<(), String> {
     })
 }
 
+fn parse_offsets_json(raw: &str) -> Vec<i64> {
+    let mut parsed: Vec<i64> = serde_json::from_str(raw).unwrap_or_default();
+    parsed.retain(|&v| (0..=2_592_000).contains(&v));
+    parsed.sort_unstable_by(|a, b| b.cmp(a));
+    parsed.dedup();
+    parsed
+}
+
+pub fn normalize_reminder_mode(mode: &str) -> String {
+    match mode {
+        "spaced" => "spaced".to_string(),
+        "custom" => "custom".to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+/// Computes deduplicated, descending lead-time offsets (seconds before deadline; `0` = at deadline).
+pub fn compute_reminder_offsets(
+    mode: &str,
+    count: i64,
+    spacing_sec: i64,
+    remind_at_due: bool,
+    custom_offsets_sec: &[i64],
+) -> Vec<i64> {
+    let mut out = Vec::new();
+    match mode {
+        "spaced" => {
+            let n = count.clamp(0, 10);
+            let step = spacing_sec.clamp(60, 604_800);
+            for i in 1..=n {
+                out.push(i * step);
+            }
+            if remind_at_due {
+                out.push(0);
+            }
+        }
+        "custom" => {
+            for &off in custom_offsets_sec {
+                if (60..=2_592_000).contains(&off) {
+                    out.push(off);
+                }
+            }
+            out.sort_unstable_by(|a, b| b.cmp(a));
+            out.dedup();
+            out.truncate(10);
+            if remind_at_due {
+                out.push(0);
+            }
+        }
+        _ => {}
+    }
+    out.sort_unstable_by(|a, b| b.cmp(a));
+    out.dedup();
+    out
+}
+
+fn sync_task_reminders_conn(
+    conn: &Connection,
+    task_id: &str,
+    status: &str,
+    due_at_utc: Option<i64>,
+    mode: &str,
+    count: i64,
+    spacing_sec: i64,
+    remind_at_due: bool,
+    custom_offsets_sec: &[i64],
+    now_utc: i64,
+) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM task_reminders WHERE task_id = ?1",
+        params![task_id],
+    )
+    .map_err(|e| e.to_string())?;
+
+    if status == "done" || status == "archived" {
+        return Ok(());
+    }
+    let Some(due) = due_at_utc else {
+        return Ok(());
+    };
+    let offsets = compute_reminder_offsets(
+        mode,
+        count,
+        spacing_sec,
+        remind_at_due,
+        custom_offsets_sec,
+    );
+    for off in offsets {
+        let fire_at = due - off;
+        // Skip lead reminders that are already in the past when configuring/restoring
+        if fire_at <= now_utc - 30 {
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO task_reminders (task_id, fire_at_utc, offset_sec, fired_at_utc) VALUES (?1, ?2, ?3, NULL)",
+            params![task_id, fire_at, off],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn map_task_row(row: &rusqlite::Row) -> rusqlite::Result<TaskItem> {
+    let offsets_raw: String = row.get(15)?;
+    Ok(TaskItem {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        notes: row.get(2)?,
+        tag: row.get(3)?,
+        estimated_sec: row.get(4)?,
+        tracked_sec: row.get(5)?,
+        status: row.get(6)?,
+        sort_order: row.get(7)?,
+        created_at_utc: row.get(8)?,
+        completed_at_utc: row.get(9)?,
+        due_at_utc: row.get(10)?,
+        reminder_mode: row.get(11)?,
+        reminder_count: row.get(12)?,
+        reminder_spacing_sec: row.get(13)?,
+        remind_at_due: row.get::<_, i64>(14)? != 0,
+        reminder_offsets_sec: parse_offsets_json(&offsets_raw),
+    })
+}
+
 pub fn list_tasks(db: &Database, status: Option<&str>) -> Result<Vec<TaskItem>, String> {
     db.with_conn(|conn| {
         let sql = if status.is_some() {
@@ -173,7 +297,9 @@ pub fn list_tasks(db: &Database, status: Option<&str>) -> Result<Vec<TaskItem>, 
                        FROM session_segments s
                        WHERE s.task_id = t.id AND s.segment_type IN ('active', 'overtime')
                    ), 0) AS tracked_sec,
-                   t.status, t.sort_order, t.created_at_utc, t.completed_at_utc
+                   t.status, t.sort_order, t.created_at_utc, t.completed_at_utc,
+                   t.due_at_utc, t.reminder_mode, t.reminder_count, t.reminder_spacing_sec,
+                   t.remind_at_due, t.reminder_offsets_json
             FROM tasks t
             WHERE t.status = ?1
             ORDER BY t.sort_order ASC, t.created_at_utc DESC
@@ -186,7 +312,9 @@ pub fn list_tasks(db: &Database, status: Option<&str>) -> Result<Vec<TaskItem>, 
                        FROM session_segments s
                        WHERE s.task_id = t.id AND s.segment_type IN ('active', 'overtime')
                    ), 0) AS tracked_sec,
-                   t.status, t.sort_order, t.created_at_utc, t.completed_at_utc
+                   t.status, t.sort_order, t.created_at_utc, t.completed_at_utc,
+                   t.due_at_utc, t.reminder_mode, t.reminder_count, t.reminder_spacing_sec,
+                   t.remind_at_due, t.reminder_offsets_json
             FROM tasks t
             WHERE t.status != 'archived'
             ORDER BY CASE t.status WHEN 'today' THEN 0 WHEN 'backlog' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
@@ -194,29 +322,19 @@ pub fn list_tasks(db: &Database, status: Option<&str>) -> Result<Vec<TaskItem>, 
             "
         };
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-        let map_row = |row: &rusqlite::Row| {
-            Ok(TaskItem {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                notes: row.get(2)?,
-                tag: row.get(3)?,
-                estimated_sec: row.get(4)?,
-                tracked_sec: row.get(5)?,
-                status: row.get(6)?,
-                sort_order: row.get(7)?,
-                created_at_utc: row.get(8)?,
-                completed_at_utc: row.get(9)?,
-            })
-        };
 
         let mut out = Vec::new();
         if let Some(st) = status {
-            let rows = stmt.query_map(params![st], map_row).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![st], map_task_row)
+                .map_err(|e| e.to_string())?;
             for r in rows {
                 out.push(r.map_err(|e| e.to_string())?);
             }
         } else {
-            let rows = stmt.query_map([], map_row).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], map_task_row)
+                .map_err(|e| e.to_string())?;
             for r in rows {
                 out.push(r.map_err(|e| e.to_string())?);
             }
@@ -235,25 +353,14 @@ pub fn get_task_by_id(db: &Database, id: &str) -> Result<Option<TaskItem>, Strin
                        FROM session_segments s
                        WHERE s.task_id = t.id AND s.segment_type IN ('active', 'overtime')
                    ), 0) AS tracked_sec,
-                   t.status, t.sort_order, t.created_at_utc, t.completed_at_utc
+                   t.status, t.sort_order, t.created_at_utc, t.completed_at_utc,
+                   t.due_at_utc, t.reminder_mode, t.reminder_count, t.reminder_spacing_sec,
+                   t.remind_at_due, t.reminder_offsets_json
             FROM tasks t
             WHERE t.id = ?1
             ",
             params![id],
-            |row| {
-                Ok(TaskItem {
-                    id: row.get(0)?,
-                    title: row.get(1)?,
-                    notes: row.get(2)?,
-                    tag: row.get(3)?,
-                    estimated_sec: row.get(4)?,
-                    tracked_sec: row.get(5)?,
-                    status: row.get(6)?,
-                    sort_order: row.get(7)?,
-                    created_at_utc: row.get(8)?,
-                    completed_at_utc: row.get(9)?,
-                })
-            },
+            map_task_row,
         )
         .optional()
         .map_err(|e| e.to_string())
@@ -319,8 +426,11 @@ pub fn create_task(
         let next_order = max_order + 1;
         conn.execute(
             "
-            INSERT INTO tasks (id, title, notes, tag, estimated_sec, status, sort_order, created_at_utc, completed_at_utc)
-            VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, NULL)
+            INSERT INTO tasks (
+                id, title, notes, tag, estimated_sec, status, sort_order, created_at_utc, completed_at_utc,
+                due_at_utc, reminder_mode, reminder_count, reminder_spacing_sec, remind_at_due, reminder_offsets_json
+            )
+            VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, NULL, NULL, 'none', 0, 1800, 1, '[]')
             ",
             params![&id, &clean_title, &tag, est, &st, next_order, now],
         )
@@ -337,7 +447,210 @@ pub fn create_task(
             sort_order: next_order,
             created_at_utc: now,
             completed_at_utc: None,
+            due_at_utc: None,
+            reminder_mode: "none".to_string(),
+            reminder_count: 0,
+            reminder_spacing_sec: 1800,
+            remind_at_due: true,
+            reminder_offsets_sec: Vec::new(),
         })
+    })
+}
+
+pub fn set_task_deadline(
+    db: &Database,
+    id: &str,
+    due_at_utc: Option<i64>,
+    reminder_mode: &str,
+    reminder_count: i64,
+    reminder_spacing_sec: i64,
+    remind_at_due: bool,
+    custom_offsets_sec: &[i64],
+    now_utc: i64,
+) -> Result<TaskItem, String> {
+    let existing = get_task_by_id(db, id)?.ok_or_else(|| format!("Task not found: {id}"))?;
+    let mode = if due_at_utc.is_some() {
+        normalize_reminder_mode(reminder_mode)
+    } else {
+        "none".to_string()
+    };
+    let count = reminder_count.clamp(0, 10);
+    let spacing = reminder_spacing_sec.clamp(60, 604_800);
+    let mut clean_custom: Vec<i64> = custom_offsets_sec
+        .iter()
+        .copied()
+        .filter(|&v| (60..=2_592_000).contains(&v))
+        .collect();
+    clean_custom.sort_unstable_by(|a, b| b.cmp(a));
+    clean_custom.dedup();
+    clean_custom.truncate(10);
+
+    let stored_offsets = if mode == "custom" {
+        clean_custom.clone()
+    } else {
+        compute_reminder_offsets(&mode, count, spacing, remind_at_due, &clean_custom)
+    };
+    let offsets_json = serde_json::to_string(&stored_offsets).unwrap_or_else(|_| "[]".to_string());
+
+    db.with_conn(|conn| {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "
+            UPDATE tasks
+            SET due_at_utc = ?2,
+                reminder_mode = ?3,
+                reminder_count = ?4,
+                reminder_spacing_sec = ?5,
+                remind_at_due = ?6,
+                reminder_offsets_json = ?7
+            WHERE id = ?1
+            ",
+            params![
+                id,
+                due_at_utc,
+                &mode,
+                count,
+                spacing,
+                if remind_at_due { 1 } else { 0 },
+                &offsets_json,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        sync_task_reminders_conn(
+            &tx,
+            id,
+            &existing.status,
+            due_at_utc,
+            &mode,
+            count,
+            spacing,
+            remind_at_due,
+            &clean_custom,
+            now_utc,
+        )?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
+
+    get_task_by_id(db, id)?.ok_or_else(|| "Task disappeared after deadline update".to_string())
+}
+
+pub fn snooze_task_reminder(
+    db: &Database,
+    task_id: &str,
+    snooze_sec: i64,
+    now_utc: i64,
+) -> Result<(), String> {
+    let existing =
+        get_task_by_id(db, task_id)?.ok_or_else(|| format!("Task not found: {task_id}"))?;
+    if existing.status == "done" || existing.status == "archived" {
+        return Ok(());
+    }
+    let fire_at = now_utc + snooze_sec.clamp(60, 86_400);
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO task_reminders (task_id, fire_at_utc, offset_sec, fired_at_utc) VALUES (?1, ?2, 0, NULL)",
+            params![task_id, fire_at],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+/// Checks for due unfired reminders, marks them fired, and coalesces multiple missed reminders
+/// for the same task into a single notification event.
+pub fn poll_due_reminders(
+    db: &Database,
+    now_utc: i64,
+    in_focus: bool,
+    hold_early_during_focus: bool,
+) -> Result<Vec<FiredReminderEvent>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "
+                SELECT r.id, r.task_id, t.title, t.due_at_utc, r.fire_at_utc, r.offset_sec
+                FROM task_reminders r
+                INNER JOIN tasks t ON t.id = r.task_id
+                WHERE r.fired_at_utc IS NULL
+                  AND r.fire_at_utc <= ?1
+                  AND t.status IN ('today', 'backlog')
+                ORDER BY r.fire_at_utc ASC, r.id ASC
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+
+        struct DueRow {
+            reminder_id: i64,
+            task_id: String,
+            task_title: String,
+            due_at_utc: i64,
+            offset_sec: i64,
+        }
+
+        let rows = stmt
+            .query_map(params![now_utc], |row| {
+                let due: Option<i64> = row.get(3)?;
+                let fire: i64 = row.get(4)?;
+                Ok(DueRow {
+                    reminder_id: row.get(0)?,
+                    task_id: row.get(1)?,
+                    task_title: row.get(2)?,
+                    due_at_utc: due.unwrap_or(fire),
+                    offset_sec: row.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut due_rows = Vec::new();
+        for r in rows {
+            let item = r.map_err(|e| e.to_string())?;
+            if in_focus && hold_early_during_focus && item.offset_sec > 0 {
+                continue;
+            }
+            due_rows.push(item);
+        }
+        drop(stmt);
+
+        if due_rows.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut order: Vec<String> = Vec::new();
+        let mut latest_by_task: HashMap<String, DueRow> = HashMap::new();
+
+        for row in due_rows {
+            tx.execute(
+                "UPDATE task_reminders SET fired_at_utc = ?2 WHERE id = ?1",
+                params![row.reminder_id, now_utc],
+            )
+            .map_err(|e| e.to_string())?;
+
+            if !latest_by_task.contains_key(&row.task_id) {
+                order.push(row.task_id.clone());
+            }
+            // Rows are ordered by fire_at_utc ASC, so overwriting keeps the most recent/urgent one
+            latest_by_task.insert(row.task_id.clone(), row);
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+
+        let mut events = Vec::new();
+        for tid in order {
+            if let Some(row) = latest_by_task.remove(&tid) {
+                let remaining = row.due_at_utc - now_utc;
+                events.push(FiredReminderEvent {
+                    task_id: row.task_id,
+                    task_title: row.task_title,
+                    due_at_utc: row.due_at_utc,
+                    is_at_due: row.offset_sec == 0 || remaining <= 60,
+                    is_overdue_catchup: remaining < -60,
+                    remaining_sec: remaining,
+                });
+            }
+        }
+        Ok(events)
     })
 }
 
@@ -351,21 +664,22 @@ pub fn update_task(
     status: Option<String>,
 ) -> Result<TaskItem, String> {
     let existing = get_task_by_id(db, id)?.ok_or_else(|| format!("Task not found: {id}"))?;
+    let prev_status = existing.status.clone();
     let new_title = title.unwrap_or(existing.title);
     let new_notes = notes.or(existing.notes);
     let new_tag = tag.unwrap_or(existing.tag);
     let new_est = estimated_sec.unwrap_or(existing.estimated_sec);
     let new_status = status.unwrap_or(existing.status);
+    let now = chrono::Utc::now().timestamp();
     let completed_at = if new_status == "done" {
-        existing
-            .completed_at_utc
-            .or_else(|| Some(chrono::Utc::now().timestamp()))
+        existing.completed_at_utc.or(Some(now))
     } else {
         None
     };
 
     db.with_conn(|conn| {
-        conn.execute(
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
             "
             UPDATE tasks
             SET title = ?2, notes = ?3, tag = ?4, estimated_sec = ?5, status = ?6, completed_at_utc = ?7
@@ -374,6 +688,30 @@ pub fn update_task(
             params![id, new_title, new_notes, new_tag, new_est, new_status, completed_at],
         )
         .map_err(|e| e.to_string())?;
+
+        if new_status != prev_status {
+            if new_status == "done" || new_status == "archived" {
+                tx.execute(
+                    "DELETE FROM task_reminders WHERE task_id = ?1 AND fired_at_utc IS NULL",
+                    params![id],
+                )
+                .map_err(|e| e.to_string())?;
+            } else if prev_status == "done" || prev_status == "archived" {
+                sync_task_reminders_conn(
+                    &tx,
+                    id,
+                    &new_status,
+                    existing.due_at_utc,
+                    &existing.reminder_mode,
+                    existing.reminder_count,
+                    existing.reminder_spacing_sec,
+                    existing.remind_at_due,
+                    &existing.reminder_offsets_sec,
+                    now,
+                )?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     })?;
 
@@ -503,6 +841,45 @@ pub fn get_settings(db: &Database) -> Result<AppSettings, String> {
                 s.notch_while_active = b;
             }
         }
+        if let Some(v) = map.get("default_reminder_mode") {
+            if let Ok(str_v) = serde_json::from_str::<String>(v) {
+                s.default_reminder_mode = normalize_reminder_mode(&str_v);
+            }
+        }
+        if let Some(v) = map.get("default_reminder_count") {
+            if let Ok(n) = serde_json::from_str::<i64>(v) {
+                s.default_reminder_count = n.clamp(0, 10);
+            }
+        }
+        if let Some(v) = map.get("default_reminder_spacing_sec") {
+            if let Ok(n) = serde_json::from_str::<i64>(v) {
+                s.default_reminder_spacing_sec = n.clamp(60, 604_800);
+            }
+        }
+        if let Some(v) = map.get("default_remind_at_due") {
+            if let Ok(b) = serde_json::from_str(v) {
+                s.default_remind_at_due = b;
+            }
+        }
+        if let Some(v) = map.get("default_reminder_offsets_sec") {
+            let parsed = parse_offsets_json(v);
+            s.default_reminder_offsets_sec = parsed.into_iter().filter(|&x| x >= 60).take(10).collect();
+        }
+        if let Some(v) = map.get("hold_reminders_during_focus") {
+            if let Ok(b) = serde_json::from_str(v) {
+                s.hold_reminders_during_focus = b;
+            }
+        }
+        if let Some(v) = map.get("auto_sort_by_deadline") {
+            if let Ok(b) = serde_json::from_str(v) {
+                s.auto_sort_by_deadline = b;
+            }
+        }
+        if let Some(v) = map.get("pill_deadline_indicator") {
+            if let Ok(b) = serde_json::from_str(v) {
+                s.pill_deadline_indicator = b;
+            }
+        }
         Ok(s)
     })
 }
@@ -528,6 +905,46 @@ pub fn save_settings(db: &Database, s: &AppSettings) -> Result<(), String> {
         ),
         ("notch_scale", serde_json::to_string(&s.notch_scale.clamp(0.7, 2.0)).unwrap()),
         ("notch_while_active", serde_json::to_string(&s.notch_while_active).unwrap()),
+        (
+            "default_reminder_mode",
+            serde_json::to_string(&normalize_reminder_mode(&s.default_reminder_mode)).unwrap(),
+        ),
+        (
+            "default_reminder_count",
+            serde_json::to_string(&s.default_reminder_count.clamp(0, 10)).unwrap(),
+        ),
+        (
+            "default_reminder_spacing_sec",
+            serde_json::to_string(&s.default_reminder_spacing_sec.clamp(60, 604_800)).unwrap(),
+        ),
+        (
+            "default_remind_at_due",
+            serde_json::to_string(&s.default_remind_at_due).unwrap(),
+        ),
+        (
+            "default_reminder_offsets_sec",
+            serde_json::to_string(
+                &s.default_reminder_offsets_sec
+                    .iter()
+                    .copied()
+                    .filter(|&x| (60..=2_592_000).contains(&x))
+                    .take(10)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
+        ),
+        (
+            "hold_reminders_during_focus",
+            serde_json::to_string(&s.hold_reminders_during_focus).unwrap(),
+        ),
+        (
+            "auto_sort_by_deadline",
+            serde_json::to_string(&s.auto_sort_by_deadline).unwrap(),
+        ),
+        (
+            "pill_deadline_indicator",
+            serde_json::to_string(&s.pill_deadline_indicator).unwrap(),
+        ),
     ];
     db.with_conn(|conn| {
         let tx = conn.transaction().map_err(|e| e.to_string())?;

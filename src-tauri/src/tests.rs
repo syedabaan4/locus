@@ -373,3 +373,94 @@ fn delete_preset_blocks_builtin_and_removes_custom() {
     assert_eq!(remaining.len(), 4);
     assert!(remaining.iter().all(|p| p.id != custom.id));
 }
+
+#[test]
+fn task_reminders_spaced_custom_coalescing_focus_hold_and_completion() {
+    use crate::db::queries::{
+        compute_reminder_offsets, poll_due_reminders, set_task_deadline, snooze_task_reminder,
+        update_task,
+    };
+
+    // 1. Offset computation: spaced and custom
+    let spaced = compute_reminder_offsets("spaced", 3, 1800, true, &[]);
+    assert_eq!(spaced, vec![5400, 3600, 1800, 0]);
+    let custom = compute_reminder_offsets("custom", 0, 1800, true, &[900, 86400, 3600, 900]);
+    assert_eq!(custom, vec![86400, 3600, 900, 0]);
+
+    let db = Database::open_in_memory().unwrap();
+    let task = create_task(&db, "Ship release notes", None, None, None).unwrap();
+
+    // 2. Spaced reminders: 2x every 30m + at deadline, due in 2h -> fires at t0+60m, t0+90m, t0+120m
+    let t0 = 1_800_000_000;
+    let due = t0 + 7200;
+    let updated = set_task_deadline(&db, &task.id, Some(due), "spaced", 2, 1800, true, &[], t0)
+        .unwrap();
+    assert_eq!(updated.due_at_utc, Some(due));
+    assert_eq!(updated.reminder_mode, "spaced");
+    assert_eq!(updated.reminder_offsets_sec, vec![3600, 1800, 0]);
+
+    // Before first reminder -> nothing fires
+    assert!(poll_due_reminders(&db, t0 + 3500, false, false)
+        .unwrap()
+        .is_empty());
+
+    // During focus with hold_early=true -> early reminder is held
+    assert!(poll_due_reminders(&db, t0 + 3600, true, true)
+        .unwrap()
+        .is_empty());
+
+    // After focus ends (or sleep past two early reminders) -> coalesces into ONE event
+    let fired = poll_due_reminders(&db, t0 + 5400, false, true).unwrap();
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].task_id, task.id);
+    assert!(!fired[0].is_at_due);
+    assert_eq!(fired[0].remaining_sec, 1800);
+
+    // Polling again immediately does not double-fire
+    assert!(poll_due_reminders(&db, t0 + 5405, false, false)
+        .unwrap()
+        .is_empty());
+
+    // Final "at deadline" alert fires EVEN during focus with hold_early=true
+    let final_fired = poll_due_reminders(&db, due, true, true).unwrap();
+    assert_eq!(final_fired.len(), 1);
+    assert!(final_fired[0].is_at_due);
+
+    // 3. Snooze adds a follow-up reminder
+    snooze_task_reminder(&db, &task.id, 900, due).unwrap();
+    assert!(poll_due_reminders(&db, due + 800, false, false)
+        .unwrap()
+        .is_empty());
+    let snoozed = poll_due_reminders(&db, due + 900, false, false).unwrap();
+    assert_eq!(snoozed.len(), 1);
+
+    // 4. Completing cancels remaining reminders; un-completing restores future ones
+    let future_due = t0 + 20_000;
+    set_task_deadline(
+        &db,
+        &task.id,
+        Some(future_due),
+        "custom",
+        0,
+        1800,
+        true,
+        &[3600, 900],
+        t0,
+    )
+    .unwrap();
+    update_task(&db, &task.id, None, None, None, None, Some("done".to_string())).unwrap();
+    assert!(poll_due_reminders(&db, future_due, false, false)
+        .unwrap()
+        .is_empty());
+
+    // Restore from done before due time -> future reminders fire again
+    let now_real = chrono::Utc::now().timestamp();
+    let real_due = now_real + 7200;
+    update_task(&db, &task.id, None, None, None, None, Some("today".to_string())).unwrap();
+    set_task_deadline(&db, &task.id, Some(real_due), "spaced", 1, 1800, true, &[], now_real)
+        .unwrap();
+    update_task(&db, &task.id, None, None, None, None, Some("done".to_string())).unwrap();
+    update_task(&db, &task.id, None, None, None, None, Some("today".to_string())).unwrap();
+    let restored = poll_due_reminders(&db, real_due - 1800, false, false).unwrap();
+    assert_eq!(restored.len(), 1);
+}

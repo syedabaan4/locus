@@ -8,13 +8,15 @@ import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { api, onActivityChanged, onPopoverVisibility, onSessionsChanged, onSettingsChanged, onTasksChanged } from "@/lib/api";
+import { api, onActivityChanged, onPopoverVisibility, onReminderFired, onSessionsChanged, onSettingsChanged, onTasksChanged } from "@/lib/api";
+import { defaultDeadlineDraft, taskToDeadlineDraft, type DeadlineDraft } from "@/lib/deadlines";
 import { formatClock, formatDuration } from "@/lib/format";
 import { isTypingTarget } from "@/lib/keyboard";
 import type { AppSettings, Preset, TaskItem, TodayActivitySummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useTimerStore } from "@/stores/useTimerStore";
 import { CadenceMenu } from "./CadenceMenu";
+import { DeadlineSheet } from "./DeadlineSheet";
 import { PulseTab } from "./PulseTab";
 import { SessionTab } from "./SessionTab";
 import { TasksTab } from "./TasksTab";
@@ -34,6 +36,12 @@ export function PopoverApp() {
   const [visible, setVisible] = useState(false);
   const [instant, setInstant] = useState(false);
   const [menusOpenKey, setMenusOpenKey] = useState(0);
+  const [draftDeadline, setDraftDeadline] = useState<DeadlineDraft | null>(null);
+  const [deadlineTarget, setDeadlineTarget] = useState<
+    | { kind: "task"; task: TaskItem }
+    | { kind: "draft"; title: string }
+    | null
+  >(null);
   const visibilitySeen = useRef(false);
   const discardUndoRef = useRef<{ toastId: string | number; active: boolean } | null>(null);
 
@@ -53,8 +61,8 @@ export function PopoverApp() {
   const isAway = phase === "awayPrompt";
   const isFree = snapshot?.mode === "free";
 
-  const actionRef = useRef({ isIdle, isAway, presetId: snapshot?.presetId, taskId: snapshot?.activeTaskId });
-  actionRef.current = { isIdle, isAway, presetId: snapshot?.presetId, taskId: snapshot?.activeTaskId };
+  const actionRef = useRef({ isIdle, isAway, presetId: snapshot?.presetId, taskId: snapshot?.activeTaskId, deadlineOpen: false });
+  actionRef.current = { isIdle, isAway, presetId: snapshot?.presetId, taskId: snapshot?.activeTaskId, deadlineOpen: deadlineTarget !== null };
 
   const startFocus = useCallback(
     async (taskId?: string | null) => {
@@ -107,12 +115,29 @@ export function PopoverApp() {
     track(onSessionsChanged(() => void reloadAll()));
     track(onSettingsChanged(setSettings));
     track(
+      onReminderFired((ev) => {
+        const heading = ev.isOverdueCatchup
+          ? `Missed deadline: ${ev.taskTitle}`
+          : ev.isAtDue
+            ? `Due now: ${ev.taskTitle}`
+            : `Upcoming: ${ev.taskTitle}`;
+        toast(heading, {
+          duration: 8000,
+          action: {
+            label: "Snooze 15m",
+            onClick: () => void api.snoozeTaskReminder(ev.taskId, 900),
+          },
+        });
+      }),
+    );
+    track(
       onPopoverVisibility((ev) => {
         visibilitySeen.current = true;
         setVisible(ev.open);
         setInstant(ev.instant);
         if (!ev.open) {
           setMenusOpenKey((k) => k + 1); // closes any open menus
+          setDeadlineTarget(null);
           if (document.activeElement instanceof HTMLElement) {
             document.activeElement.blur();
           }
@@ -128,6 +153,10 @@ export function PopoverApp() {
       // Radix layers (menus, popovers) claim Escape first and mark it handled.
       if (e.defaultPrevented) return;
       if (e.key === "Escape") {
+        if (actionRef.current.deadlineOpen) {
+          setDeadlineTarget(null);
+          return;
+        }
         void api.hidePopover();
         return;
       }
@@ -509,6 +538,19 @@ export function PopoverApp() {
                   <TasksTab
                     tasks={tasks}
                     activeTaskId={snapshot?.activeTaskId ?? null}
+                    settings={settings}
+                    draftDeadline={draftDeadline}
+                    onOpenTaskDeadline={(task) => setDeadlineTarget({ kind: "task", task })}
+                    onOpenDraftDeadline={(draftTitle) => setDeadlineTarget({ kind: "draft", title: draftTitle })}
+                    onClearDraftDeadline={() => setDraftDeadline(null)}
+                    onToggleAutoSort={async () => {
+                      if (!settings) return;
+                      const next = await api.updateSettings({
+                        ...settings,
+                        autoSortByDeadline: !settings.autoSortByDeadline,
+                      });
+                      setSettings(next);
+                    }}
                     onTasksUpdated={() => void api.getTasks().then(setTasks)}
                     onPendingDeleteChange={setHiddenTaskId}
                     onStartTask={async (id) => {
@@ -526,6 +568,56 @@ export function PopoverApp() {
                   />
                 </TabsContent>
               </Tabs>
+              {deadlineTarget && (
+                <DeadlineSheet
+                  title={deadlineTarget.kind === "task" ? deadlineTarget.task.title : deadlineTarget.title}
+                  initial={
+                    deadlineTarget.kind === "task"
+                      ? taskToDeadlineDraft(deadlineTarget.task, settings)
+                      : (draftDeadline ?? defaultDeadlineDraft(settings))
+                  }
+                  hasExistingDeadline={
+                    deadlineTarget.kind === "task"
+                      ? deadlineTarget.task.dueAtUtc != null
+                      : draftDeadline?.dueAtUtc != null
+                  }
+                  onClose={() => setDeadlineTarget(null)}
+                  onClear={async () => {
+                    if (deadlineTarget.kind === "task") {
+                      await api.setTaskDeadline({
+                        id: deadlineTarget.task.id,
+                        dueAtUtc: null,
+                        reminderMode: "none",
+                        reminderCount: 0,
+                        reminderSpacingSec: settings?.defaultReminderSpacingSec ?? 1800,
+                        remindAtDue: true,
+                        reminderOffsetsSec: [],
+                      });
+                      void api.getTasks().then(setTasks);
+                    } else {
+                      setDraftDeadline(null);
+                    }
+                    setDeadlineTarget(null);
+                  }}
+                  onSave={async (next) => {
+                    if (deadlineTarget.kind === "task") {
+                      await api.setTaskDeadline({
+                        id: deadlineTarget.task.id,
+                        dueAtUtc: next.dueAtUtc,
+                        reminderMode: next.reminderMode,
+                        reminderCount: next.reminderCount,
+                        reminderSpacingSec: next.reminderSpacingSec,
+                        remindAtDue: next.remindAtDue,
+                        reminderOffsetsSec: next.reminderOffsetsSec,
+                      });
+                      void api.getTasks().then(setTasks);
+                    } else {
+                      setDraftDeadline(next);
+                    }
+                    setDeadlineTarget(null);
+                  }}
+                />
+              )}
               <Toaster position="bottom-center" />
             </div>
           </div>

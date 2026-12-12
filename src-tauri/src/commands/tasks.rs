@@ -1,4 +1,8 @@
-use crate::db::queries::{create_task, delete_task, list_tasks, reorder_tasks, update_task};
+use crate::db::queries::{
+    create_task, delete_task, list_tasks, reorder_tasks,
+    set_task_deadline as db_set_task_deadline, snooze_task_reminder as db_snooze_task_reminder,
+    update_task,
+};
 use crate::models::TaskItem;
 use crate::state::AppState;
 use tauri::{AppHandle, Emitter, State};
@@ -45,6 +49,47 @@ pub fn edit_task(
     state.emit_snapshot(&app);
     let _ = app.emit("locus:tasks-changed", ());
     Ok(item)
+}
+
+#[tauri::command]
+pub fn set_task_deadline(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    due_at_utc: Option<i64>,
+    reminder_mode: String,
+    reminder_count: i64,
+    reminder_spacing_sec: i64,
+    remind_at_due: bool,
+    reminder_offsets_sec: Vec<i64>,
+) -> Result<TaskItem, String> {
+    let now_utc = state.now_utc();
+    let item = db_set_task_deadline(
+        &state.db,
+        &id,
+        due_at_utc,
+        &reminder_mode,
+        reminder_count,
+        reminder_spacing_sec,
+        remind_at_due,
+        &reminder_offsets_sec,
+        now_utc,
+    )?;
+    let _ = app.emit("locus:tasks-changed", ());
+    Ok(item)
+}
+
+#[tauri::command]
+pub fn snooze_task_reminder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    snooze_sec: i64,
+) -> Result<(), String> {
+    let now_utc = state.now_utc();
+    db_snooze_task_reminder(&state.db, &id, snooze_sec, now_utc)?;
+    let _ = app.emit("locus:tasks-changed", ());
+    Ok(())
 }
 
 #[tauri::command]

@@ -2,8 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
+  Bell,
   CalendarClock,
   CheckCheck,
+  Clock,
   CornerDownLeft,
   Inbox,
   MoreHorizontal,
@@ -35,13 +38,25 @@ import { Kbd } from "@/components/ui/kbd";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useUndoableDelete } from "@/hooks/use-undoable-delete";
 import { api } from "@/lib/api";
+import {
+  formatDeadlineLabel,
+  getTaskDeadlineUrgency,
+  sortTasksForDisplay,
+  type DeadlineDraft,
+} from "@/lib/deadlines";
 import { formatDuration } from "@/lib/format";
-import type { TaskItem } from "@/lib/types";
+import type { AppSettings, TaskItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface TasksTabProps {
   tasks: TaskItem[];
   activeTaskId: string | null;
+  settings: AppSettings | null;
+  draftDeadline: DeadlineDraft | null;
+  onOpenTaskDeadline: (task: TaskItem) => void;
+  onOpenDraftDeadline: (draftTitle: string) => void;
+  onClearDraftDeadline: () => void;
+  onToggleAutoSort: () => void;
   onTasksUpdated: () => void;
   onStartTask: (taskId: string) => void;
   /** Reports the task hidden while its delete can still be undone, so counts elsewhere stay in sync. */
@@ -66,11 +81,29 @@ type Action = {
   separatorBefore?: boolean;
 };
 
-export function TasksTab({ tasks, activeTaskId, onTasksUpdated, onStartTask, onPendingDeleteChange }: TasksTabProps) {
+export function TasksTab({
+  tasks,
+  activeTaskId,
+  settings,
+  draftDeadline,
+  onOpenTaskDeadline,
+  onOpenDraftDeadline,
+  onClearDraftDeadline,
+  onToggleAutoSort,
+  onTasksUpdated,
+  onStartTask,
+  onPendingDeleteChange,
+}: TasksTabProps) {
   const [filter, setFilter] = useState<Filter>("today");
   const [draft, setDraft] = useState("");
   const [invalid, setInvalid] = useState(false);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const del = useUndoableDelete<TaskItem>({
     getId: (t) => t.id,
@@ -82,8 +115,10 @@ export function TasksTab({ tasks, activeTaskId, onTasksUpdated, onStartTask, onP
   const pendingId = del.pending?.id ?? null;
   useEffect(() => onPendingDeleteChange?.(pendingId), [pendingId, onPendingDeleteChange]);
 
+  const autoSort = settings?.autoSortByDeadline ?? false;
   const live = tasks.filter((t) => !del.isPending(t));
-  const visible = live.filter((t) => t.status === filter);
+  const filtered = live.filter((t) => t.status === filter);
+  const visible = filter === "done" ? filtered : sortTasksForDisplay(filtered, autoSort);
   const count = (f: Filter) => live.filter((t) => t.status === f).length;
 
   const add = async (e: React.FormEvent) => {
@@ -94,7 +129,19 @@ export function TasksTab({ tasks, activeTaskId, onTasksUpdated, onStartTask, onP
       inputRef.current?.focus();
       return;
     }
-    await api.addTask(title, null, null, filter === "done" ? "today" : filter);
+    const created = await api.addTask(title, null, null, filter === "done" ? "today" : filter);
+    if (draftDeadline?.dueAtUtc != null) {
+      await api.setTaskDeadline({
+        id: created.id,
+        dueAtUtc: draftDeadline.dueAtUtc,
+        reminderMode: draftDeadline.reminderMode,
+        reminderCount: draftDeadline.reminderCount,
+        reminderSpacingSec: draftDeadline.reminderSpacingSec,
+        remindAtDue: draftDeadline.remindAtDue,
+        reminderOffsetsSec: draftDeadline.reminderOffsetsSec,
+      });
+      onClearDraftDeadline();
+    }
     setDraft("");
     if (filter === "done") setFilter("today");
     onTasksUpdated();
@@ -135,6 +182,14 @@ export function TasksTab({ tasks, activeTaskId, onTasksUpdated, onStartTask, onP
     const done = task.status === "done";
     const list: Action[] = [];
     if (!done) list.push({ id: "start", label: "Start focusing", icon: <Play className="fill-current" />, onSelect: () => onStartTask(task.id) });
+    if (!done) {
+      list.push({
+        id: "deadline",
+        label: task.dueAtUtc != null ? "Edit deadline…" : "Set deadline…",
+        icon: <CalendarClock />,
+        onSelect: () => onOpenTaskDeadline(task),
+      });
+    }
     list.push({
       id: "done",
       label: done ? "Mark as not done" : "Mark as done",
@@ -144,8 +199,8 @@ export function TasksTab({ tasks, activeTaskId, onTasksUpdated, onStartTask, onP
     if (task.status !== "today") list.push({ id: "today", label: "Move to Today", icon: <Sun />, onSelect: () => void setStatus(task, "today") });
     if (task.status !== "backlog") list.push({ id: "backlog", label: "Move to Backlog", icon: <Inbox />, onSelect: () => void setStatus(task, "backlog") });
     list.push(
-      { id: "up", label: "Move up", icon: <ArrowUp />, disabled: idx === 0, onSelect: () => void move(idx, -1), separatorBefore: true },
-      { id: "down", label: "Move down", icon: <ArrowDown />, disabled: idx >= visible.length - 1, onSelect: () => void move(idx, 1) },
+      { id: "up", label: "Move up", icon: <ArrowUp />, disabled: autoSort || idx === 0, onSelect: () => void move(idx, -1), separatorBefore: true },
+      { id: "down", label: "Move down", icon: <ArrowDown />, disabled: autoSort || idx >= visible.length - 1, onSelect: () => void move(idx, 1) },
       { id: "delete", label: "Delete", icon: <Trash2 />, destructive: true, separatorBefore: true, onSelect: () => void del.stage(task) },
     );
     return list;
@@ -166,7 +221,26 @@ export function TasksTab({ tasks, activeTaskId, onTasksUpdated, onStartTask, onP
             aria-label="New task"
             aria-invalid={invalid || undefined}
           />
-          <InputGroupAddon align="inline-end">
+          <InputGroupAddon align="inline-end" className="gap-1">
+            <Hint
+              label={
+                draftDeadline?.dueAtUtc != null
+                  ? formatDeadlineLabel(draftDeadline.dueAtUtc, nowSec)
+                  : "Set deadline for new task"
+              }
+              side="left"
+            >
+              <InputGroupButton
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Set deadline for new task"
+                onClick={() => onOpenDraftDeadline(draft.trim() || "New task")}
+                className={cn(draftDeadline?.dueAtUtc != null && "text-overtime")}
+              >
+                <CalendarClock />
+              </InputGroupButton>
+            </Hint>
             {draft.trim() ? (
               <InputGroupButton type="submit" size="xs" variant="default" aria-label="Add task">
                 Add
@@ -183,22 +257,37 @@ export function TasksTab({ tasks, activeTaskId, onTasksUpdated, onStartTask, onP
         </InputGroup>
       </form>
 
-      <ToggleGroup
-        type="single"
-        variant="outline"
-        size="sm"
-        value={filter}
-        onValueChange={(v) => v && setFilter(v as Filter)}
-        className="w-full"
-        aria-label="Task list"
-      >
-        {FILTERS.map((f) => (
-          <ToggleGroupItem key={f.value} value={f.value} className="flex-1 gap-1.5">
-            {f.label}
-            <span className="text-xs text-muted-foreground tabular">{count(f.value)}</span>
-          </ToggleGroupItem>
-        ))}
-      </ToggleGroup>
+      <div className="flex items-center gap-1.5">
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          size="sm"
+          value={filter}
+          onValueChange={(v) => v && setFilter(v as Filter)}
+          className="flex-1"
+          aria-label="Task list"
+        >
+          {FILTERS.map((f) => (
+            <ToggleGroupItem key={f.value} value={f.value} className="flex-1 gap-1.5">
+              {f.label}
+              <span className="text-xs text-muted-foreground tabular">{count(f.value)}</span>
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+        <Hint label={autoSort ? "Sorted by deadline (click for manual)" : "Manual order (click to sort by deadline)"} side="left">
+          <Button
+            type="button"
+            variant={autoSort ? "secondary" : "outline"}
+            size="icon-sm"
+            aria-label={autoSort ? "Disable deadline sorting" : "Sort tasks by deadline"}
+            aria-pressed={autoSort}
+            onClick={onToggleAutoSort}
+            className={cn("h-8 w-8 shrink-0", autoSort ? "text-foreground" : "text-muted-foreground")}
+          >
+            <ArrowUpDown className="size-3.5" />
+          </Button>
+        </Hint>
+      </div>
 
       {visible.length === 0 ? (
         <StateEmpty
@@ -212,6 +301,9 @@ export function TasksTab({ tasks, activeTaskId, onTasksUpdated, onStartTask, onP
             const selected = task.id === activeTaskId;
             const actions = actionsFor(task, idx);
             const over = task.estimatedSec ? task.trackedSec > task.estimatedSec : false;
+            const urgency = getTaskDeadlineUrgency(task, nowSec);
+            const hasTimeMeta = task.trackedSec > 0 || task.estimatedSec != null;
+            const hasDeadlineMeta = task.dueAtUtc != null && !done;
             return (
               <ContextMenu key={task.id}>
                 <ContextMenuTrigger asChild>
@@ -231,11 +323,29 @@ export function TasksTab({ tasks, activeTaskId, onTasksUpdated, onStartTask, onP
                       <div className={cn("truncate text-sm", done && "text-muted-foreground line-through decoration-muted-foreground/50")} title={task.title}>
                         {task.title}
                       </div>
-                      {(task.trackedSec > 0 || task.estimatedSec) && (
-                        <div className="flex items-center gap-1.5 text-xs text-muted-foreground tabular">
-                          <CalendarClock className="size-3" />
-                          <span className={cn(over && !done && "text-overtime")}>{formatDuration(task.trackedSec)}</span>
-                          {task.estimatedSec ? <span>of {formatDuration(task.estimatedSec)}</span> : <span>tracked</span>}
+                      {(hasTimeMeta || hasDeadlineMeta || selected) && (
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular">
+                          {hasTimeMeta && (
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="size-3" />
+                              <span className={cn(over && !done && "text-overtime")}>{formatDuration(task.trackedSec)}</span>
+                              {task.estimatedSec ? <span>of {formatDuration(task.estimatedSec)}</span> : <span>tracked</span>}
+                            </span>
+                          )}
+                          {hasDeadlineMeta && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenTaskDeadline(task)}
+                              className={cn(
+                                "inline-flex items-center gap-1 rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                                urgency === "overdue" && "text-distract",
+                                urgency === "approaching" && "text-overtime",
+                              )}
+                            >
+                              {task.reminderMode !== "none" ? <Bell className="size-3" /> : <CalendarClock className="size-3" />}
+                              <span>{formatDeadlineLabel(task.dueAtUtc!, nowSec)}</span>
+                            </button>
+                          )}
                           {selected && <span className="text-focus">· In focus</span>}
                         </div>
                       )}

@@ -1,6 +1,6 @@
 use rusqlite::{params, Connection};
 
-const LATEST_VERSION: i64 = 2;
+const LATEST_VERSION: i64 = 3;
 
 pub fn run_migrations(conn: &Connection) -> Result<(), String> {
     let current_version: i64 = conn
@@ -16,10 +16,43 @@ pub fn run_migrations(conn: &Connection) -> Result<(), String> {
 
     if current_version < 2 {
         migrate_v2(conn)?;
+        conn.execute("PRAGMA user_version = 2;", [])
+            .map_err(|e| format!("Failed updating user_version: {e}"))?;
+    }
+
+    if current_version < 3 {
+        migrate_v3(conn)?;
         conn.execute(&format!("PRAGMA user_version = {LATEST_VERSION};"), [])
             .map_err(|e| format!("Failed updating user_version: {e}"))?;
     }
 
+    Ok(())
+}
+
+fn migrate_v3(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "
+        ALTER TABLE tasks ADD COLUMN due_at_utc INTEGER;
+        ALTER TABLE tasks ADD COLUMN reminder_mode TEXT NOT NULL DEFAULT 'none';
+        ALTER TABLE tasks ADD COLUMN reminder_count INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE tasks ADD COLUMN reminder_spacing_sec INTEGER NOT NULL DEFAULT 1800;
+        ALTER TABLE tasks ADD COLUMN remind_at_due INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE tasks ADD COLUMN reminder_offsets_json TEXT NOT NULL DEFAULT '[]';
+
+        CREATE TABLE IF NOT EXISTS task_reminders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+            fire_at_utc INTEGER NOT NULL,
+            offset_sec INTEGER NOT NULL DEFAULT 0,
+            fired_at_utc INTEGER
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_task_reminders_pending
+            ON task_reminders(fire_at_utc)
+            WHERE fired_at_utc IS NULL;
+        ",
+    )
+    .map_err(|e| format!("Failed running v3 migration: {e}"))?;
     Ok(())
 }
 
