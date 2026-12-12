@@ -1,12 +1,29 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Download, Minus, Plus, RefreshCw, Search, Trash2, Volume2, X } from "lucide-react";
+import {
+  AppWindow,
+  Download,
+  Keyboard,
+  ListChecks,
+  Minus,
+  PanelTop,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  Timer,
+  Trash2,
+  Volume2,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import { Tabs as TabsPrimitive } from "radix-ui";
 import { toast } from "sonner";
 import { ClassificationBadge, CLASSIFICATION_DOT, CLASSIFICATION_LABEL, CLASSIFICATIONS, type Classification } from "@/components/locus/classification";
 import { Hint } from "@/components/locus/hint";
-import { PageHeader } from "@/components/locus/page-header";
 import { StateEmpty } from "@/components/locus/state-empty";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
@@ -18,6 +35,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useUndoableDelete } from "@/hooks/use-undoable-delete";
 import { api, onUpdateAvailable, onUpdateProgress } from "@/lib/api";
 import { playChime } from "@/lib/audio";
@@ -34,7 +52,35 @@ const SHORTCUTS: Array<[string, string]> = [
   ["Ctrl+Z", "Undo a delete"],
 ];
 
+type SectionId = "general" | "focus" | "pill" | "tasks" | "rules" | "privacy" | "shortcuts";
+
+const SECTIONS: Array<{ id: SectionId; label: string; icon: LucideIcon }> = [
+  { id: "general", label: "General", icon: SlidersHorizontal },
+  { id: "focus", label: "Focus", icon: Timer },
+  { id: "pill", label: "Pill", icon: PanelTop },
+  { id: "tasks", label: "Tasks", icon: ListChecks },
+  { id: "rules", label: "App rules", icon: AppWindow },
+  { id: "privacy", label: "Privacy & data", icon: ShieldCheck },
+  { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
+];
+
+function isSectionId(v: string | null): v is SectionId {
+  return SECTIONS.some((s) => s.id === v);
+}
+
+// Remember the open section while the dashboard stays open, so returning to Settings lands where you were.
+let lastSection: SectionId = (() => {
+  const fromUrl = import.meta.env.DEV ? new URLSearchParams(window.location.search).get("section") : null;
+  return isSectionId(fromUrl) ? fromUrl : "general";
+})();
+
 export function SettingsView() {
+  const [section, setSectionState] = useState<SectionId>(lastSection);
+  const setSection = (v: string) => {
+    if (!isSectionId(v)) return;
+    lastSection = v;
+    setSectionState(v);
+  };
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [rules, setRules] = useState<AppRule[]>([]);
   const [recentExes, setRecentExes] = useState<string[]>([]);
@@ -65,11 +111,16 @@ export function SettingsView() {
 
   if (loading) {
     return (
-      <div aria-busy="true" className="space-y-6">
+      <div aria-busy="true" className="flex items-start gap-10">
         <span className="sr-only">Loading settings</span>
-        <Skeleton className="h-12 w-64" />
-        <Skeleton className="h-64 rounded-xl" />
-        <Skeleton className="h-48 rounded-xl" />
+        <div className="w-44 shrink-0 space-y-5">
+          <Skeleton className="h-12 w-36" />
+          <Skeleton className="h-60" />
+        </div>
+        <div className="min-w-0 flex-1 space-y-4">
+          <Skeleton className="h-7 w-32" />
+          <Skeleton className="h-80 rounded-xl" />
+        </div>
       </div>
     );
   }
@@ -90,11 +141,66 @@ export function SettingsView() {
   const pillPos = settings.pillOffsetX <= -120 ? "left" : settings.pillOffsetX >= 120 ? "right" : "center";
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="Settings" description="Changes save automatically." />
+    <TabsPrimitive.Root
+      orientation="vertical"
+      value={section}
+      onValueChange={setSection}
+      className="flex items-start gap-5 lg:gap-8"
+    >
+      {/* Below lg the dashboard sidebar leaves little room, so the section list folds to icons */}
+      <div className="sticky top-2 w-8 shrink-0 space-y-4 lg:w-44">
+        <h1 className="sr-only">Settings</h1>
+        <TabsPrimitive.List aria-label="Settings sections" className="flex flex-col gap-0.5">
+          {SECTIONS.map((s) => (
+            <Tooltip key={s.id}>
+              <TooltipTrigger asChild>
+                <TabsPrimitive.Trigger
+                  value={s.id}
+                  aria-label={s.label}
+                  // TooltipTrigger prevents default on focus, which stops Radix's own arrow-key activation
+                  onFocus={() => setSection(s.id)}
+                  className="flex h-8 items-center justify-center gap-2.5 rounded-md text-left text-sm font-medium text-muted-foreground outline-none transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=active]:bg-muted data-[state=active]:text-foreground lg:justify-start lg:px-2.5 [&_svg]:size-4 [&_svg]:shrink-0"
+                >
+                  <s.icon aria-hidden="true" />
+                  <span className="hidden lg:inline">{s.label}</span>
+                </TabsPrimitive.Trigger>
+              </TooltipTrigger>
+              <TooltipContent side="right" className="lg:hidden">
+                {s.label}
+              </TooltipContent>
+            </Tooltip>
+          ))}
+        </TabsPrimitive.List>
+        <p className="hidden px-2.5 text-xs text-muted-foreground lg:block">Changes save automatically.</p>
+      </div>
 
-      <Card className="gap-0 py-0">
-        <SectionHeader title="Focus" />
+      <div className="@container min-w-0 flex-1">
+        <SectionPanel value="general" title="General">
+          <Card className="gap-0 py-0">
+        <SettingRow title="Launch at sign-in" description="Open Locus in the background when you sign in to Windows.">
+          <Switch checked={settings.autostartEnabled} onCheckedChange={(v) => void update({ autostartEnabled: v })} aria-label="Launch at sign-in" />
+        </SettingRow>
+        <SettingRow title="Full-screen apps" description="What the pill does when a game, video or screen share is full screen.">
+          <Select
+            value={settings.fullscreenBehavior}
+            onValueChange={(v) => void update({ fullscreenBehavior: v as AppSettings["fullscreenBehavior"] })}
+          >
+            <SelectTrigger className="w-40" aria-label="Full-screen behavior">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              <SelectItem value="hide">Hide it</SelectItem>
+              <SelectItem value="dim">Dim it</SelectItem>
+              <SelectItem value="off">Keep it visible</SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingRow>
+            <UpdateRows settings={settings} onToggleAutoCheck={(v) => void update({ autoCheckUpdates: v })} />
+          </Card>
+        </SectionPanel>
+
+        <SectionPanel value="focus" title="Focus">
+          <Card className="gap-0 py-0">
         <SettingRow title="Gentle overtime" description="When time is up, chime softly and keep counting instead of interrupting you.">
           <Switch checked={settings.gentleOvertime} onCheckedChange={(v) => void update({ gentleOvertime: v })} aria-label="Gentle overtime" />
         </SettingRow>
@@ -140,10 +246,114 @@ export function SettingsView() {
             <Switch checked={settings.soundEnabled} onCheckedChange={(v) => void update({ soundEnabled: v })} aria-label="Completion chime" />
           </div>
         </SettingRow>
-      </Card>
+          </Card>
+        </SectionPanel>
 
-      <Card className="gap-0 py-0">
-        <SectionHeader title="Tasks & reminders" description="Defaults for task deadlines and approaching notifications" />
+        <SectionPanel value="pill" title="Pill">
+          <Card className="gap-0 py-0">
+        <SettingRow title="Position" description="Where it sits on the top edge. You can also drag it.">
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            value={pillPos}
+            onValueChange={async (v) => {
+              if (!v) return;
+              const snapped = await api.setPillOffset(v === "left" ? -280 : v === "right" ? 280 : 0, true);
+              setSettings((s) => (s ? { ...s, pillOffsetX: snapped } : s));
+            }}
+            aria-label="Pill position"
+          >
+            <ToggleGroupItem value="left" className="px-3">Left</ToggleGroupItem>
+            <ToggleGroupItem value="center" className="px-3">Center</ToggleGroupItem>
+            <ToggleGroupItem value="right" className="px-3">Right</ToggleGroupItem>
+          </ToggleGroup>
+        </SettingRow>
+        <SettingRow title="Pill size" description="Size of the floating pill.">
+          <div className="flex items-center gap-3">
+            <Slider
+              className="w-28"
+              min={0.85}
+              max={1.4}
+              step={0.05}
+              value={[settings.pillScale]}
+              onValueChange={([v]) => {
+                if (v !== settings.pillScale) void update({ pillScale: v });
+              }}
+              onValueCommit={([v]) => void update({ pillScale: v })}
+              aria-label="Pill size"
+            />
+            <span className="w-10 text-right text-sm text-muted-foreground tabular">
+              {Math.round(settings.pillScale * 100)}%
+            </span>
+          </div>
+        </SettingRow>
+        <SettingRow
+          title="Idle style"
+          description="A slim notch or a floating circle when idle."
+        >
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            value={settings.idlePillStyle}
+            onValueChange={(v) => {
+              if (v === "notch" || v === "orb") void update({ idlePillStyle: v });
+            }}
+            aria-label="Idle pill style"
+          >
+            <ToggleGroupItem value="notch" className="px-3">Notch</ToggleGroupItem>
+            <ToggleGroupItem value="orb" className="px-3">Orb</ToggleGroupItem>
+          </ToggleGroup>
+        </SettingRow>
+        {settings.idlePillStyle === "notch" && (
+          <>
+            <SettingRow title="Notch size" description="Size of the top-edge notch.">
+              <div className="flex items-center gap-3">
+                <Slider
+                  className="w-28"
+                  min={0.7}
+                  max={2.0}
+                  step={0.05}
+                  value={[settings.notchScale]}
+                  onValueChange={([v]) => {
+                    if (v !== settings.notchScale) void update({ notchScale: v });
+                  }}
+                  onValueCommit={([v]) => void update({ notchScale: v })}
+                  aria-label="Notch size"
+                />
+                <span className="w-10 text-right text-sm text-muted-foreground tabular">
+                  {Math.round(settings.notchScale * 100)}%
+                </span>
+              </div>
+            </SettingRow>
+            <SettingRow
+              title="Keep notch during sessions"
+              description="Show timer progress on the notch instead."
+            >
+              <Switch
+                checked={settings.notchWhileActive}
+                onCheckedChange={(v) => void update({ notchWhileActive: v })}
+                aria-label="Keep notch during sessions"
+              />
+            </SettingRow>
+          </>
+        )}
+        <SettingRow
+          title="Colored idle ring"
+          description="Tint the idle ring with the app icon colors."
+        >
+          <Switch
+            checked={settings.coloredIdleRing}
+            onCheckedChange={(v) => void update({ coloredIdleRing: v })}
+            aria-label="Colored idle ring"
+          />
+        </SettingRow>
+          </Card>
+        </SectionPanel>
+
+        <SectionPanel value="tasks" title="Tasks">
+          <Card className="gap-0 py-0">
         <SettingRow title="Default reminder schedule" description="Pre-filled when you add a deadline to a task.">
           <ToggleGroup
             type="single"
@@ -165,7 +375,7 @@ export function SettingsView() {
         {settings.defaultReminderMode === "spaced" && (() => {
           const parts = spacingToUnitParts(settings.defaultReminderSpacingSec);
           return (
-            <SettingRow title="Default count and spacing" description="How many reminders to send before a deadline and how far apart.">
+            <SettingRow title="Default count and spacing" description="How many reminders, and how far apart.">
               <div className="flex flex-wrap items-center gap-3">
                 <div className="flex items-center gap-1">
                   <Button
@@ -260,7 +470,7 @@ export function SettingsView() {
           </SettingRow>
         )}
         {settings.defaultReminderMode !== "none" && (
-          <SettingRow title="Notify at deadline" description="Include a final notification right when a task is due.">
+          <SettingRow title="Notify at deadline" description="A final notification when a task is due.">
             <Switch
               checked={settings.defaultRemindAtDue}
               onCheckedChange={(v) => void update({ defaultRemindAtDue: v })}
@@ -268,173 +478,49 @@ export function SettingsView() {
             />
           </SettingRow>
         )}
-        <SettingRow title="Sort tasks by deadline" description="Automatically float overdue and approaching tasks to the top of the list.">
+        <SettingRow title="Sort tasks by deadline" description="Keep overdue and upcoming tasks at the top.">
           <Switch
             checked={settings.autoSortByDeadline}
             onCheckedChange={(v) => void update({ autoSortByDeadline: v })}
             aria-label="Sort tasks by deadline"
           />
         </SettingRow>
-        <SettingRow title="Hold early reminders during focus" description="Wait for a break or end of session before showing early reminders. Final due-time alerts still notify.">
+        <SettingRow title="Hold early reminders during focus" description="Wait for a break. Due-time alerts still show.">
           <Switch
             checked={settings.holdRemindersDuringFocus}
             onCheckedChange={(v) => void update({ holdRemindersDuringFocus: v })}
             aria-label="Hold early reminders during focus"
           />
         </SettingRow>
-        <SettingRow title="Deadline dot on pill" description="Show a subtle amber or red dot on the pill when a task is approaching or overdue.">
+        <SettingRow title="Deadline dot on pill" description="Amber when a task is due soon, red when overdue.">
           <Switch
             checked={settings.pillDeadlineIndicator}
             onCheckedChange={(v) => void update({ pillDeadlineIndicator: v })}
             aria-label="Deadline dot on pill"
           />
         </SettingRow>
-      </Card>
+          </Card>
+        </SectionPanel>
 
-      <Card className="gap-0 py-0">
-        <SectionHeader title="Tracking & privacy" description="App tracking runs locally and is never uploaded" />
+        <RulesPanel rules={rules} setRules={setRules} recentExes={recentExes} />
+
+        <SectionPanel value="privacy" title="Privacy & data">
+          <Card className="gap-0 py-0">
         <SettingRow title="Track active apps" description="Record which app is in the foreground during focus sessions to measure distraction.">
           <Switch checked={settings.appTrackingEnabled} onCheckedChange={(v) => void update({ appTrackingEnabled: v })} aria-label="Track active apps" />
         </SettingRow>
         <SettingRow title="Privacy mode" description="Store only app names and categories. Window and tab titles are never saved.">
           <Switch checked={settings.privacyMode} onCheckedChange={(v) => void update({ privacyMode: v })} aria-label="Privacy mode" />
         </SettingRow>
-      </Card>
+            <ExportRow />
+          </Card>
+        </SectionPanel>
 
-      <Card className="gap-0 py-0">
-        <SectionHeader title="Floating pill" />
-        <SettingRow title="Position" description="Snap the pill along the top edge, or drag it anywhere.">
-          <ToggleGroup
-            type="single"
-            variant="outline"
-            size="sm"
-            value={pillPos}
-            onValueChange={async (v) => {
-              if (!v) return;
-              const snapped = await api.setPillOffset(v === "left" ? -280 : v === "right" ? 280 : 0, true);
-              setSettings((s) => (s ? { ...s, pillOffsetX: snapped } : s));
-            }}
-            aria-label="Pill position"
-          >
-            <ToggleGroupItem value="left" className="px-3">Left</ToggleGroupItem>
-            <ToggleGroupItem value="center" className="px-3">Center</ToggleGroupItem>
-            <ToggleGroupItem value="right" className="px-3">Right</ToggleGroupItem>
-          </ToggleGroup>
-        </SettingRow>
-        <SettingRow title="Pill size" description="Adjust the size of the floating pill.">
-          <div className="flex items-center gap-3">
-            <Slider
-              className="w-28"
-              min={0.85}
-              max={1.4}
-              step={0.05}
-              value={[settings.pillScale]}
-              onValueChange={([v]) => {
-                if (v !== settings.pillScale) void update({ pillScale: v });
-              }}
-              onValueCommit={([v]) => void update({ pillScale: v })}
-              aria-label="Pill size"
-            />
-            <span className="w-10 text-right text-sm text-muted-foreground tabular">
-              {Math.round(settings.pillScale * 100)}%
-            </span>
-          </div>
-        </SettingRow>
-        <SettingRow
-          title="Idle style"
-          description="Tuck into a minimal top-edge notch when idle, or float as a circle."
-        >
-          <ToggleGroup
-            type="single"
-            variant="outline"
-            size="sm"
-            value={settings.idlePillStyle}
-            onValueChange={(v) => {
-              if (v === "notch" || v === "orb") void update({ idlePillStyle: v });
-            }}
-            aria-label="Idle pill style"
-          >
-            <ToggleGroupItem value="notch" className="px-3">Notch</ToggleGroupItem>
-            <ToggleGroupItem value="orb" className="px-3">Orb</ToggleGroupItem>
-          </ToggleGroup>
-        </SettingRow>
-        {settings.idlePillStyle === "notch" && (
-          <>
-            <SettingRow title="Notch size" description="Adjust the size of the top-edge notch.">
-              <div className="flex items-center gap-3">
-                <Slider
-                  className="w-28"
-                  min={0.7}
-                  max={2.0}
-                  step={0.05}
-                  value={[settings.notchScale]}
-                  onValueChange={([v]) => {
-                    if (v !== settings.notchScale) void update({ notchScale: v });
-                  }}
-                  onValueCommit={([v]) => void update({ notchScale: v })}
-                  aria-label="Notch size"
-                />
-                <span className="w-10 text-right text-sm text-muted-foreground tabular">
-                  {Math.round(settings.notchScale * 100)}%
-                </span>
-              </div>
-            </SettingRow>
-            <SettingRow
-              title="Keep notch during sessions"
-              description="Stay tucked as a notch while a timer runs and show progress on the bar."
-            >
-              <Switch
-                checked={settings.notchWhileActive}
-                onCheckedChange={(v) => void update({ notchWhileActive: v })}
-                aria-label="Keep notch during sessions"
-              />
-            </SettingRow>
-          </>
-        )}
-        <SettingRow
-          title="Colored idle ring"
-          description="Tint the idle pill ring with the app icon gradient instead of monochrome white."
-        >
-          <Switch
-            checked={settings.coloredIdleRing}
-            onCheckedChange={(v) => void update({ coloredIdleRing: v })}
-            aria-label="Colored idle ring"
-          />
-        </SettingRow>
-        <SettingRow title="Full-screen apps" description="What the pill does when a game, video or screen share is full screen.">
-          <Select
-            value={settings.fullscreenBehavior}
-            onValueChange={(v) => void update({ fullscreenBehavior: v as AppSettings["fullscreenBehavior"] })}
-          >
-            <SelectTrigger className="w-40" aria-label="Full-screen behavior">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent align="end">
-              <SelectItem value="hide">Hide it</SelectItem>
-              <SelectItem value="dim">Dim it</SelectItem>
-              <SelectItem value="off">Keep it visible</SelectItem>
-            </SelectContent>
-          </Select>
-        </SettingRow>
-        <SettingRow title="Launch at sign-in" description="Open Locus in the background when you sign in to Windows.">
-          <Switch checked={settings.autostartEnabled} onCheckedChange={(v) => void update({ autostartEnabled: v })} aria-label="Launch at sign-in" />
-        </SettingRow>
-      </Card>
-
-      <RulesCard rules={rules} setRules={setRules} recentExes={recentExes} />
-
-      <UpdatesCard settings={settings} onToggleAutoCheck={(v) => void update({ autoCheckUpdates: v })} />
-
-      <div className="grid items-start gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>Keyboard shortcuts</CardTitle>
-            <CardDescription>Global hotkeys work from any app</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
+        <SectionPanel value="shortcuts" title="Shortcuts">
+          <Card className="gap-0 py-0">
             {SHORTCUTS.map(([keys, label]) => (
-              <div key={keys} className="flex items-center justify-between gap-4 text-sm">
-                <span className="text-muted-foreground">{label}</span>
+              <div key={keys} className="flex items-center justify-between gap-4 border-b px-6 py-3 text-sm last:border-b-0">
+                <span>{label}</span>
                 <KbdGroup>
                   {keys.split(/\+| /).map((k) => (
                     <Kbd key={k}>{k}</Kbd>
@@ -442,15 +528,37 @@ export function SettingsView() {
                 </KbdGroup>
               </div>
             ))}
-          </CardContent>
-        </Card>
-        <ExportCard />
+          </Card>
+          <p className="px-1 text-sm text-muted-foreground">Ctrl+Alt shortcuts work from any app.</p>
+        </SectionPanel>
       </div>
-    </div>
+    </TabsPrimitive.Root>
   );
 }
 
-function UpdatesCard({
+function SectionPanel({
+  value,
+  title,
+  actions,
+  children,
+}: {
+  value: SectionId;
+  title: string;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <TabsPrimitive.Content value={value} className="animate-enter space-y-4 outline-none">
+      <div className="flex min-h-8 items-center justify-between gap-4">
+        <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
+        {actions}
+      </div>
+      {children}
+    </TabsPrimitive.Content>
+  );
+}
+
+function UpdateRows({
   settings,
   onToggleAutoCheck,
 }: {
@@ -533,9 +641,8 @@ function UpdatesCard({
         : `Currently running version ${version || "0.1.0"}.`;
 
   return (
-    <Card className="gap-0 py-0">
-      <SectionHeader title="Updates" description="Signed updates fetched directly from GitHub Releases" />
-      <SettingRow title="App version" description={statusText}>
+    <>
+      <SettingRow title="Updates" description={statusText}>
         <div className="flex items-center gap-2">
           {updateInfo?.available && !installing && (
             <Button size="sm" onClick={() => void installNow()}>
@@ -555,32 +662,23 @@ function UpdatesCard({
         </div>
       </SettingRow>
       <SettingRow
-        title="Check automatically on launch"
-        description="Quietly check GitHub Releases for a newer version when Locus starts. Turn off to stay strictly offline."
+        title="Check for updates on launch"
+        description="Look for a newer signed release on GitHub when Locus starts. Turn off to stay fully offline."
       >
         <Switch
           checked={settings.autoCheckUpdates}
           onCheckedChange={onToggleAutoCheck}
-          aria-label="Check automatically on launch"
+          aria-label="Check for updates on launch"
         />
       </SettingRow>
-    </Card>
-  );
-}
-
-function SectionHeader({ title, description }: { title: string; description?: string }) {
-  return (
-    <CardHeader className="border-b py-5 [.border-b]:pb-5">
-      <CardTitle>{title}</CardTitle>
-      {description && <CardDescription>{description}</CardDescription>}
-    </CardHeader>
+    </>
   );
 }
 
 function SettingRow({ title, description, children }: { title: string; description: string; children: ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 border-b px-6 py-4 last:border-b-0">
-      <div className="min-w-0 max-w-lg space-y-0.5">
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b px-6 py-3 last:border-b-0">
+      <div className="min-w-0 max-w-lg flex-[1_1_10rem] space-y-0.5">
         <div className="text-sm font-medium">{title}</div>
         <p className="text-sm text-muted-foreground">{description}</p>
       </div>
@@ -589,7 +687,7 @@ function SettingRow({ title, description, children }: { title: string; descripti
   );
 }
 
-function RulesCard({
+function RulesPanel({
   rules,
   setRules,
   recentExes,
@@ -654,12 +752,11 @@ function RulesCard({
   };
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>App rules</CardTitle>
-        <CardDescription>Decide which apps and sites count as focused, neutral or distracting</CardDescription>
-        {active.length >= 5 && (
-          <CardAction>
+    <SectionPanel
+      value="rules"
+      title="App rules"
+      actions={
+        active.length >= 5 && (
             <InputGroup className="w-56">
               <InputGroupAddon>
                 <Search />
@@ -678,17 +775,20 @@ function RulesCard({
                 </InputGroupAddon>
               )}
             </InputGroup>
-          </CardAction>
-        )}
-      </CardHeader>
-      <CardContent className="space-y-5">
+        )
+      }
+    >
+      <p className="-mt-2 text-sm text-muted-foreground">
+        Which apps and sites count as focused, neutral or distracting.
+      </p>
+      <Card className="gap-5 px-6 py-5">
         <form onSubmit={add} noValidate className="space-y-2">
           <datalist id="locus-recent-exes">
             {recentExes.map((x) => (
               <option key={x} value={x} />
             ))}
           </datalist>
-          <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_9.5rem_auto]">
+          <div className="grid items-end gap-3 @lg:grid-cols-2 @4xl:grid-cols-[1fr_1fr_1fr_9.5rem_auto]">
             <div className="space-y-1.5">
               <Label htmlFor="rule-exe">App</Label>
               <Input
@@ -771,7 +871,7 @@ function RulesCard({
             />
           )
         ) : (
-          <div className="max-h-80 overflow-y-auto rounded-lg border">
+          <div className="max-h-[max(8rem,calc(100svh-30rem))] overflow-y-auto rounded-lg border">
             <Table>
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow className="hover:bg-transparent">
@@ -821,12 +921,12 @@ function RulesCard({
             </Table>
           </div>
         )}
-      </CardContent>
-    </Card>
+      </Card>
+    </SectionPanel>
   );
 }
 
-function ExportCard() {
+function ExportRow() {
   const [busy, setBusy] = useState<"json" | "csv" | null>(null);
   const run = async (format: "json" | "csv") => {
     setBusy(format);
@@ -840,26 +940,20 @@ function ExportCard() {
     }
   };
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Your data</CardTitle>
-        <CardDescription>Export every session, task and rule to your Downloads folder</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <p className="text-sm text-muted-foreground">
-          Locus never uploads anything. Exports are plain files you can open in a spreadsheet or keep as a backup.
-        </p>
-        <div className="flex flex-wrap gap-2">
-        <Button variant="outline" disabled={busy !== null} onClick={() => void run("json")}>
+    <SettingRow
+      title="Export data"
+      description="Save every session, task and rule to your Downloads folder, for a spreadsheet or a backup."
+    >
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void run("json")}>
           <Download />
-          Export JSON
+          JSON
         </Button>
-        <Button variant="outline" disabled={busy !== null} onClick={() => void run("csv")}>
+        <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void run("csv")}>
           <Download />
-          Export CSV
+          CSV
         </Button>
-        </div>
-      </CardContent>
-    </Card>
+      </div>
+    </SettingRow>
   );
 }

@@ -4,7 +4,7 @@ Locus is a local-first focus timer for Windows 11, built with Tauri 2 (Rust back
 
 - **pill**: an always-on-top HUD at the top edge of the screen. Supports a minimal top-edge **notch** style (default, with optional active progress bar) and a floating **orb/pill** style, with independent `pillScale` (0.85–1.4) and `notchScale` (0.7–2.0) sliders in Settings.
 - **popover**: a 400×528 panel that drops down from the pill. It holds the timer controls, cadence selector (built-in Pomodoro presets, custom cadences, and Flow mode), and the Today, Tasks and Insights tabs.
-- **dashboard**: a normal window with Daily, Weekly, Monthly, Patterns and Settings views.
+- **dashboard**: a normal window with Daily, Weekly, Monthly, Patterns and Settings views. Settings is split into sections with its own vertical nav (icons only below `lg`); keep each section short enough to fit the 900×620 minimum window without scrolling.
 
 All data stays on the device, in SQLite at `%LOCALAPPDATA%\Locus\locus.db`.
 
@@ -79,6 +79,7 @@ Query parameters:
 - `?state=idle|focus|break|overtime|paused|away` sets the starting timer state.
 - `?empty=1` starts with no data, to check empty states.
 - `?tab=daily|weekly|monthly|patterns|settings` sets the dashboard's starting view.
+- `?section=general|focus|pill|tasks|rules|privacy|shortcuts` opens a Settings section (with `?tab=settings`).
 
 The popover's transparent window is 448×592 in Tauri, so preview it at a desktop width. Below 768px the browser pane emulates touch, and Radix tabs then ignore synthetic clicks.
 
