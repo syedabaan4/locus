@@ -1,6 +1,6 @@
 use crate::db::queries::{
     classify_window, create_task, delete_session, get_presets, list_app_rules, load_checkpoint,
-    parse_task_inline_estimate, set_session_subjective_feel,
+    set_session_subjective_feel,
 };
 use crate::db::Database;
 use crate::engine::analytics::{
@@ -11,26 +11,6 @@ use crate::engine::insights::{compute_kaplan_meier, get_pattern_analytics};
 use crate::engine::timer::{TimerEngine, TimerSideEffect};
 use crate::models::{ActivityEventRecord, SessionSegmentRecord, TimerPhase};
 use chrono::{Duration, Local};
-
-#[test]
-fn task_inline_estimate_parser_handles_rounds_minutes_and_hours() {
-    assert_eq!(
-        parse_task_inline_estimate("Write API spec ~2", 1500),
-        ("Write API spec".to_string(), Some(3000))
-    );
-    assert_eq!(
-        parse_task_inline_estimate("Fix auth bug ~45m", 1500),
-        ("Fix auth bug".to_string(), Some(2700))
-    );
-    assert_eq!(
-        parse_task_inline_estimate("Deep refactor ~1.5h", 1500),
-        ("Deep refactor".to_string(), Some(5400))
-    );
-    assert_eq!(
-        parse_task_inline_estimate("Plain task title", 1500),
-        ("Plain task title".to_string(), None)
-    );
-}
 
 #[test]
 fn app_rule_classification_matches_browser_titles_before_browser_fallback() {
@@ -55,8 +35,8 @@ fn app_rule_classification_matches_browser_titles_before_browser_fallback() {
 #[test]
 fn timer_gentle_overtime_and_task_switching_commits_segments_and_rollups() {
     let db = Database::open_in_memory().unwrap();
-    let t1 = create_task(&db, "Build backend ~2", Some("core".into()), None, None).unwrap();
-    let t2 = create_task(&db, "Write tests ~30m", Some("qa".into()), None, None).unwrap();
+    let t1 = create_task(&db, "Build backend", Some("core".into()), None, None).unwrap();
+    let t2 = create_task(&db, "Write tests", Some("qa".into()), None, None).unwrap();
 
     let mut engine = TimerEngine::new(&db).unwrap();
     let presets = get_presets(&db).unwrap();
@@ -276,7 +256,7 @@ fn discard_and_restore_active_session_does_not_persist_or_pollute_rollups() {
 #[test]
 fn delete_recorded_session_cascades_and_recomputes_rollups() {
     let db = Database::open_in_memory().unwrap();
-    let t1 = create_task(&db, "Write docs ~30m", None, None, None).unwrap();
+    let t1 = create_task(&db, "Write docs", None, None, None).unwrap();
     let mut engine = TimerEngine::new(&db).unwrap();
     let t0_utc = chrono::Utc::now().timestamp() - 1200;
 

@@ -553,10 +553,8 @@ mockIPC(
       case "get_tasks":
         return a.status ? tasks.filter((t) => t.status === a.status) : tasks;
       case "add_task": {
-        const raw = String(a.title);
-        const est = raw.match(/~(\d+)(m|h)?\s*$/);
-        const title = est ? raw.slice(0, est.index).trim() : raw;
-        const estimatedSec = est ? Number(est[1]) * (est[2] === "m" ? 60 : 3600) : null;
+        const title = String(a.title).trim();
+        const estimatedSec = (a.estimatedSec as number | null) ?? null;
         const t: TaskItem = {
           id: `t-${Date.now()}`,
           title,

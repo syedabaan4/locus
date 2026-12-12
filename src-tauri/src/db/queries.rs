@@ -367,39 +367,6 @@ pub fn get_task_by_id(db: &Database, id: &str) -> Result<Option<TaskItem>, Strin
     })
 }
 
-/// Parses inline estimate shorthand such as `Write API spec ~2` (rounds * default focus_sec)
-/// or `Write API spec ~45m` / `~1.5h`, returning `(clean_title, estimated_sec)`.
-pub fn parse_task_inline_estimate(raw_title: &str, default_focus_sec: i64) -> (String, Option<i64>) {
-    let re = Regex::new(r"(?i)\s~(\d+(?:\.\d+)?)\s*(h|hr|hrs|m|min|mins|r)?\s*$").unwrap();
-    if let Some(caps) = re.captures(raw_title) {
-        let num: f64 = caps
-            .get(1)
-            .and_then(|m| m.as_str().parse().ok())
-            .unwrap_or(0.0);
-        let unit = caps
-            .get(2)
-            .map(|m| m.as_str().to_lowercase())
-            .unwrap_or_default();
-        let sec = match unit.as_str() {
-            "h" | "hr" | "hrs" => (num * 3600.0).round() as i64,
-            "m" | "min" | "mins" => (num * 60.0).round() as i64,
-            _ => {
-                let round_len = if default_focus_sec > 0 {
-                    default_focus_sec
-                } else {
-                    1500
-                };
-                (num * round_len as f64).round() as i64
-            }
-        };
-        let clean = re.replace(raw_title, "").trim().to_string();
-        if !clean.is_empty() && sec > 0 {
-            return (clean, Some(sec));
-        }
-    }
-    (raw_title.trim().to_string(), None)
-}
-
 pub fn create_task(
     db: &Database,
     raw_title: &str,
@@ -407,10 +374,8 @@ pub fn create_task(
     estimated_sec_override: Option<i64>,
     status: Option<String>,
 ) -> Result<TaskItem, String> {
-    let default_preset = get_default_preset(db)?;
-    let (clean_title, parsed_est) =
-        parse_task_inline_estimate(raw_title, default_preset.focus_sec);
-    let est = estimated_sec_override.or(parsed_est);
+    let clean_title = raw_title.trim().to_string();
+    let est = estimated_sec_override;
     let st = status.unwrap_or_else(|| "today".to_string());
     let now = chrono::Utc::now().timestamp();
     let id = format!("task_{}", Uuid::new_v4().simple());

@@ -34,7 +34,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
-import { Kbd } from "@/components/ui/kbd";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useUndoableDelete } from "@/hooks/use-undoable-delete";
 import { api } from "@/lib/api";
@@ -217,7 +216,7 @@ export function TasksTab({
               setDraft(e.target.value);
               setInvalid(false);
             }}
-            placeholder={filter === "backlog" ? "Add to backlog…" : "Add a task… try “Write spec ~2h”"}
+            placeholder={filter === "backlog" ? "Add to backlog…" : "Add a task…"}
             aria-label="New task"
             aria-invalid={invalid || undefined}
           />
@@ -226,7 +225,7 @@ export function TasksTab({
               label={
                 draftDeadline?.dueAtUtc != null
                   ? formatDeadlineLabel(draftDeadline.dueAtUtc, nowSec)
-                  : "Set deadline for new task"
+                  : "Set deadline & reminders"
               }
               side="left"
             >
@@ -234,24 +233,18 @@ export function TasksTab({
                 type="button"
                 size="icon-xs"
                 variant="ghost"
-                aria-label="Set deadline for new task"
+                aria-label="Set deadline and reminders for new task"
                 onClick={() => onOpenDraftDeadline(draft.trim() || "New task")}
                 className={cn(draftDeadline?.dueAtUtc != null && "text-overtime")}
               >
                 <CalendarClock />
               </InputGroupButton>
             </Hint>
-            {draft.trim() ? (
+            {draft.trim() && (
               <InputGroupButton type="submit" size="xs" variant="default" aria-label="Add task">
                 Add
                 <CornerDownLeft />
               </InputGroupButton>
-            ) : (
-              <Hint label="Add an estimate with ~45m or ~2h at the end" side="left">
-                <span className="flex items-center text-muted-foreground" aria-hidden="true">
-                  <Kbd>~</Kbd>
-                </span>
-              </Hint>
             )}
           </InputGroupAddon>
         </InputGroup>

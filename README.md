@@ -20,7 +20,7 @@ Locus runs as a small notch or pill at the top of your screen, with a drop-down 
 - Built-in Pomodoro cadences (25/5, 50/10, 90/20), custom cadences with adjustable round counts, and an open-ended Flow mode.
 - Gentle overtime chimes softly and keeps counting past zero. Idle and sleep detection prompt you to keep, trim, or discard time spent away from the keyboard.
 - Full-screen detection automatically hides or dims the pill when a game or video goes full screen.
-- The drop-down panel holds Today, Tasks, and Insights tabs, supports inline time estimates like `Write spec 2h` or `Review PR 45m`, and uses undoable deletes (`Ctrl+Z`).
+- The drop-down panel holds Today, Tasks, and Insights tabs, supports task deadlines with custom-spaced reminders, and uses undoable deletes (`Ctrl+Z`).
 - The analytics window breaks down Daily, Weekly, Monthly, and Patterns views, tracks foreground app distractions with custom rules, and exports to JSON or CSV.
 
 ## Install
