@@ -17,7 +17,10 @@ export function RollingDigits({
   digitClassName = "",
 }: RollingDigitsProps) {
   const reducedMotion = useReducedMotion();
-  const chars = Array.from(value);
+  const all = Array.from(value);
+  // A leading sign ("+" in overtime) grows and fades in or out instead of popping and shifting the digits
+  const sign = all[0] === "+" || all[0] === "-" ? all[0] : null;
+  const chars = sign ? all.slice(1) : all;
   const hasDigits = chars.some((c) => DIGIT_RE.test(c));
   const dir = direction === "down" ? 1 : -1;
 
@@ -39,6 +42,20 @@ export function RollingDigits({
       className={`inline-flex items-center leading-none tabular-nums select-none ${className}`}
       aria-label={value}
     >
+      <AnimatePresence initial={false}>
+        {sign && (
+          <motion.span
+            key="sign"
+            initial={reducedMotion ? { opacity: 0 } : { opacity: 0, width: 0 }}
+            animate={reducedMotion ? { opacity: 0.85 } : { opacity: 0.85, width: "auto" }}
+            exit={reducedMotion ? { opacity: 0 } : { opacity: 0, width: 0 }}
+            transition={{ duration: 0.17, ease: EASE_OUT_CUBIC }}
+            className="inline-flex items-center overflow-hidden"
+          >
+            <span className="pr-[0.5px]">{sign}</span>
+          </motion.span>
+        )}
+      </AnimatePresence>
       {chars.map((ch, idx) => {
         const slotKey = chars.length - 1 - idx;
 
@@ -95,14 +112,6 @@ export function RollingDigits({
               className="inline-flex items-center opacity-70 mx-[0.5px] -translate-y-[0.5px]"
             >
               :
-            </span>
-          );
-        }
-
-        if (ch === "+" || ch === "-") {
-          return (
-            <span key={`sign-${slotKey}`} className="inline-flex items-center opacity-85 mr-[0.5px]">
-              {ch}
             </span>
           );
         }

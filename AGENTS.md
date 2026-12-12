@@ -111,7 +111,9 @@ The popover's transparent window is 448×592 in Tauri, so preview it at a deskto
 - **Destructive actions.** Hide the item immediately and show an Undo toast with `useUndoableDelete` (or backend restore for active session discard). Don't use a confirm dialog.
 - **Motion.**
   - Use `motion/react` with `MotionConfig reducedMotion="user"` for view transitions and `RollingDigits` (170 ms).
-  - Keep pill morph transitions synchronized on one CSS timeline (`220ms cubic-bezier(0.22, 1, 0.36, 1)`), keep `key="active"` mounted across active pill states to avoid flicker, and snap the notch progress bar width to even pixels so it stays centered.
+  - Pill morphs share one spring-derived curve from `src/windows/pill/pillMotion.ts` (`SHELL_MS`, `SHELL_EASE_CSS` for CSS, `springEase` for motion/react). Don't hand-write another easing for anything that moves with the shell.
+  - Keep `key="active"` mounted across active pill states and `key="notch"` across idle/active notch. Content that changes inside a mounted layer (glyph, clock/Away, extra buttons, round dots, pause/play) crossfades or slides; it never pops.
+  - Snap the notch progress bar width to even pixels so it stays centered.
   - Popover open uses CSS `@starting-style` (`260ms` transform, `210ms` opacity), and popover tooltips/toasts stay clipped inside the popover HUD.
 
 ## Platform notes

@@ -5,7 +5,14 @@
  * window (pill.html, popover.html, dashboard.html) can be designed and checked
  * in a normal browser with realistic sample data. Never bundled in production.
  *
- * Query params: ?state=idle|focus|break|overtime|paused|away  ?empty=1
+ * Query params: ?state=idle|focus|break|overtime|paused|away|flow  ?empty=1
+ *
+ * In the console, `window.__locus` changes state on a live page:
+ *   __locus.phase("break")              switch to a scenario
+ *   __locus.timer({ remainingSec: 3 })  patch the timer snapshot
+ *   __locus.settings({ idlePillStyle: "orb" })
+ *   __locus.hover(true)                 what Rust's pill hit-test emits
+ *   __locus.popover(true)               popover shown / hidden
  */
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -140,7 +147,7 @@ const activity: TodayActivitySummary = empty
       ],
     };
 
-function baseSnapshot(): TimerSnapshot {
+function baseSnapshot(name: string = scenario): TimerSnapshot {
   const preset = presets.find((p) => p.isDefault) ?? presets[0];
   const s: TimerSnapshot = {
     phase: "idle",
@@ -173,7 +180,7 @@ function baseSnapshot(): TimerSnapshot {
   };
   const breakAt = new Date(Date.now() + 11 * 60 * 1000);
   const hhmm = `${String(breakAt.getHours()).padStart(2, "0")}:${String(breakAt.getMinutes()).padStart(2, "0")}`;
-  switch (scenario) {
+  switch (name) {
     case "focus":
       return { ...s, phase: "runningFocus", elapsedSec: 840, remainingSec: 660, breakAtLocal: hhmm };
     case "paused":
@@ -184,6 +191,8 @@ function baseSnapshot(): TimerSnapshot {
       return { ...s, phase: "runningBreak", kind: "short_break", plannedSec: 300, elapsedSec: 74, remainingSec: 226, showFeelPrompt: true, lastFinishedSessionId: "s-last" };
     case "away":
       return { ...s, phase: "awayPrompt", elapsedSec: 840, remainingSec: 660, awaySec: 1260 };
+    case "flow":
+      return { ...s, phase: "runningFocus", mode: "free", presetId: "preset_free", presetName: "Flow", plannedSec: null, elapsedSec: 840, remainingSec: null };
     default:
       return s;
   }
@@ -752,5 +761,26 @@ mockIPC(
   },
   { shouldMockEvents: true },
 );
+
+(window as unknown as { __locus: unknown }).__locus = {
+  phase(name: string) {
+    snapshot = baseSnapshot(name);
+    push();
+  },
+  timer(patch: Partial<TimerSnapshot>) {
+    snapshot = { ...snapshot, ...patch };
+    push();
+  },
+  settings(patch: Partial<AppSettings>) {
+    settings = { ...settings, ...patch };
+    void emit("locus:settings-changed", settings);
+  },
+  hover(hovered: boolean) {
+    void emit("locus:pill-hover", hovered);
+  },
+  popover(open: boolean) {
+    void emit("locus:popover-visibility", { open, instant: false });
+  },
+};
 
 console.info(`[locus] browser preview backend active (window "${label}", scenario "${scenario}")`);
