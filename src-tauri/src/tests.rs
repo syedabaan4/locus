@@ -1,6 +1,6 @@
 use crate::db::queries::{
-    classify_window, create_task, delete_session, get_presets, list_app_rules, load_checkpoint,
-    set_session_subjective_feel,
+    classify_window, classify_window_with_url, create_task, delete_session, get_presets,
+    list_app_rules, load_checkpoint, set_session_subjective_feel, upsert_app_rule,
 };
 use crate::db::Database;
 use crate::engine::analytics::{
@@ -539,4 +539,291 @@ fn session_app_override_isolates_from_previous_and_future_sessions() {
         engine.current_activity.as_ref().map(|a| a.classification.as_str()),
         Some("distracting")
     );
+}
+
+#[test]
+fn social_media_and_x_detection_works_across_titles_and_browser_urls() {
+    let db = Database::open_in_memory().unwrap();
+    let rules = list_app_rules(&db).unwrap();
+
+    // X.com on Brave (and other browsers / PWAs) — title-only AND with URL host
+    for title in [
+        "Home / X - Brave",
+        "(3) Notifications / X - Brave",
+        "Elon Musk (@elonmusk) / X - Brave",
+        "Someone on X: \"Check this out...\" - Brave",
+        "X. It’s what’s happening / X - Brave",
+        "Explore / X — Mozilla Firefox",
+        "Home / X",
+    ] {
+        let (name, cls, _) = classify_window(&rules, "brave.exe", title);
+        assert_eq!(cls, "distracting", "expected distracting for title: {title}");
+        assert_eq!(name, "Social Feed", "expected Social Feed for title: {title}");
+    }
+
+    // X.com detected via URL host even before page title loads or when localized
+    let (name_x_url, cls_x_url, _) =
+        classify_window_with_url(&rules, "brave.exe", "Loading... - Brave", Some("x.com"));
+    assert_eq!(cls_x_url, "distracting");
+    assert_eq!(name_x_url, "Social Feed");
+
+    // Other social media via title AND URL host (including titles that omit the brand name)
+    let social_cases: &[(&str, Option<&str>, &str)] = &[
+        ("Reddit - Dive into anything - Brave", None, "Social Feed"),
+        ("r/rust - Brave", None, "Social Feed"),
+        ("Some post : r/programming - Brave", None, "Social Feed"),
+        ("programming - Brave", Some("old.reddit.com"), "Social Feed"),
+        ("Instagram - Brave", None, "Social Feed"),
+        ("Inbox • Chats - Brave", Some("www.instagram.com"), "Social Feed"),
+        ("(2) Facebook - Brave", None, "Social Feed"),
+        ("Messenger - Brave", None, "Social Feed"),
+        ("Chats - Brave", Some("www.messenger.com"), "Social Feed"),
+        ("Threads - Brave", None, "Social Feed"),
+        ("user (@user) • Threads - Brave", None, "Social Feed"),
+        ("Home - Brave", Some("www.threads.net"), "Social Feed"),
+        ("Home - Brave", Some("www.threads.com"), "Social Feed"),
+        ("Home — Bluesky - Brave", None, "Social Feed"),
+        ("Home - Brave", Some("bsky.app"), "Social Feed"),
+        ("Feed | LinkedIn - Brave", None, "Social Feed"),
+        ("Snapchat - Brave", None, "Social Feed"),
+        ("Pinterest - Brave", None, "Social Feed"),
+        ("Tumblr - Brave", None, "Social Feed"),
+        ("Mastodon - Brave", None, "Social Feed"),
+        ("TikTok - Make Your Day - Brave", None, "Video / Stream"),
+        ("xQc | Kick - Brave", None, "Video / Stream"),
+        ("Disney+ | Stream Movies - Brave", None, "Video / Stream"),
+        ("Discord | #general | Server - Brave", Some("discord.com"), "Discord"),
+    ];
+    for (title, host, expected_name) in social_cases {
+        let (name, cls, _) = classify_window_with_url(&rules, "brave.exe", title, *host);
+        assert_eq!(
+            cls, "distracting",
+            "expected distracting for title={title:?} host={host:?}"
+        );
+        assert_eq!(
+            name, *expected_name,
+            "expected {expected_name} for title={title:?} host={host:?}"
+        );
+    }
+
+    // Native Discord keeps its "Discord" label
+    let (disc_name, disc_cls, _) = classify_window(&rules, "discord.exe", "#general - Discord");
+    assert_eq!(disc_name, "Discord");
+    assert_eq!(disc_cls, "distracting");
+
+    // No false positives on unrelated titles containing x / threads / kick
+    for (exe, title, host, expected_cls) in [
+        ("code.exe", "index.tsx - locus - Visual Studio Code", None, "focused"),
+        ("code.exe", "threads.rs - locus - Visual Studio Code", None, "focused"),
+        ("brave.exe", "Mac OS X - Wikipedia - Brave", Some("en.wikipedia.org"), "neutral"),
+        ("brave.exe", "SpaceX - Brave", Some("www.spacex.com"), "neutral"),
+        ("brave.exe", "DirectX 12 - Brave", Some("learn.microsoft.com"), "neutral"),
+        ("brave.exe", "Worker threads | Node.js - Brave", Some("nodejs.org"), "neutral"),
+        (
+            "brave.exe",
+            "Fix twitter oauth bug · Issue #9 · GitHub - Brave",
+            Some("github.com"),
+            "focused",
+        ),
+        (
+            "brave.exe",
+            "kickstart.nvim · GitHub - Brave",
+            Some("github.com"),
+            "focused",
+        ),
+    ] {
+        let (_, cls, _) = classify_window_with_url(&rules, exe, title, host);
+        assert_eq!(
+            cls, expected_cls,
+            "unexpected classification for exe={exe} title={title:?} host={host:?}"
+        );
+    }
+
+    // App-specific custom rule overrides wildcard default even when URL matches wildcard
+    upsert_app_rule(
+        &db,
+        crate::models::AppRule {
+            id: 0,
+            app_exe: "brave.exe".into(),
+            title_pattern: Some(r"MIT 6\.824".into()),
+            display_label: Some("MIT Lectures".into()),
+            classification: "focused".into(),
+            priority: 85,
+        },
+    )
+    .unwrap();
+    let updated_rules = list_app_rules(&db).unwrap();
+    let (mit_name, mit_cls, _) = classify_window_with_url(
+        &updated_rules,
+        "brave.exe",
+        "MIT 6.824 Lecture 1 - YouTube - Brave",
+        Some("www.youtube.com"),
+    );
+    assert_eq!(mit_name, "MIT Lectures");
+    assert_eq!(mit_cls, "focused");
+}
+
+#[test]
+fn timer_tracks_in_browser_tab_switches_from_focused_to_x_com() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    let t0_utc = chrono::Utc::now().timestamp() - 600;
+
+    engine.start_focus(&db, None, None, 1_000, t0_utc).unwrap();
+
+    // Start in Brave on GitHub
+    let c1 = engine.on_foreground_change_with_url(
+        "brave.exe",
+        "Pull Request #10 · GitHub - Brave",
+        Some("github.com"),
+        1_000,
+        t0_utc,
+    );
+    assert!(c1);
+    assert_eq!(
+        engine.current_activity.as_ref().map(|a| (a.app_name.as_str(), a.classification.as_str())),
+        Some(("Dev Tools", "focused"))
+    );
+
+    // Switch tab inside Brave (same exe!) to X.com
+    let c2 = engine.on_foreground_change_with_url(
+        "brave.exe",
+        "Home / X - Brave",
+        Some("x.com"),
+        121_000,
+        t0_utc + 120,
+    );
+    assert!(c2);
+    assert_eq!(
+        engine.current_activity.as_ref().map(|a| (a.app_name.as_str(), a.classification.as_str())),
+        Some(("Social Feed", "distracting"))
+    );
+
+    // Repeating same tab does not churn activity
+    let c3 = engine.on_foreground_change_with_url(
+        "brave.exe",
+        "(1) Home / X - Brave",
+        Some("x.com"),
+        151_000,
+        t0_utc + 150,
+    );
+    assert!(!c3);
+
+    engine.stop_and_commit(&db, 241_000, t0_utc + 240, false).unwrap();
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
+    assert_eq!(daily.app_breakdown.focused_sec, 120);
+    assert_eq!(daily.app_breakdown.distracting_sec, 120);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn browser_url_bar_host_extraction_handles_real_urls_and_rejects_noise() {
+    use crate::platform::windows::browser_url::{extract_host_from_url_bar, is_browser_exe};
+    use crate::platform::windows::watcher::normalize_exe_name;
+
+    assert!(is_browser_exe("helium.exe"));
+    assert!(is_browser_exe("brave.exe"));
+    assert_eq!(
+        normalize_exe_name(
+            "chrome.exe",
+            r"C:\Users\Alice\AppData\Local\imput\Helium\Application\chrome.exe"
+        ),
+        "helium.exe"
+    );
+    assert_eq!(
+        normalize_exe_name(
+            "chrome.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+        ),
+        "chrome.exe"
+    );
+
+    let db = Database::open_in_memory().unwrap();
+    let rules = list_app_rules(&db).unwrap();
+    let (h_name, h_cls, _) =
+        classify_window_with_url(&rules, "helium.exe", "New Tab - Helium", None);
+    assert_eq!(h_name, "Helium");
+    assert_eq!(h_cls, "neutral");
+    let (hx_name, hx_cls, _) =
+        classify_window_with_url(&rules, "helium.exe", "Home / X - Helium", Some("x.com"));
+    assert_eq!(hx_name, "Social Feed");
+    assert_eq!(hx_cls, "distracting");
+
+    assert_eq!(extract_host_from_url_bar("x.com/home"), Some("x.com".into()));
+    assert_eq!(
+        extract_host_from_url_bar("https://X.COM/elonmusk/status/123?s=20"),
+        Some("x.com".into())
+    );
+    assert_eq!(
+        extract_host_from_url_bar("https://www.reddit.com/r/rust/"),
+        Some("www.reddit.com".into())
+    );
+    assert_eq!(
+        extract_host_from_url_bar("http://localhost:1420/dashboard.html"),
+        Some("localhost".into())
+    );
+    assert_eq!(
+        extract_host_from_url_bar("127.0.0.1:8080/api"),
+        Some("127.0.0.1".into())
+    );
+    assert_eq!(extract_host_from_url_bar("brave://settings"), None);
+    assert_eq!(extract_host_from_url_bar("chrome://extensions"), None);
+    assert_eq!(extract_host_from_url_bar("about:blank"), None);
+    assert_eq!(extract_host_from_url_bar("file:///C:/Users/test"), None);
+    assert_eq!(extract_host_from_url_bar("how to center a div"), None);
+    assert_eq!(extract_host_from_url_bar(""), None);
+    assert_eq!(extract_host_from_url_bar("x"), None);
+}
+
+#[test]
+fn migration_v4_upgrades_default_social_rules_without_clobbering_custom_rules() {
+    use rusqlite::Connection;
+
+    let conn = Connection::open_in_memory().unwrap();
+    // Simulate a v3 database with the legacy v1 Social Feed rule + a user-customized Video rule
+    conn.execute_batch(
+        "
+        CREATE TABLE app_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            app_exe TEXT NOT NULL,
+            title_pattern TEXT,
+            display_label TEXT,
+            classification TEXT NOT NULL,
+            priority INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO app_rules (app_exe, title_pattern, display_label, classification, priority)
+        VALUES
+            ('*', '(?i)(twitter|x\\.com|reddit|instagram|facebook|threads)', 'Social Feed', 'distracting', 95),
+            ('*', '(?i)custom-video-only', 'Video / Stream', 'neutral', 95);
+        PRAGMA user_version = 3;
+        ",
+    )
+    .unwrap();
+
+    crate::db::migrations::run_migrations(&conn).unwrap();
+
+    let version: i64 = conn
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 4);
+
+    let social_pat: String = conn
+        .query_row(
+            "SELECT title_pattern FROM app_rules WHERE display_label = 'Social Feed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(social_pat, crate::db::migrations::SOCIAL_FEED_PATTERN_V4);
+
+    // User-customized Video / Stream rule must remain untouched
+    let video_pat: String = conn
+        .query_row(
+            "SELECT title_pattern FROM app_rules WHERE display_label = 'Video / Stream'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(video_pat, "(?i)custom-video-only");
 }

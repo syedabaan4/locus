@@ -9,8 +9,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EnumChildWindows, GetForegroundWindow, GetMessageW, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, TranslateMessage, EVENT_SYSTEM_FOREGROUND, MSG,
-    WINEVENT_OUTOFCONTEXT,
+    GetWindowTextW, GetWindowThreadProcessId, TranslateMessage, CHILDID_SELF,
+    EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, MSG, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT,
 };
 
 #[derive(Debug, Clone)]
@@ -79,6 +79,21 @@ fn window_title(hwnd: HWND) -> String {
     }
 }
 
+/// Helium (imputnet/helium-windows) ships its Chromium binary as `chrome.exe` inside a
+/// `Helium` directory (e.g. `%LOCALAPPDATA%\imput\Helium\Application\chrome.exe`).
+/// Normalize its logical exe name to `"helium.exe"` so it gets its own label, rules, and icon.
+pub fn normalize_exe_name(exe_lower: &str, exe_path: &str) -> String {
+    if exe_lower == "chrome.exe" {
+        let in_helium_dir = exe_path
+            .split(&['\\', '/'][..])
+            .any(|seg| seg.eq_ignore_ascii_case("helium"));
+        if in_helium_dir {
+            return "helium.exe".to_string();
+        }
+    }
+    exe_lower.to_string()
+}
+
 pub fn inspect_hwnd(hwnd: HWND) -> Option<ForegroundChange> {
     if hwnd.is_invalid() {
         return None;
@@ -119,6 +134,8 @@ pub fn inspect_hwnd(hwnd: HWND) -> Option<ForegroundChange> {
             }
         }
 
+        exe_name = normalize_exe_name(&exe_name, &exe_path);
+
         if exe_name.is_empty() {
             return None;
         }
@@ -133,15 +150,27 @@ pub fn inspect_hwnd(hwnd: HWND) -> Option<ForegroundChange> {
     }
 }
 
+pub fn inspect_foreground() -> Option<ForegroundChange> {
+    unsafe { inspect_hwnd(GetForegroundWindow()) }
+}
+
 unsafe extern "system" fn win_event_proc(
     _hook: HWINEVENTHOOK,
-    _event: u32,
+    event: u32,
     hwnd: HWND,
-    _id_object: i32,
-    _id_child: i32,
+    id_object: i32,
+    id_child: i32,
     _id_event_thread: u32,
     _dwms_event_time: u32,
 ) {
+    if event == EVENT_OBJECT_NAMECHANGE {
+        if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 {
+            return;
+        }
+        if hwnd.is_invalid() || hwnd != GetForegroundWindow() {
+            return;
+        }
+    }
     if let Some(change) = inspect_hwnd(hwnd) {
         if let Some(tx) = WATCHER_TX.get() {
             let _ = tx.send(change);
@@ -158,9 +187,18 @@ pub fn spawn_foreground_watcher(tx: Sender<ForegroundChange>) {
             if let Some(initial) = inspect_hwnd(fg) {
                 let _ = tx.send(initial);
             }
-            let _hook = SetWinEventHook(
+            let _fg_hook = SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND,
                 EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(win_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
+            let _name_hook = SetWinEventHook(
+                EVENT_OBJECT_NAMECHANGE,
+                EVENT_OBJECT_NAMECHANGE,
                 None,
                 Some(win_event_proc),
                 0,

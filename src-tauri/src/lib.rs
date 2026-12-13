@@ -27,7 +27,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 use tauri_plugin_notification::NotificationExt;
 
 #[cfg(target_os = "windows")]
-use crate::platform::windows::{fullscreen, icons, overlay, power, watcher};
+use crate::platform::windows::{browser_url, fullscreen, icons, overlay, power, watcher};
 
 fn epoch_ms() -> u64 {
     SystemTime::now()
@@ -361,7 +361,7 @@ pub fn run() {
 
             // Spawn Windows Power + Foreground Watcher + 1 Hz Timer Loop
             #[cfg(target_os = "windows")]
-            {
+            let tick_fg_tx = {
                 let (power_tx, power_rx) = mpsc::channel();
                 power::spawn_power_monitor(power_tx);
 
@@ -409,7 +409,7 @@ pub fn run() {
                     .ok();
 
                 let (fg_tx, fg_rx) = mpsc::channel();
-                watcher::spawn_foreground_watcher(fg_tx);
+                watcher::spawn_foreground_watcher(fg_tx.clone());
 
                 let fg_app = app.handle().clone();
                 let fg_state = app_state.clone();
@@ -417,30 +417,77 @@ pub fn run() {
                     .name("locus-fg-handler".to_string())
                     .spawn(move || {
                         let icon_dir = fg_state.db.icon_cache_dir();
+                        let url_reader = browser_url::BrowserUrlReader::new();
+                        let mut last_url_lookup: Option<(isize, String, String, Option<String>)> =
+                            None;
                         while let Ok(change) = fg_rx.recv() {
+                            if change.app_exe == "locus.exe" {
+                                continue;
+                            }
+                            let tracking_active = fg_state
+                                .timer
+                                .lock()
+                                .ok()
+                                .map(|g| {
+                                    g.settings.app_tracking_enabled
+                                        && matches!(
+                                            g.phase,
+                                            TimerPhase::RunningFocus | TimerPhase::OvertimeFocus
+                                        )
+                                })
+                                .unwrap_or(false);
+                            if !tracking_active {
+                                continue;
+                            }
+
                             let _ = icons::ensure_exe_icon_cached(
                                 &change.app_exe,
                                 &change.exe_path,
                                 &icon_dir,
                             );
+
+                            let url_host = if browser_url::is_browser_exe(&change.app_exe) {
+                                let cached = last_url_lookup.as_ref().and_then(|(h, exe, t, host)| {
+                                    if *h == change.hwnd
+                                        && exe == &change.app_exe
+                                        && t == &change.title
+                                    {
+                                        host.clone()
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if cached.is_some() {
+                                    cached
+                                } else {
+                                    let host = url_reader.read_host(change.hwnd, &change.app_exe);
+                                    last_url_lookup = Some((
+                                        change.hwnd,
+                                        change.app_exe.clone(),
+                                        change.title.clone(),
+                                        host.clone(),
+                                    ));
+                                    host
+                                }
+                            } else {
+                                None
+                            };
+
                             let now_u = fg_state.now_unbiased_ms();
                             let now_utc = fg_state.now_utc();
                             let changed = if let Ok(mut g) = fg_state.timer.lock() {
-                                let was_running = matches!(
-                                    g.phase,
-                                    TimerPhase::RunningFocus | TimerPhase::OvertimeFocus
-                                );
-                                g.on_foreground_change(
+                                g.on_foreground_change_with_url(
                                     &change.app_exe,
                                     &change.title,
+                                    url_host.as_deref(),
                                     now_u,
                                     now_utc,
-                                );
-                                was_running
+                                )
                             } else {
                                 false
                             };
                             if changed {
+                                fg_state.emit_snapshot(&fg_app);
                                 let _ = fg_app.emit("locus:activity-changed", ());
                             }
                         }
@@ -527,7 +574,9 @@ pub fn run() {
                         }
                     })
                     .ok();
-            }
+
+                fg_tx
+            };
 
             // 1 Hz ticker thread
             let tick_app = app.handle().clone();
@@ -536,12 +585,49 @@ pub fn run() {
                 .name("locus-timer-ticker".to_string())
                 .spawn(move || {
                     let mut tick_count: u64 = 0;
+                    #[cfg(target_os = "windows")]
+                    let mut last_polled_fg: Option<(isize, String, String)> = None;
                     loop {
                         std::thread::sleep(Duration::from_secs(1));
                         tick_count += 1;
 
                         let now_u = tick_state.now_unbiased_ms();
                         let now_utc = tick_state.now_utc();
+
+                        // Fallback foreground/title poll during active focus:
+                        // captures sessions started via hotkey and browsers that skip NAMECHANGE.
+                        #[cfg(target_os = "windows")]
+                        {
+                            let (tracking_active, needs_initial) = tick_state
+                                .timer
+                                .lock()
+                                .ok()
+                                .map(|g| {
+                                    (
+                                        g.settings.app_tracking_enabled
+                                            && matches!(
+                                                g.phase,
+                                                TimerPhase::RunningFocus
+                                                    | TimerPhase::OvertimeFocus
+                                            ),
+                                        g.current_activity.is_none(),
+                                    )
+                                })
+                                .unwrap_or((false, false));
+                            if tracking_active {
+                                if let Some(fg) = watcher::inspect_foreground() {
+                                    if fg.app_exe != "locus.exe" {
+                                        let key = (fg.hwnd, fg.app_exe.clone(), fg.title.clone());
+                                        if needs_initial || last_polled_fg.as_ref() != Some(&key) {
+                                            last_polled_fg = Some(key);
+                                            let _ = tick_fg_tx.send(fg);
+                                        }
+                                    }
+                                }
+                            } else {
+                                last_polled_fg = None;
+                            }
+                        }
 
                         #[cfg(target_os = "windows")]
                         let idle_ms = if tick_count % 5 == 0 {

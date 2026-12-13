@@ -1520,32 +1520,86 @@ pub fn classify_window(
     app_exe: &str,
     window_title: &str,
 ) -> (String, String, Option<String>) {
+    classify_window_with_url(rules, app_exe, window_title, None)
+}
+
+pub fn classify_window_with_url(
+    rules: &[AppRule],
+    app_exe: &str,
+    window_title: &str,
+    url_host: Option<&str>,
+) -> (String, String, Option<String>) {
     let exe_lower = app_exe.trim().to_lowercase();
+    let host_clean = url_host.map(str::trim).filter(|s| !s.is_empty());
     let mut sorted: Vec<&AppRule> = rules.iter().collect();
     sorted.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
 
-    for rule in sorted {
+    let match_pattern = |rule: &AppRule, target: &str| -> Option<(String, String, Option<String>)> {
+        let pat = rule.title_pattern.as_deref()?;
+        if pat.is_empty() {
+            return None;
+        }
+        let re = Regex::new(pat).ok()?;
+        let m = re.find(target)?;
+        let label = rule
+            .display_label
+            .clone()
+            .unwrap_or_else(|| pretty_exe_name(&exe_lower));
+        Some((
+            label,
+            rule.classification.clone(),
+            Some(m.as_str().to_string()),
+        ))
+    };
+
+    // 1. App-specific pattern rules (highest specificity: explicit exe + title/site pattern)
+    for rule in &sorted {
+        if rule.app_exe != exe_lower {
+            continue;
+        }
+        if rule.title_pattern.as_deref().unwrap_or("").is_empty() {
+            continue;
+        }
+        if let Some(host) = host_clean {
+            if let Some(res) = match_pattern(rule, host) {
+                return res;
+            }
+        }
+        if let Some(res) = match_pattern(rule, window_title) {
+            return res;
+        }
+    }
+
+    // 2. Wildcard pattern rules matched against the active browser URL host first
+    if let Some(host) = host_clean {
+        for rule in &sorted {
+            if rule.app_exe != "*" {
+                continue;
+            }
+            if let Some(res) = match_pattern(rule, host) {
+                return res;
+            }
+        }
+    }
+
+    // 3. Wildcard pattern rules matched against the window title
+    for rule in &sorted {
+        if rule.app_exe != "*" {
+            continue;
+        }
+        if let Some(res) = match_pattern(rule, window_title) {
+            return res;
+        }
+    }
+
+    // 4. Exe-level fallback rules without a pattern
+    for rule in &sorted {
         let exe_matches = rule.app_exe == "*" || rule.app_exe == exe_lower;
         if !exe_matches {
             continue;
         }
-        if let Some(ref pat) = rule.title_pattern {
-            if !pat.is_empty() {
-                if let Ok(re) = Regex::new(pat) {
-                    if let Some(m) = re.find(window_title) {
-                        let label = rule
-                            .display_label
-                            .clone()
-                            .unwrap_or_else(|| pretty_exe_name(&exe_lower));
-                        return (
-                            label,
-                            rule.classification.clone(),
-                            Some(m.as_str().to_string()),
-                        );
-                    }
-                }
-                continue;
-            }
+        if !rule.title_pattern.as_deref().unwrap_or("").is_empty() {
+            continue;
         }
         let label = rule
             .display_label

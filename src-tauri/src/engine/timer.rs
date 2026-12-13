@@ -1,7 +1,7 @@
 use crate::db::queries::{
-    classify_window, clear_checkpoint, commit_session_tx, get_default_preset, get_preset_by_id,
-    get_settings, get_task_by_id, get_today_focus_sec, list_app_rules, load_checkpoint,
-    local_date_parts, save_checkpoint,
+    classify_window_with_url, clear_checkpoint, commit_session_tx, get_default_preset,
+    get_preset_by_id, get_settings, get_task_by_id, get_today_focus_sec, list_app_rules,
+    load_checkpoint, local_date_parts, save_checkpoint,
 };
 use crate::db::Database;
 use crate::engine::analytics::compute_session_stats;
@@ -1124,24 +1124,35 @@ impl TimerEngine {
         window_title: &str,
         now_unbiased_ms: u64,
         now_utc: i64,
-    ) {
+    ) -> bool {
+        self.on_foreground_change_with_url(app_exe, window_title, None, now_unbiased_ms, now_utc)
+    }
+
+    pub fn on_foreground_change_with_url(
+        &mut self,
+        app_exe: &str,
+        window_title: &str,
+        url_host: Option<&str>,
+        now_unbiased_ms: u64,
+        now_utc: i64,
+    ) -> bool {
         if !self.settings.app_tracking_enabled {
-            return;
+            return false;
         }
         if !matches!(
             self.phase,
             TimerPhase::RunningFocus | TimerPhase::OvertimeFocus
         ) {
-            return;
+            return false;
         }
         let exe_lower = app_exe.trim().to_lowercase();
         // Ignore Locus itself so clicking the HUD/popover never pollutes activity logs
         if exe_lower == "locus.exe" {
-            return;
+            return false;
         }
 
         let (app_name, mut classification, matched_hint) =
-            classify_window(&self.rules, &exe_lower, window_title);
+            classify_window_with_url(&self.rules, &exe_lower, window_title, url_host);
         if let Some(overridden) = self
             .session_overrides
             .get(&(exe_lower.clone(), app_name.clone()))
@@ -1159,7 +1170,7 @@ impl TimerEngine {
                 && curr.app_name == app_name
                 && curr.classification == classification
             {
-                return;
+                return false;
             }
         }
 
@@ -1172,6 +1183,7 @@ impl TimerEngine {
             started_at_utc: now_utc,
             started_unbiased_ms: now_unbiased_ms,
         });
+        true
     }
 
     pub fn live_activity_events(&self, now_unbiased_ms: u64) -> Vec<ActivityEventRecord> {

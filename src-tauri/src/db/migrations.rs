@@ -1,6 +1,13 @@
 use rusqlite::{params, Connection};
 
-const LATEST_VERSION: i64 = 3;
+const LATEST_VERSION: i64 = 4;
+
+const OLD_SOCIAL_FEED_PATTERN_V1: &str = r"(?i)(twitter|x\.com|reddit|instagram|facebook|threads)";
+const OLD_VIDEO_STREAM_PATTERN_V1: &str = r"(?i)\b(youtube|netflix|twitch|tiktok)\b";
+
+pub const SOCIAL_FEED_PATTERN_V4: &str = r"(?i)\b(twitter|x\.com|reddit|redd\.it|instagram|facebook|fb\.com|messenger\.com|threads\.(?:net|com)|bluesky|bsky\.app|linkedin|snapchat|pinterest|tumblr|mastodon|9gag|4chan|imgur|quora|weibo|vk\.com)\b|(?-i:\s/\sX(?:\s*[-—–|]|$)|\bon\s+X:|\bX Pro(?:\s*[-—–|]|$)|^X\.\s+It['’]s what['’]s happening|(?:^|[•|—–-]\s*|\(\d+\)\s*)Threads(?:\s*[-—–|•]|$)|(?:^|\(\d+\)\s*)Messenger(?:\s*[-—–|]|$))|(?:^|[\s:•|—–])r/[A-Za-z0-9_]{2,}\b";
+pub const VIDEO_STREAM_PATTERN_V4: &str = r"(?i)\b(youtube|youtu\.be|netflix|twitch|tiktok|kick\.com|disneyplus|hulu|primevideo|prime video|crunchyroll|hbomax|rumble\.com|bilibili|dailymotion)\b|\bdisney\+|(?-i:\|\s*Kick(?:\s*[-—–|]|$))";
+pub const DISCORD_WEB_PATTERN_V4: &str = r"(?i)\bdiscord\.com\b|\bdiscord\s*\|";
 
 pub fn run_migrations(conn: &Connection) -> Result<(), String> {
     let current_version: i64 = conn
@@ -22,8 +29,75 @@ pub fn run_migrations(conn: &Connection) -> Result<(), String> {
 
     if current_version < 3 {
         migrate_v3(conn)?;
+        conn.execute("PRAGMA user_version = 3;", [])
+            .map_err(|e| format!("Failed updating user_version: {e}"))?;
+    }
+
+    if current_version < 4 {
+        migrate_v4(conn)?;
         conn.execute(&format!("PRAGMA user_version = {LATEST_VERSION};"), [])
             .map_err(|e| format!("Failed updating user_version: {e}"))?;
+    }
+
+    Ok(())
+}
+
+fn migrate_v4(conn: &Connection) -> Result<(), String> {
+    // Upgrade unmodified v1 default Social Feed & Video / Stream regexes to cover X.com titles
+    // ("Home / X - Brave"), subreddit titles ("r/rust"), and broader social / streaming sites.
+    conn.execute(
+        "
+        UPDATE app_rules
+        SET title_pattern = ?1
+        WHERE app_exe = '*'
+          AND display_label = 'Social Feed'
+          AND title_pattern = ?2
+        ",
+        params![SOCIAL_FEED_PATTERN_V4, OLD_SOCIAL_FEED_PATTERN_V1],
+    )
+    .map_err(|e| format!("Failed updating Social Feed rule in v4 migration: {e}"))?;
+
+    conn.execute(
+        "
+        UPDATE app_rules
+        SET title_pattern = ?1
+        WHERE app_exe = '*'
+          AND display_label = 'Video / Stream'
+          AND title_pattern = ?2
+        ",
+        params![VIDEO_STREAM_PATTERN_V4, OLD_VIDEO_STREAM_PATTERN_V1],
+    )
+    .map_err(|e| format!("Failed updating Video / Stream rule in v4 migration: {e}"))?;
+
+    conn.execute(
+        "
+        INSERT INTO app_rules (app_exe, title_pattern, display_label, classification, priority)
+        SELECT '*', ?1, 'Discord', 'distracting', 95
+        WHERE NOT EXISTS (
+            SELECT 1 FROM app_rules WHERE app_exe = '*' AND display_label = 'Discord'
+        )
+        ",
+        params![DISCORD_WEB_PATTERN_V4],
+    )
+    .map_err(|e| format!("Failed adding Discord web rule in v4 migration: {e}"))?;
+
+    for (exe, label) in [
+        ("helium.exe", "Helium"),
+        ("opera.exe", "Opera"),
+        ("vivaldi.exe", "Vivaldi"),
+        ("zen.exe", "Zen"),
+    ] {
+        conn.execute(
+            "
+            INSERT INTO app_rules (app_exe, title_pattern, display_label, classification, priority)
+            SELECT ?1, NULL, ?2, 'neutral', 10
+            WHERE NOT EXISTS (
+                SELECT 1 FROM app_rules WHERE app_exe = ?1 AND title_pattern IS NULL
+            )
+            ",
+            params![exe, label],
+        )
+        .map_err(|e| format!("Failed adding browser fallback rule {exe} in v4 migration: {e}"))?;
     }
 
     Ok(())

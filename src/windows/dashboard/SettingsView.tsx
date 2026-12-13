@@ -806,11 +806,11 @@ function RulesPanel({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="rule-pattern">
-                Window title <span className="font-normal text-muted-foreground">(optional)</span>
+                Title or site <span className="font-normal text-muted-foreground">(optional)</span>
               </Label>
               <Input
                 id="rule-pattern"
-                placeholder="YouTube|Reddit"
+                placeholder="YouTube|x.com"
                 value={pattern}
                 onChange={(e) => {
                   setPattern(e.target.value);
@@ -876,7 +876,7 @@ function RulesPanel({
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="pl-4">App</TableHead>
-                  <TableHead>Window title</TableHead>
+                  <TableHead>Title or site</TableHead>
                   <TableHead>Counts as</TableHead>
                   <TableHead className="w-12" />
                 </TableRow>
