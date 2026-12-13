@@ -17,6 +17,7 @@
   --radius: 0.75rem;
 
   --background: oklch(0.145 0.004 275);
+  --hud-surface: oklch(0.13 0.004 275);
   --foreground: oklch(0.97 0.002 275);
   --card: oklch(0.178 0.004 275);
   --card-foreground: oklch(0.97 0.002 275);
@@ -173,11 +174,11 @@
 /* ── Popover HUD ─────────────────────────────────────────────────────────── */
 
 .hud-surface {
-  background: oklch(0.175 0.005 275);
-  border: 1px solid oklch(1 0 0 / 10%);
+  background: var(--hud-surface);
   box-shadow:
-    0 0 0 1px oklch(0 0 0 / 35%),
-    0 16px 32px -12px oklch(0 0 0 / 60%);
+    inset 0 0 0 1px oklch(1 0 0 / 6%),
+    0 2px 5px oklch(0 0 0 / 26%),
+    0 8px 14px -3px oklch(0 0 0 / 34%);
 }
 
 /* Keep Sonner toasts anchored inside the 400x528 popover card at all viewport widths
@@ -258,8 +259,10 @@
 /* ── Floating pill ───────────────────────────────────────────────────────── */
 
 .pill-island {
-  background: oklch(0.13 0.004 275);
-  box-shadow: 0 2px 8px oklch(0 0 0 / 45%);
+  background: var(--hud-surface);
+  box-shadow:
+    0 1px 2px oklch(0 0 0 / 28%),
+    0 4px 10px -2px oklch(0 0 0 / 26%);
 }
 
 /* ── Scrollbars ──────────────────────────────────────────────────────────── */
