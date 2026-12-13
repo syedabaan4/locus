@@ -1,0 +1,45 @@
+@import "tailwindcss";
+@import "uniwind";
+
+/*
+ * Locus design tokens, mirrored from the desktop app (src/styles/theme.css).
+ * Dark-only: graphite neutrals and a monochrome primary. Colour carries meaning only:
+ * focus (green), break (blue), overtime (amber), distract (red).
+ */
+@theme {
+  --font-sans: Geist;
+  --font-mono: GeistMono;
+
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-2xl: 20px;
+
+  --color-background: oklch(0.145 0.004 275);
+  --color-foreground: oklch(0.97 0.002 275);
+  --color-card: oklch(0.178 0.004 275);
+  --color-card-foreground: oklch(0.97 0.002 275);
+  --color-popover: oklch(0.2 0.005 275);
+  --color-popover-foreground: oklch(0.97 0.002 275);
+  --color-primary: oklch(0.97 0.002 275);
+  --color-primary-foreground: oklch(0.18 0.004 275);
+  --color-secondary: oklch(0.245 0.005 275);
+  --color-secondary-foreground: oklch(0.97 0.002 275);
+  --color-muted: oklch(0.235 0.005 275);
+  --color-muted-foreground: oklch(0.7 0.01 275);
+  --color-accent: oklch(0.255 0.006 275);
+  --color-accent-foreground: oklch(0.97 0.002 275);
+  --color-destructive: oklch(0.69 0.19 22);
+  --color-border: oklch(1 0 0 / 8%);
+  --color-input: oklch(1 0 0 / 11%);
+  --color-ring: oklch(0.7 0.012 275);
+
+  --color-focus: oklch(0.79 0.15 163);
+  --color-break: oklch(0.79 0.11 230);
+  --color-overtime: oklch(0.84 0.14 80);
+  --color-free: oklch(0.79 0.15 163);
+  --color-distract: oklch(0.71 0.17 22);
+
+  --color-sidebar: oklch(0.163 0.004 275);
+}

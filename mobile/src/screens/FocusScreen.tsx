@@ -1,0 +1,645 @@
+import { useMemo, useState } from "react";
+import { Image, Pressable, useWindowDimensions, View } from "react-native";
+import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
+import {
+  Check,
+  ChevronDown,
+  Coffee,
+  Eye,
+  EyeOff,
+  Minus,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  SkipForward,
+  Square,
+  Target,
+  Trash2,
+} from "lucide-react-native";
+import { CLASSIFICATION_DOT, CLASSIFICATION_LABEL, CLASSIFICATIONS } from "@/components/locus/classification";
+import { RollingDigits } from "@/components/locus/rolling-digits";
+import { Screen } from "@/components/locus/screen";
+import { Sheet, SheetLabel, SheetOption } from "@/components/locus/sheet";
+import { SplitBar } from "@/components/locus/split-bar";
+import { StateEmpty } from "@/components/locus/state-empty";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
+import { Text } from "@/components/ui/text";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { BUILTIN_PRESET_IDS } from "@/db/queries";
+import { formatClock, formatDuration } from "@/format";
+import { cn } from "@/lib/utils";
+import { useNowSec } from "@/lib/use-now";
+import { useShallow } from "zustand/react/shallow";
+import { useLocusStore } from "@/store/useLocusStore";
+import { useToastStore } from "@/store/useToastStore";
+import type { AppBreakdownItem, Preset } from "@/types";
+
+function presetDetail(p: Preset) {
+  return p.mode === "free"
+    ? "Open-ended, no breaks"
+    : `${Math.round(p.focusSec / 60)}m focus · ${Math.round(p.shortBreakSec / 60)}m break`;
+}
+
+export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }) {
+  const {
+    presets,
+    tasks,
+    settings,
+    phase,
+    kind,
+    presetId,
+    roundIndex,
+    roundsBeforeLong,
+    activeTaskId,
+    plannedSec,
+    elapsedSec,
+    remainingSec,
+    overtimeSec,
+    todayFocusSecCached,
+    lastFinishedSessionId,
+    feelPromptUntilUtc,
+    todayActivity,
+    sessionActivity,
+    startFocus,
+    togglePause,
+    stopTimer,
+    discardSession,
+    startBreakNow,
+    skipBreak,
+    selectPreset,
+    setRounds,
+    setActiveTask,
+    submitFeel,
+    saveCustomPreset,
+    removeCustomPreset,
+    reclassifyApp,
+    updateSettings,
+  } = useLocusStore(
+    useShallow((s) => ({ presets: s.presets, tasks: s.tasks, settings: s.settings, phase: s.phase, kind: s.kind, presetId: s.presetId, roundIndex: s.roundIndex, roundsBeforeLong: s.roundsBeforeLong, activeTaskId: s.activeTaskId, plannedSec: s.plannedSec, elapsedSec: s.elapsedSec, remainingSec: s.remainingSec, overtimeSec: s.overtimeSec, todayFocusSecCached: s.todayFocusSecCached, lastFinishedSessionId: s.lastFinishedSessionId, feelPromptUntilUtc: s.feelPromptUntilUtc, todayActivity: s.todayActivity, sessionActivity: s.sessionActivity, startFocus: s.startFocus, togglePause: s.togglePause, stopTimer: s.stopTimer, discardSession: s.discardSession, startBreakNow: s.startBreakNow, skipBreak: s.skipBreak, selectPreset: s.selectPreset, setRounds: s.setRounds, setActiveTask: s.setActiveTask, submitFeel: s.submitFeel, saveCustomPreset: s.saveCustomPreset, removeCustomPreset: s.removeCustomPreset, reclassifyApp: s.reclassifyApp, updateSettings: s.updateSettings })),
+  );
+  const { width } = useWindowDimensions();
+
+  const [cadenceOpen, setCadenceOpen] = useState(false);
+  const [creatingCustom, setCreatingCustom] = useState(false);
+  const [customName, setCustomName] = useState("");
+  const [customFocusMin, setCustomFocusMin] = useState("45");
+  const [customBreakMin, setCustomBreakMin] = useState("10");
+  const [taskPickerOpen, setTaskPickerOpen] = useState(false);
+  const [activityScope, setActivityScope] = useState<"session" | "today">("session");
+  const [reclassifyTarget, setReclassifyTarget] = useState<AppBreakdownItem | null>(null);
+
+  const preset = presets.find((p) => p.id === presetId) ?? presets[0];
+  const activeTask = tasks.find((t) => t.id === activeTaskId);
+  const openTasks = useMemo(() => tasks.filter((t) => t.status === "today" || t.status === "backlog"), [tasks]);
+
+  const isIdle = phase === "idle";
+  const isOvertime = phase === "overtimeFocus";
+  const isPaused = phase === "paused";
+  const isBreak = phase === "runningBreak" || (kind !== "focus" && isPaused);
+  const isFree = preset?.mode === "free";
+  const isFocusSession = !isIdle && !isBreak;
+  const compactControls = isOvertime || (isBreak && !isPaused);
+
+  const shownSeconds = isOvertime ? overtimeSec : remainingSec != null ? remainingSec : elapsedSec;
+  const { mins, secs } = formatClock(shownSeconds);
+
+  const digitColor = isOvertime
+    ? "text-overtime"
+    : isBreak
+      ? "text-break"
+      : isPaused
+        ? "text-muted-foreground"
+        : isFree && !isIdle
+          ? "text-focus"
+          : "text-foreground";
+
+  const liveTodayFocus = todayFocusSecCached + (kind === "focus" && !isIdle ? elapsedSec + overtimeSec : 0);
+  const meta = isOvertime
+    ? "Overtime"
+    : isBreak
+      ? kind === "long_break"
+        ? "Long break"
+        : "Short break"
+      : isPaused
+        ? "Paused"
+        : liveTodayFocus > 0
+          ? `${formatDuration(liveTodayFocus)} today`
+          : "";
+
+  const roundProgress = isIdle || isBreak || !plannedSec ? 0 : Math.min(1, elapsedSec / Math.max(1, plannedSec));
+  const nowUtc = useNowSec(5_000);
+  const showFeel =
+    feelPromptUntilUtc != null && nowUtc <= feelPromptUntilUtc && lastFinishedSessionId != null;
+
+  const showingSession = isFocusSession && activityScope === "session";
+  const shownActivity = showingSession ? sessionActivity : todayActivity;
+  const total = shownActivity.totalTrackedSec;
+  const trackingOn = settings.appTrackingEnabled;
+
+  // Fit the clock and its controls on one row, as in the desktop panel
+  const clockSize = Math.max(44, Math.min(64, Math.round((width - 40 - 170) / 3.05)));
+  const controlsKey = isIdle ? "idle" : isOvertime ? "overtime" : isBreak && !isPaused ? "break" : "running";
+
+  const handleSaveCustom = () => {
+    const fMin = Math.max(1, Math.min(180, parseInt(customFocusMin, 10) || 45));
+    const bMin = Math.max(1, Math.min(60, parseInt(customBreakMin, 10) || 10));
+    saveCustomPreset({
+      id: "",
+      name: customName.trim() || `${fMin} / ${bMin}`,
+      mode: "pomodoro",
+      focusSec: fMin * 60,
+      shortBreakSec: bMin * 60,
+      longBreakSec: Math.min(60, bMin * 2) * 60,
+      roundsBeforeLong: 4,
+      allowOvertime: true,
+      isDefault: false,
+      sortOrder: presets.length + 1,
+    });
+    setCreatingCustom(false);
+    setCustomName("");
+    setCadenceOpen(false);
+  };
+
+  const closeCadence = () => {
+    setCadenceOpen(false);
+    setCreatingCustom(false);
+  };
+
+  return (
+    <Screen className="gap-0">
+      {/* Header: cadence menu */}
+      <View className="flex-row items-center justify-between">
+        <Button variant="ghost" size="sm" className="-ml-3" disabled={!isIdle} onPress={() => setCadenceOpen(true)}>
+          <Text className="text-[15px] font-medium">{preset?.mode === "free" ? "Flow" : (preset?.name ?? "Classic 25 / 5")}</Text>
+          {isIdle && <Icon as={ChevronDown} className="size-4 text-muted-foreground" />}
+        </Button>
+        {preset?.mode === "pomodoro" && !isIdle && (
+          <Text className="text-[13px] text-muted-foreground tabular-nums">
+            Round {Math.min(roundIndex, roundsBeforeLong)} of {roundsBeforeLong}
+          </Text>
+        )}
+      </View>
+
+      {/* Hero timer */}
+      <View className="pt-4 pb-5">
+        <View className="flex-row items-center justify-between gap-3">
+          <View className="flex-row items-baseline">
+            {isOvertime && (
+              <Text className={cn("mr-0.5 font-semibold", digitColor)} style={{ fontSize: clockSize * 0.55 }}>
+                +
+              </Text>
+            )}
+            <RollingDigits value={mins} size={clockSize} className={digitColor} />
+            <Text
+              className={cn("font-semibold opacity-35", digitColor)}
+              style={{ fontSize: clockSize, lineHeight: Math.round(clockSize * 1.08) }}
+            >
+              :
+            </Text>
+            <RollingDigits value={secs} size={clockSize} className={digitColor} />
+          </View>
+
+          <Animated.View
+            key={controlsKey}
+            entering={FadeIn.duration(180)}
+            exiting={FadeOut.duration(120)}
+            className={cn("flex-row items-center", compactControls ? "gap-1.5" : "gap-2")}
+          >
+            {isIdle ? (
+              <Button size="lg" className="rounded-full px-5" onPress={() => startFocus()}>
+                <Icon as={Play} className="size-4" fill="currentColor" />
+                <Text>Start focus</Text>
+              </Button>
+            ) : (
+              <>
+                {isOvertime ? (
+                  <Button className="rounded-full bg-overtime px-3.5 active:bg-overtime/85" onPress={startBreakNow}>
+                    <Icon as={Coffee} className="size-4 text-black" />
+                    <Text className="text-black">Start break</Text>
+                  </Button>
+                ) : isBreak && !isPaused ? (
+                  <Button variant="secondary" className="rounded-full px-3.5" onPress={skipBreak}>
+                    <Icon as={SkipForward} className="size-4" />
+                    <Text>Skip</Text>
+                  </Button>
+                ) : (
+                  <Button
+                    size="icon-lg"
+                    variant={isPaused ? "default" : "secondary"}
+                    className="rounded-full"
+                    accessibilityLabel={isPaused ? "Resume" : "Pause"}
+                    onPress={togglePause}
+                  >
+                    {isPaused ? (
+                      <Icon as={Play} className="size-5" fill="currentColor" />
+                    ) : (
+                      <Icon as={Pause} className="size-5" fill="currentColor" />
+                    )}
+                  </Button>
+                )}
+                <Button
+                  size={compactControls ? "icon" : "icon-lg"}
+                  variant="secondary"
+                  className="rounded-full"
+                  accessibilityLabel="Stop and save session"
+                  onPress={stopTimer}
+                >
+                  <Icon as={Square} className="size-3.5" fill="currentColor" />
+                </Button>
+                <Button
+                  size={compactControls ? "icon" : "icon-lg"}
+                  variant="ghost"
+                  className="rounded-full active:bg-destructive/15"
+                  accessibilityLabel="Discard session"
+                  onPress={discardSession}
+                >
+                  <Icon as={Trash2} className="size-[18px] text-muted-foreground" />
+                </Button>
+              </>
+            )}
+          </Animated.View>
+        </View>
+
+        {preset?.mode === "pomodoro" && (
+          <View className="mt-5 flex-row items-center gap-2.5">
+            <View className="flex-1 flex-row gap-1.5">
+              {Array.from({ length: roundsBeforeLong }).map((_, i) => {
+                const n = i + 1;
+                const fill = n < roundIndex ? 1 : n === roundIndex ? (isOvertime ? 1 : roundProgress) : 0;
+                return (
+                  <View key={i} className="h-1.5 flex-1 overflow-hidden rounded-full bg-foreground/10">
+                    <View
+                      className={cn(
+                        "h-full rounded-full",
+                        n === roundIndex && isOvertime
+                          ? "bg-overtime"
+                          : n === roundIndex && !isIdle
+                            ? "bg-focus"
+                            : "bg-foreground/70",
+                      )}
+                      style={{ width: `${Math.round(fill * 100)}%` }}
+                    />
+                  </View>
+                );
+              })}
+            </View>
+            <View className="flex-row items-center gap-0.5">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                accessibilityLabel="Decrease rounds"
+                disabled={roundsBeforeLong <= 2}
+                onPress={() => setRounds(roundsBeforeLong - 1)}
+              >
+                <Icon as={Minus} className="size-3.5 text-muted-foreground" />
+              </Button>
+              <Text className="min-w-4 text-center text-xs text-muted-foreground tabular-nums">{roundsBeforeLong}</Text>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                accessibilityLabel="Increase rounds"
+                disabled={roundsBeforeLong >= 12}
+                onPress={() => setRounds(roundsBeforeLong + 1)}
+              >
+                <Icon as={Plus} className="size-3.5 text-muted-foreground" />
+              </Button>
+            </View>
+          </View>
+        )}
+
+        <View className="mt-4 flex-row items-center justify-between gap-3">
+          <Pressable
+            className="min-h-8 min-w-0 flex-1 flex-row items-center gap-1.5 active:opacity-70"
+            onPress={() => (openTasks.length > 0 ? setTaskPickerOpen(true) : onNavigateTasks())}
+            accessibilityLabel="Link a task"
+          >
+            <Icon as={Target} className="size-3.5 text-muted-foreground" />
+            <Text className={cn("shrink text-[13px]", activeTask ? "text-foreground" : "text-muted-foreground")} numberOfLines={1}>
+              {activeTask ? activeTask.title : "No task linked"}
+            </Text>
+          </Pressable>
+          {meta ? <Text className="text-[13px] text-muted-foreground tabular-nums">{meta}</Text> : null}
+        </View>
+      </View>
+
+      {/* Feel prompt */}
+      {showFeel && (
+        <Animated.View entering={FadeIn.duration(200)} className="mb-5 gap-3 rounded-xl border border-border bg-card p-4">
+          <Text className="text-sm font-medium">How did that session feel?</Text>
+          <View className="flex-row gap-2">
+            {(
+              [
+                [3, "Flow"],
+                [2, "Steady"],
+                [1, "Scattered"],
+              ] as const
+            ).map(([val, label]) => (
+              <Button key={val} size="sm" variant="secondary" className="flex-1" onPress={() => submitFeel(val)}>
+                <Text>{label}</Text>
+              </Button>
+            ))}
+          </View>
+        </Animated.View>
+      )}
+
+      {/* Activity (the desktop panel's Today tab) */}
+      <View className="gap-4 border-t border-border pt-5">
+        <View className="flex-row items-start justify-between gap-3">
+          <View className="flex-1">
+            {total > 0 ? (
+              <Text className="text-xl font-semibold tracking-tight tabular-nums">
+                {Math.round(shownActivity.focusedPct)}%<Text className="text-base font-normal text-muted-foreground"> focused</Text>
+              </Text>
+            ) : !showingSession && liveTodayFocus > 0 ? (
+              <Text className="text-xl font-semibold tracking-tight tabular-nums">
+                {formatDuration(liveTodayFocus)}
+                <Text className="text-base font-normal text-muted-foreground"> focused</Text>
+              </Text>
+            ) : (
+              <Text className="text-xl font-semibold tracking-tight">Activity</Text>
+            )}
+            {total > 0 && (
+              <Text className="text-xs text-muted-foreground tabular-nums">
+                {formatDuration(total)} of app activity {showingSession ? "this session" : "today"}
+              </Text>
+            )}
+          </View>
+          <View className="flex-row items-center gap-1.5">
+            {isFocusSession && (
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                value={activityScope}
+                onValueChange={(v) => {
+                  if (v === "session" || v === "today") setActivityScope(v);
+                }}
+              >
+                <ToggleGroupItem value="session" isFirst className="h-8 px-2.5">
+                  <Text className="text-xs">Session</Text>
+                </ToggleGroupItem>
+                <ToggleGroupItem value="today" isLast className="h-8 px-2.5">
+                  <Text className="text-xs">Today</Text>
+                </ToggleGroupItem>
+              </ToggleGroup>
+            )}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              accessibilityLabel={trackingOn ? "Pause app tracking" : "Resume app tracking"}
+              onPress={() => updateSettings({ appTrackingEnabled: !trackingOn })}
+            >
+              <Icon as={trackingOn ? Eye : EyeOff} className="size-4 text-muted-foreground" />
+            </Button>
+          </View>
+        </View>
+
+        {shownActivity.apps.length === 0 ? (
+          !trackingOn ? (
+            <StateEmpty compact title="App tracking is paused" description="Timers and tasks still record.">
+              <Button size="sm" variant="secondary" onPress={() => updateSettings({ appTrackingEnabled: true })}>
+                <Text>Resume tracking</Text>
+              </Button>
+            </StateEmpty>
+          ) : isIdle ? (
+            <StateEmpty compact title="No activity yet" description="Apps you use while focusing show up here." />
+          ) : (
+            <StateEmpty
+              compact
+              title="No apps recorded yet"
+              description="Apps you use this session show up here."
+            />
+          )
+        ) : (
+          <>
+            <SplitBar summary={shownActivity} />
+            <View className="-mx-2">
+              {shownActivity.apps.map((app) => (
+                <Pressable
+                  key={`${app.appExe}:${app.appName}:${app.classification}`}
+                  className="min-h-12 flex-row items-center gap-3 rounded-lg px-2 py-2 active:bg-accent/50"
+                  onPress={() => setReclassifyTarget(app)}
+                  accessibilityLabel={`${app.appName}, ${CLASSIFICATION_LABEL[app.classification]}. Change category`}
+                >
+                  <View className={cn("size-1.5 rounded-full", CLASSIFICATION_DOT[app.classification])} />
+                  {app.iconDataUri ? (
+                    <Image source={{ uri: app.iconDataUri }} className="size-7 rounded-md" />
+                  ) : (
+                    <View className="size-7 items-center justify-center rounded-md bg-secondary">
+                      <Text className="text-xs font-semibold text-muted-foreground">
+                        {app.appName.slice(0, 1).toUpperCase()}
+                      </Text>
+                    </View>
+                  )}
+                  <View className="min-w-0 flex-1">
+                    <Text className="text-sm" numberOfLines={1}>
+                      {app.appName}
+                    </Text>
+                    <Text className="text-xs text-muted-foreground">
+                      {CLASSIFICATION_LABEL[app.classification]}
+                      {app.sessionOverride ? " · session" : ""}
+                    </Text>
+                  </View>
+                  <Text className="text-[13px] text-muted-foreground tabular-nums">{formatDuration(app.durationSec)}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </>
+        )}
+      </View>
+
+      {/* Cadence menu */}
+      <Sheet
+        open={cadenceOpen}
+        onClose={closeCadence}
+        title={creatingCustom ? "New cadence" : "Cadence"}
+        footer={
+          creatingCustom ? (
+            <>
+              <Button variant="secondary" className="flex-1" onPress={() => setCreatingCustom(false)}>
+                <Text>Back</Text>
+              </Button>
+              <Button className="flex-1" onPress={handleSaveCustom}>
+                <Text>Save cadence</Text>
+              </Button>
+            </>
+          ) : (
+            <Button variant="outline" className="flex-1" onPress={() => setCreatingCustom(true)}>
+              <Icon as={Plus} className="size-4" />
+              <Text>Custom cadence</Text>
+            </Button>
+          )
+        }
+      >
+        {creatingCustom ? (
+          <View className="gap-3">
+            <Input placeholder="Name (optional)" value={customName} onChangeText={setCustomName} />
+            <View className="flex-row gap-3">
+              <View className="flex-1 gap-1.5">
+                <Text className="text-xs text-muted-foreground">Focus, minutes</Text>
+                <Input keyboardType="number-pad" value={customFocusMin} onChangeText={setCustomFocusMin} className="tabular-nums" />
+              </View>
+              <View className="flex-1 gap-1.5">
+                <Text className="text-xs text-muted-foreground">Break, minutes</Text>
+                <Input keyboardType="number-pad" value={customBreakMin} onChangeText={setCustomBreakMin} className="tabular-nums" />
+              </View>
+            </View>
+          </View>
+        ) : (
+          <View>
+            <SheetLabel>Pomodoro</SheetLabel>
+            {presets
+              .filter((p) => p.mode === "pomodoro")
+              .map((p) => (
+                <SheetOption
+                  key={p.id}
+                  label={p.name}
+                  description={presetDetail(p)}
+                  selected={p.id === presetId}
+                  onPress={() => {
+                    selectPreset(p.id);
+                    closeCadence();
+                  }}
+                  trailing={
+                    <View className="flex-row items-center gap-1">
+                      {p.id === presetId && <Icon as={Check} className="size-4" />}
+                      {!BUILTIN_PRESET_IDS.has(p.id) && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          accessibilityLabel={`Delete ${p.name}`}
+                          onPress={() => {
+                            const backup = { ...p };
+                            removeCustomPreset(p.id);
+                            useToastStore.getState().show(`Deleted ${p.name}`, {
+                              actionLabel: "Undo",
+                              onAction: () => saveCustomPreset(backup),
+                            });
+                          }}
+                        >
+                          <Icon as={Trash2} className="size-4 text-muted-foreground" />
+                        </Button>
+                      )}
+                    </View>
+                  }
+                />
+              ))}
+            <SheetLabel>Open-ended</SheetLabel>
+            {presets
+              .filter((p) => p.mode === "free")
+              .map((p) => (
+                <SheetOption
+                  key={p.id}
+                  label="Flow"
+                  description={presetDetail(p)}
+                  selected={p.id === presetId}
+                  onPress={() => {
+                    selectPreset(p.id);
+                    closeCadence();
+                  }}
+                  trailing={p.id === presetId ? <Icon as={Check} className="size-4" /> : undefined}
+                />
+              ))}
+          </View>
+        )}
+      </Sheet>
+
+      {/* Task picker */}
+      <Sheet open={taskPickerOpen} onClose={() => setTaskPickerOpen(false)} title="Link a task">
+        <SheetOption
+          label="No linked task"
+          muted
+          selected={activeTaskId == null}
+          onPress={() => {
+            setActiveTask(null);
+            setTaskPickerOpen(false);
+          }}
+          trailing={activeTaskId == null ? <Icon as={Check} className="size-4" /> : undefined}
+        />
+        {openTasks.map((t) => (
+          <SheetOption
+            key={t.id}
+            label={t.title}
+            description={t.status === "backlog" ? "Backlog" : undefined}
+            selected={activeTaskId === t.id}
+            onPress={() => {
+              setActiveTask(t.id);
+              setTaskPickerOpen(false);
+            }}
+            trailing={activeTaskId === t.id ? <Icon as={Check} className="size-4" /> : undefined}
+          />
+        ))}
+      </Sheet>
+
+      {/* Category for an app */}
+      <Sheet
+        open={reclassifyTarget != null}
+        onClose={() => setReclassifyTarget(null)}
+        title={reclassifyTarget?.appName ?? ""}
+        description={reclassifyTarget ? `Currently ${CLASSIFICATION_LABEL[reclassifyTarget.classification].toLowerCase()}` : undefined}
+      >
+        {reclassifyTarget && (
+          <View>
+            {isFocusSession && (
+              <>
+                <SheetLabel>For this session</SheetLabel>
+                {CLASSIFICATIONS.map((c) => {
+                  const active = reclassifyTarget.sessionOverride && reclassifyTarget.classification === c;
+                  return (
+                    <SheetOption
+                      key={`session-${c}`}
+                      label={CLASSIFICATION_LABEL[c]}
+                      selected={active}
+                      leading={<View className={cn("size-2 rounded-full", CLASSIFICATION_DOT[c])} />}
+                      trailing={active ? <Icon as={Check} className="size-4" /> : undefined}
+                      onPress={() => {
+                        reclassifyApp(reclassifyTarget.appExe, reclassifyTarget.appName, c, "session");
+                        setReclassifyTarget(null);
+                      }}
+                    />
+                  );
+                })}
+                {reclassifyTarget.sessionOverride && (
+                  <SheetOption
+                    label="Reset to default"
+                    muted
+                    leading={<Icon as={RotateCcw} className="size-3.5 text-muted-foreground" />}
+                    onPress={() => {
+                      reclassifyApp(
+                        reclassifyTarget.appExe,
+                        reclassifyTarget.appName,
+                        reclassifyTarget.defaultClassification,
+                        "reset",
+                      );
+                      setReclassifyTarget(null);
+                    }}
+                  />
+                )}
+              </>
+            )}
+            <SheetLabel>{isFocusSession ? "Always (default rule)" : "Default for future sessions"}</SheetLabel>
+            {CLASSIFICATIONS.map((c) => {
+              const active = reclassifyTarget.defaultClassification === c;
+              return (
+                <SheetOption
+                  key={`always-${c}`}
+                  label={CLASSIFICATION_LABEL[c]}
+                  selected={active}
+                  leading={<View className={cn("size-2 rounded-full", CLASSIFICATION_DOT[c])} />}
+                  trailing={active ? <Icon as={Check} className="size-4" /> : undefined}
+                  onPress={() => {
+                    reclassifyApp(reclassifyTarget.appExe, reclassifyTarget.appName, c, "always");
+                    setReclassifyTarget(null);
+                  }}
+                />
+              );
+            })}
+          </View>
+        )}
+      </Sheet>
+    </Screen>
+  );
+}
