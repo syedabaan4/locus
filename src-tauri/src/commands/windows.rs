@@ -66,6 +66,10 @@ pub fn toggle_popover_impl(
     overlay::position_popover_window(&popover, offset, pill_scale);
 
     let _ = popover.show();
+    // Re-enforce exact target-monitor size/position after showing in case transitioning
+    // from hidden to visible across a DPI change triggered a late WM_DPICHANGED resize.
+    #[cfg(target_os = "windows")]
+    overlay::position_popover_window(&popover, offset, pill_scale);
     let _ = popover.set_focus();
     let _ = app.emit(
         "locus:popover-visibility",

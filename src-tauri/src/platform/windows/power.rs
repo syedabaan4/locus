@@ -10,8 +10,9 @@ use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
-    TranslateMessage, HWND_MESSAGE, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, WM_DISPLAYCHANGE,
-    WM_POWERBROADCAST, WNDCLASSW,
+    TranslateMessage, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SPI_SETWORKAREA,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE, WNDCLASSW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const WM_WTSSESSION_CHANGE_ID: u32 = 0x02B1;
@@ -85,9 +86,16 @@ unsafe extern "system" fn power_wnd_proc(
                 }
             }
         }
-        WM_DISPLAYCHANGE => {
+        WM_DISPLAYCHANGE | WM_DPICHANGED => {
             if let Some(tx) = POWER_TX.get() {
                 let _ = tx.send(PowerEvent::DisplayChanged);
+            }
+        }
+        WM_SETTINGCHANGE => {
+            if wparam.0 as u32 == SPI_SETWORKAREA.0 {
+                if let Some(tx) = POWER_TX.get() {
+                    let _ = tx.send(PowerEvent::DisplayChanged);
+                }
             }
         }
         _ => {}
@@ -110,16 +118,18 @@ pub fn spawn_power_monitor(tx: Sender<PowerEvent>) {
             };
             RegisterClassW(&wc);
 
+            // Must be a hidden top-level window (NOT HWND_MESSAGE) so Windows delivers broadcast
+            // messages such as WM_DISPLAYCHANGE and WM_SETTINGCHANGE (SPI_SETWORKAREA).
             if let Ok(hwnd) = CreateWindowExW(
-                Default::default(),
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 class_name,
                 w!("LocusPower"),
-                Default::default(),
+                WS_POPUP,
                 0,
                 0,
                 0,
                 0,
-                HWND_MESSAGE,
+                None,
                 None,
                 HINSTANCE::from(hinstance),
                 None,

@@ -2,9 +2,10 @@ use tauri::WebviewWindow;
 use windows::Win32::Foundation::{BOOL, HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
     HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE,
@@ -25,14 +26,14 @@ fn to_win_hwnd(window: &WebviewWindow) -> Option<HWND> {
     window.hwnd().ok().map(|h| HWND(h.0 as *mut std::ffi::c_void))
 }
 
-fn primary_work_area() -> RECT {
+fn primary_monitor_work_and_scale() -> (RECT, f64) {
     unsafe {
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+        let work = if GetMonitorInfoW(monitor, &mut info).as_bool() {
             info.rcWork
         } else {
             RECT {
@@ -41,18 +42,68 @@ fn primary_work_area() -> RECT {
                 right: 1920,
                 bottom: 1040,
             }
-        }
+        };
+
+        let mut dpi_x: u32 = 96;
+        let mut dpi_y: u32 = 96;
+        let scale = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+            && dpi_x > 0
+        {
+            dpi_x as f64 / 96.0
+        } else {
+            1.0
+        };
+
+        (work, scale)
     }
 }
 
 fn dpi_scale_for_hwnd(hwnd: HWND) -> f64 {
     unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut dpi_x: u32 = 96;
+        let mut dpi_y: u32 = 96;
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() && dpi_x > 0
+        {
+            return dpi_x as f64 / 96.0;
+        }
         let dpi = GetDpiForWindow(hwnd);
         if dpi == 0 {
             1.0
         } else {
             dpi as f64 / 96.0
         }
+    }
+}
+
+unsafe fn set_window_rect_exact(hwnd: HWND, x: i32, y: i32, pw: i32, ph: i32) {
+    let _ = SetWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        x,
+        y,
+        pw,
+        ph,
+        SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    );
+    // Moving across a DPI boundary can trigger WM_DPICHANGED synchronously and resize/shift
+    // the window using the OS-suggested rect; re-apply our exact target rect if that happened.
+    let mut actual = RECT::default();
+    if GetWindowRect(hwnd, &mut actual).is_ok()
+        && (actual.left != x
+            || actual.top != y
+            || (actual.right - actual.left) != pw
+            || (actual.bottom - actual.top) != ph)
+    {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            pw,
+            ph,
+            SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
     }
 }
 
@@ -93,28 +144,19 @@ pub fn configure_pill_window(window: &WebviewWindow, offset_x: i32) {
         }
         disable_dwm_transitions(hwnd);
 
-        let scale = dpi_scale_for_hwnd(hwnd);
+        let (work, scale) = primary_monitor_work_and_scale();
         let pw = (PILL_STAGE_WIDTH_LOGICAL as f64 * scale).round() as i32;
         let ph = (PILL_STAGE_HEIGHT_LOGICAL as f64 * scale).round() as i32;
         let top_margin = (TOP_MARGIN_LOGICAL as f64 * scale).round() as i32;
         let scaled_offset = (offset_x as f64 * scale).round() as i32;
 
-        let work = primary_work_area();
         let center_x = work.left + (work.right - work.left) / 2 + scaled_offset;
         let min_x = work.left + 8;
         let max_x = (work.right - pw - 8).max(min_x);
         let x = (center_x - pw / 2).clamp(min_x, max_x);
         let y = work.top + top_margin;
 
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            x,
-            y,
-            pw,
-            ph,
-            SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
+        set_window_rect_exact(hwnd, x, y, pw, ph);
     }
 }
 
@@ -184,7 +226,7 @@ pub fn position_popover_window(window: &WebviewWindow, offset_x: i32, pill_scale
         }
         disable_dwm_transitions(hwnd);
 
-        let scale = dpi_scale_for_hwnd(hwnd);
+        let (work, scale) = primary_monitor_work_and_scale();
         let ps = pill_scale.clamp(0.85, 1.4);
         let pw = (POPOVER_WIDTH_LOGICAL as f64 * scale).round() as i32;
         let ph = (POPOVER_HEIGHT_LOGICAL as f64 * scale).round() as i32;
@@ -195,7 +237,6 @@ pub fn position_popover_window(window: &WebviewWindow, offset_x: i32, pill_scale
         let gap = (POPOVER_GAP_LOGICAL as f64 * scale).round() as i32;
         let scaled_offset = (offset_x as f64 * scale).round() as i32;
 
-        let work = primary_work_area();
         let center_x = work.left + (work.right - work.left) / 2 + scaled_offset;
         let min_x = work.left + 8;
         let max_x = (work.right - pw - 8).max(min_x);
@@ -204,15 +245,7 @@ pub fn position_popover_window(window: &WebviewWindow, offset_x: i32, pill_scale
             .min(work.bottom - ph - 8)
             .max(work.top + 8);
 
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            x,
-            y,
-            pw,
-            ph,
-            SWP_FRAMECHANGED | SWP_NOACTIVATE,
-        );
+        set_window_rect_exact(hwnd, x, y, pw, ph);
     }
 }
 

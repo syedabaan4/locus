@@ -207,6 +207,21 @@ pub fn run() {
                 #[cfg(target_os = "windows")]
                 overlay::configure_pill_window(&pill, offset);
                 let _ = pill.show();
+
+                let pill_app = app.handle().clone();
+                pill.on_window_event(move |event| {
+                    if let WindowEvent::ScaleFactorChanged { .. } = event {
+                        let app_h = pill_app.clone();
+                        let _ = pill_app.run_on_main_thread(move || {
+                            let state = app_h.state::<AppState>();
+                            let offset = state.pill_offset_x.load(Ordering::Relaxed);
+                            if let Some(p) = app_h.get_webview_window("pill") {
+                                #[cfg(target_os = "windows")]
+                                overlay::configure_pill_window(&p, offset);
+                            }
+                        });
+                    }
+                });
             }
 
             if let Some(popover) = app.get_webview_window("popover") {
@@ -217,8 +232,8 @@ pub fn run() {
 
                 let app_handle = app.handle().clone();
                 let pop_clone = popover.clone();
-                popover.on_window_event(move |event| {
-                    if let WindowEvent::Focused(false) = event {
+                popover.on_window_event(move |event| match event {
+                    WindowEvent::Focused(false) => {
                         let _ = pop_clone.hide();
                         let state = app_handle.state::<AppState>();
                         state
@@ -232,6 +247,20 @@ pub fn run() {
                             },
                         );
                     }
+                    WindowEvent::ScaleFactorChanged { .. } => {
+                        let app_h = app_handle.clone();
+                        let _ = app_handle.run_on_main_thread(move || {
+                            let state = app_h.state::<AppState>();
+                            let offset = state.pill_offset_x.load(Ordering::Relaxed);
+                            let pill_scale =
+                                state.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
+                            if let Some(pop) = app_h.get_webview_window("popover") {
+                                #[cfg(target_os = "windows")]
+                                overlay::position_popover_window(&pop, offset, pill_scale);
+                            }
+                        });
+                    }
+                    _ => {}
                 });
             }
 
@@ -370,6 +399,21 @@ pub fn run() {
                 std::thread::Builder::new()
                     .name("locus-power-handler".to_string())
                     .spawn(move || {
+                        let sync_overlays = |app_h: &tauri::AppHandle, st: &AppState| {
+                            let app_m = app_h.clone();
+                            let offset = st.pill_offset_x.load(Ordering::Relaxed);
+                            let pill_scale = st.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
+                            let _ = app_h.run_on_main_thread(move || {
+                                if let Some(pill) = app_m.get_webview_window("pill") {
+                                    overlay::configure_pill_window(&pill, offset);
+                                }
+                                if let Some(popover) = app_m.get_webview_window("popover") {
+                                    overlay::position_popover_window(&popover, offset, pill_scale);
+                                }
+                            });
+                        };
+                        let display_seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+
                         while let Ok(ev) = power_rx.recv() {
                             let now_u = power_state.now_unbiased_ms();
                             let now_utc = power_state.now_utc();
@@ -395,13 +439,41 @@ pub fn run() {
                                     };
                                     power_state.handle_side_effects(&power_app, fx);
                                     power_state.emit_snapshot(&power_app);
+                                    sync_overlays(&power_app, &power_state);
                                 }
                                 power::PowerEvent::DisplayChanged => {
-                                    if let Some(pill) = power_app.get_webview_window("pill") {
-                                        let offset =
-                                            power_state.pill_offset_x.load(Ordering::Relaxed);
-                                        overlay::configure_pill_window(&pill, offset);
-                                    }
+                                    sync_overlays(&power_app, &power_state);
+                                    // Re-sync once Windows finishes settling work area & DPI after screen switch
+                                    let seq = display_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                                    let seq_ref = display_seq.clone();
+                                    let delayed_app = power_app.clone();
+                                    let delayed_state = power_state.clone();
+                                    std::thread::spawn(move || {
+                                        std::thread::sleep(Duration::from_millis(350));
+                                        if seq_ref.load(Ordering::Relaxed) == seq {
+                                            let app_m = delayed_app.clone();
+                                            let offset =
+                                                delayed_state.pill_offset_x.load(Ordering::Relaxed);
+                                            let pill_scale = delayed_state
+                                                .pill_scale_pct
+                                                .load(Ordering::Relaxed)
+                                                as f64
+                                                / 100.0;
+                                            let _ = delayed_app.run_on_main_thread(move || {
+                                                if let Some(pill) = app_m.get_webview_window("pill")
+                                                {
+                                                    overlay::configure_pill_window(&pill, offset);
+                                                }
+                                                if let Some(popover) =
+                                                    app_m.get_webview_window("popover")
+                                                {
+                                                    overlay::position_popover_window(
+                                                        &popover, offset, pill_scale,
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    });
                                 }
                             }
                         }
