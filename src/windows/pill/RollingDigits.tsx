@@ -28,7 +28,7 @@ export function RollingDigits({
     return (
       <span
         dir="ltr"
-        className={`inline-flex items-center h-[1.24em] leading-none select-none ${className}`}
+        className={`inline-flex items-center whitespace-nowrap h-[1.24em] leading-[1.24] select-none ${className}`}
         aria-label={value}
       >
         {value}
@@ -39,7 +39,7 @@ export function RollingDigits({
   return (
     <span
       dir="ltr"
-      className={`inline-flex items-center leading-none tabular-nums select-none ${className}`}
+      className={`inline-flex items-baseline whitespace-nowrap leading-[1.24] tabular-nums select-none ${className}`}
       aria-label={value}
     >
       <AnimatePresence initial={false}>
@@ -50,7 +50,7 @@ export function RollingDigits({
             animate={reducedMotion ? { opacity: 0.85 } : { opacity: 0.85, width: "auto" }}
             exit={reducedMotion ? { opacity: 0 } : { opacity: 0, width: 0 }}
             transition={{ duration: 0.17, ease: EASE_OUT_CUBIC }}
-            className="inline-flex items-center overflow-hidden"
+            className="inline-flex shrink-0 items-baseline overflow-hidden leading-[1.24]"
           >
             <span className="pr-[0.5px]">{sign}</span>
           </motion.span>
@@ -64,7 +64,7 @@ export function RollingDigits({
             return (
               <span
                 key={`slot-${slotKey}`}
-                className={`relative inline-flex items-center justify-center h-[1.24em] leading-none ${digitClassName}`}
+                className={`relative inline-block shrink-0 h-[1.24em] leading-[1.24] text-center tracking-normal ${digitClassName}`}
               >
                 {ch}
               </span>
@@ -74,33 +74,35 @@ export function RollingDigits({
           return (
             <span
               key={`slot-${slotKey}`}
-              className="relative inline-flex items-center justify-center overflow-hidden h-[1.24em] leading-none"
+              className="relative inline-block shrink-0 leading-[1.24] tracking-normal"
             >
-              <span className="invisible select-none" aria-hidden="true">
+              <span className="invisible block select-none leading-[1.24]" aria-hidden="true">
                 0
               </span>
-              <AnimatePresence initial={false} mode="sync">
-                <motion.span
-                  key={`${slotKey}-${ch}`}
-                  initial={{ y: dir * 7, opacity: 0 }}
-                  animate={{
-                    y: 0,
-                    opacity: 1,
-                    transition: {
-                      duration: 0.17,
-                      ease: EASE_OUT_CUBIC,
-                    },
-                  }}
-                  exit={{
-                    y: -dir * 7,
-                    opacity: 0,
-                    transition: { duration: 0.09, ease: EASE_OUT_CUBIC },
-                  }}
-                  className={`absolute inset-0 flex items-center justify-center ${digitClassName}`}
-                >
-                  {ch}
-                </motion.span>
-              </AnimatePresence>
+              <span className="pointer-events-none absolute inset-0 overflow-y-clip">
+                <AnimatePresence initial={false} mode="sync">
+                  <motion.span
+                    key={`${slotKey}-${ch}`}
+                    initial={{ y: dir * 7, opacity: 0 }}
+                    animate={{
+                      y: 0,
+                      opacity: 1,
+                      transition: {
+                        duration: 0.17,
+                        ease: EASE_OUT_CUBIC,
+                      },
+                    }}
+                    exit={{
+                      y: -dir * 7,
+                      opacity: 0,
+                      transition: { duration: 0.09, ease: EASE_OUT_CUBIC },
+                    }}
+                    className={`absolute inset-x-0 top-0 text-center leading-[1.24] ${digitClassName}`}
+                  >
+                    {ch}
+                  </motion.span>
+                </AnimatePresence>
+              </span>
             </span>
           );
         }
@@ -109,7 +111,7 @@ export function RollingDigits({
           return (
             <span
               key={`sep-${slotKey}`}
-              className="inline-flex items-center opacity-70 mx-[0.5px] -translate-y-[0.5px]"
+              className="inline-block shrink-0 opacity-70 mx-[0.5px] -translate-y-[0.06em] leading-[1.24]"
             >
               :
             </span>
@@ -119,7 +121,7 @@ export function RollingDigits({
         return (
           <span
             key={`unit-${slotKey}`}
-            className="inline-flex items-center text-[0.82em] opacity-70 ml-[0.5px] translate-y-[0.5px]"
+            className="inline-block shrink-0 text-[0.82em] opacity-75 ml-[0.12em] leading-[1.24]"
           >
             {ch}
           </span>

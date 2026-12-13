@@ -155,7 +155,7 @@ export function PillApp() {
       height: Math.round(h * notchScale),
     });
     if (isDormant) {
-      if (popoverOpen) return sc(90, 28);
+      if (popoverOpen) return sc(98, 28);
       if (isHovered) return sc(108, 28);
       return idleStyle === "notch" ? scNotch(40, 7) : sc(26, 26);
     }
@@ -412,7 +412,7 @@ export function PillApp() {
   const pillBarH = Math.round(28 * pillScale);
   const glyphSlotPx = Math.round(15 * pillScale);
   const dormantHoverW = Math.round(108 * pillScale);
-  const dormantOpenW = Math.round(90 * pillScale);
+  const dormantOpenW = Math.round(98 * pillScale);
   const dormantBarH = pillBarH;
   const dormantPadL = Math.round(8 * pillScale);
   const dormantPadR = Math.max(2, (dormantBarH - chevBtnPx) / 2);
@@ -552,7 +552,7 @@ export function PillApp() {
                 }}
                 className="shrink-0 flex items-center justify-between gap-1.5"
               >
-                <div className="flex items-center gap-1.5 min-w-0">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <div className="relative flex items-center justify-center shrink-0">
                     <IdleRing active size="compact" scale={pillScale} colored={settings?.coloredIdleRing ?? false} />
                     {deadlineDotClass && (
@@ -563,11 +563,11 @@ export function PillApp() {
                       />
                     )}
                   </div>
-                  <span style={{ fontSize: labelFontPx }} className="inline-flex items-center leading-none">
+                  <span style={{ fontSize: labelFontPx }} className="inline-flex shrink-0 items-center whitespace-nowrap leading-none">
                     <RollingDigits
                       value={presetLabel}
                       direction="up"
-                      className="font-medium tracking-tight text-white/90"
+                      className="font-medium text-white/90"
                     />
                   </span>
                 </div>
