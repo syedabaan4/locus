@@ -79,6 +79,10 @@ fn default_reminder_offsets_sec() -> Vec<i64> {
     vec![3600, 900]
 }
 
+fn default_theme() -> String {
+    "dark".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -121,6 +125,8 @@ pub struct AppSettings {
     pub pill_deadline_indicator: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_theme")]
+    pub theme: String, // "system" | "dark" | "light"
 }
 
 impl Default for AppSettings {
@@ -151,6 +157,7 @@ impl Default for AppSettings {
             auto_sort_by_deadline: false,
             pill_deadline_indicator: true,
             auto_check_updates: true,
+            theme: "dark".to_string(),
         }
     }
 }

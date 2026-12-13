@@ -89,6 +89,10 @@ let settings: AppSettings = {
   autoSortByDeadline: false,
   pillDeadlineIndicator: true,
   autoCheckUpdates: true,
+  theme: (() => {
+    const t = params.get("theme");
+    return t === "light" || t === "system" ? t : "dark";
+  })(),
 };
 
 let rules: AppRule[] = [

@@ -200,9 +200,43 @@ pub fn open_dashboard_blocking(app: AppHandle, tab: Option<String>) -> Result<()
         return Ok(());
     }
 
+    let theme_setting = {
+        let state = app.state::<AppState>();
+        state
+            .timer
+            .lock()
+            .ok()
+            .map(|g| g.settings.theme.clone())
+            .unwrap_or_else(|| "dark".to_string())
+    };
+    let (native_theme, bg_color) = match theme_setting.as_str() {
+        "light" => (
+            Some(tauri::Theme::Light),
+            tauri::window::Color(246, 246, 248, 255),
+        ),
+        "system" => {
+            let is_light = app
+                .get_webview_window("popover")
+                .and_then(|w| w.theme().ok())
+                .map(|t| t == tauri::Theme::Light)
+                .unwrap_or(false);
+            let bg = if is_light {
+                tauri::window::Color(246, 246, 248, 255)
+            } else {
+                tauri::window::Color(18, 18, 21, 255)
+            };
+            (None, bg)
+        }
+        _ => (
+            Some(tauri::Theme::Dark),
+            tauri::window::Color(18, 18, 21, 255),
+        ),
+    };
+
     let mut builder = WebviewWindowBuilder::new(&app, "dashboard", WebviewUrl::App("dashboard.html".into()))
         .title("Locus — Focus & Analytics")
-        .background_color(tauri::window::Color(18, 18, 21, 255))
+        .theme(native_theme)
+        .background_color(bg_color)
         .inner_size(1160.0, 760.0)
         .min_inner_size(900.0, 620.0)
         .center()

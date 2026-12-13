@@ -40,7 +40,8 @@ import { useUndoableDelete } from "@/hooks/use-undoable-delete";
 import { api, onUpdateAvailable, onUpdateProgress } from "@/lib/api";
 import { playChime } from "@/lib/audio";
 import { spacingToUnitParts, unitPartsToSec } from "@/lib/deadlines";
-import type { AppRule, AppSettings, ReminderMode, UpdateInfo, UpdateProgressEvent } from "@/lib/types";
+import { applyTheme } from "@/lib/theme";
+import type { AppRule, AppSettings, ReminderMode, ThemeMode, UpdateInfo, UpdateProgressEvent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const SHORTCUTS: Array<[string, string]> = [
@@ -177,6 +178,25 @@ export function SettingsView() {
       <div className="@container min-w-0 flex-1">
         <SectionPanel value="general" title="General">
           <Card className="gap-0 py-0">
+        <SettingRow title="Appearance" description="Theme for the popover and dashboard. The pill and notch stay dark.">
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            value={settings.theme}
+            onValueChange={(v) => {
+              if (v === "system" || v === "dark" || v === "light") {
+                applyTheme(v);
+                void update({ theme: v as ThemeMode });
+              }
+            }}
+            aria-label="Appearance"
+          >
+            <ToggleGroupItem value="system" className="px-3">System</ToggleGroupItem>
+            <ToggleGroupItem value="dark" className="px-3">Dark</ToggleGroupItem>
+            <ToggleGroupItem value="light" className="px-3">Light</ToggleGroupItem>
+          </ToggleGroup>
+        </SettingRow>
         <SettingRow title="Launch at sign-in" description="Open Locus in the background when you sign in to Windows.">
           <Switch checked={settings.autostartEnabled} onCheckedChange={(v) => void update({ autostartEnabled: v })} aria-label="Launch at sign-in" />
         </SettingRow>

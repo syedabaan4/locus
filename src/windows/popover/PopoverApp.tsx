@@ -348,14 +348,14 @@ export function PopoverApp() {
                     <AnimatePresence mode="popLayout" initial={false}>
                       <motion.div key={controlsKey} {...swap} className={cn("flex items-center", isOvertime || (isBreak && !isPaused) ? "gap-1.5" : "gap-2")}>
                         {isIdle ? (
-                          <Button size="lg" className="rounded-full px-5 shadow-lg shadow-black/30" onClick={() => void startFocus()}>
+                          <Button size="lg" className="rounded-full px-5 shadow-lg shadow-black/15 dark:shadow-black/30" onClick={() => void startFocus()}>
                             <Play className="fill-current" />
                             Start focus
                           </Button>
                         ) : (
                           <>
                             {isOvertime ? (
-                              <Button size="default" className="rounded-full bg-overtime px-3.5 text-black hover:bg-overtime/90" onClick={async () => setSnapshot(await api.startBreakNow())}>
+                              <Button size="default" className="rounded-full bg-overtime px-3.5 text-white hover:bg-overtime/90 dark:text-black" onClick={async () => setSnapshot(await api.startBreakNow())}>
                                 <Coffee />
                                 Start break
                               </Button>

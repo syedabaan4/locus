@@ -1,6 +1,7 @@
 use crate::db::queries::{
     delete_app_rule, export_all_json, export_sessions_csv, get_settings, list_app_rules,
-    normalize_reminder_mode, save_settings, set_app_classification, upsert_app_rule,
+    normalize_reminder_mode, normalize_theme, save_settings, set_app_classification,
+    upsert_app_rule,
 };
 use crate::models::{AppRule, AppSettings};
 use crate::state::AppState;
@@ -47,6 +48,7 @@ pub fn update_settings(
         .sort_unstable_by(|a, b| b.cmp(a));
     settings.default_reminder_offsets_sec.dedup();
     settings.default_reminder_offsets_sec.truncate(10);
+    settings.theme = normalize_theme(&settings.theme);
     save_settings(&state.db, &settings)?;
 
     let prev_autostart = state
@@ -76,6 +78,15 @@ pub fn update_settings(
             #[cfg(target_os = "windows")]
             overlay::position_popover_window(&popover, offset, settings.pill_scale);
         }
+    }
+
+    if let Some(dashboard) = app.get_webview_window("dashboard") {
+        let native_theme = match settings.theme.as_str() {
+            "light" => Some(tauri::Theme::Light),
+            "dark" => Some(tauri::Theme::Dark),
+            _ => None,
+        };
+        let _ = dashboard.set_theme(native_theme);
     }
 
     if let Ok(mut guard) = state.timer.lock() {

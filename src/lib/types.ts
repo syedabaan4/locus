@@ -12,6 +12,7 @@ export interface Preset {
 }
 
 export type ReminderMode = "none" | "spaced" | "custom";
+export type ThemeMode = "system" | "dark" | "light";
 
 export interface TaskItem {
   id: string;
@@ -67,6 +68,7 @@ export interface AppSettings {
   autoSortByDeadline: boolean;
   pillDeadlineIndicator: boolean;
   autoCheckUpdates: boolean;
+  theme: ThemeMode;
 }
 
 export interface UpdateInfo {

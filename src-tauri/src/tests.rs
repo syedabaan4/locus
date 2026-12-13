@@ -927,3 +927,24 @@ fn rounds_advance_across_completed_breaks_when_starting_next_focus_with_same_pre
     assert_eq!(engine.round_index, 1);
     assert!(engine.cycle_group_id.is_none());
 }
+
+#[test]
+fn theme_setting_defaults_to_dark_and_persists_valid_modes() {
+    use crate::db::queries::{get_settings, save_settings};
+
+    let db = Database::open_in_memory().unwrap();
+    let mut settings = get_settings(&db).unwrap();
+    assert_eq!(settings.theme, "dark");
+
+    settings.theme = "light".to_string();
+    save_settings(&db, &settings).unwrap();
+    assert_eq!(get_settings(&db).unwrap().theme, "light");
+
+    settings.theme = "system".to_string();
+    save_settings(&db, &settings).unwrap();
+    assert_eq!(get_settings(&db).unwrap().theme, "system");
+
+    settings.theme = "invalid".to_string();
+    save_settings(&db, &settings).unwrap();
+    assert_eq!(get_settings(&db).unwrap().theme, "dark");
+}

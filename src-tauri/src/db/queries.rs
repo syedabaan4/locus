@@ -171,6 +171,14 @@ fn parse_offsets_json(raw: &str) -> Vec<i64> {
     parsed
 }
 
+pub fn normalize_theme(theme: &str) -> String {
+    match theme {
+        "light" => "light".to_string(),
+        "system" => "system".to_string(),
+        _ => "dark".to_string(),
+    }
+}
+
 pub fn normalize_reminder_mode(mode: &str) -> String {
     match mode {
         "spaced" => "spaced".to_string(),
@@ -850,6 +858,11 @@ pub fn get_settings(db: &Database) -> Result<AppSettings, String> {
                 s.auto_check_updates = b;
             }
         }
+        if let Some(v) = map.get("theme") {
+            if let Ok(str_v) = serde_json::from_str::<String>(v) {
+                s.theme = normalize_theme(&str_v);
+            }
+        }
         Ok(s)
     })
 }
@@ -918,6 +931,10 @@ pub fn save_settings(db: &Database, s: &AppSettings) -> Result<(), String> {
         (
             "auto_check_updates",
             serde_json::to_string(&s.auto_check_updates).unwrap(),
+        ),
+        (
+            "theme",
+            serde_json::to_string(&normalize_theme(&s.theme)).unwrap(),
         ),
     ];
     db.with_conn(|conn| {
