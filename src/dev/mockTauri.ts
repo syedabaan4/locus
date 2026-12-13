@@ -741,12 +741,12 @@ mockIPC(
       case "get_dashboard_tab":
         return params.get("tab") ?? "daily";
       case "get_app_version":
-        return "0.2.0";
+        return "0.2.1";
       case "get_cached_update":
         return null;
       case "check_for_update":
         return {
-          currentVersion: "0.2.0",
+          currentVersion: "0.2.1",
           available: false,
           version: null,
           notes: null,
