@@ -827,3 +827,103 @@ fn migration_v4_upgrades_default_social_rules_without_clobbering_custom_rules() 
         .unwrap();
     assert_eq!(video_pat, "(?i)custom-video-only");
 }
+
+#[test]
+fn rounds_advance_across_completed_breaks_when_starting_next_focus_with_same_preset() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    engine.settings.gentle_overtime = false;
+    // Set custom 3-round cycle on default 25/5 preset
+    engine.set_rounds(&db, 3, 1_000).unwrap();
+
+    let t0_utc = chrono::Utc::now().timestamp() - 10_000;
+    let mut t_ms: u64 = 1_000;
+    let mut t_utc: i64 = t0_utc;
+
+    // Round 1: start with explicit preset_id (matches Popover/Pill startFocus calls)
+    engine
+        .start_focus(&db, Some("preset_25_5".into()), None, t_ms, t_utc)
+        .unwrap();
+    assert_eq!(engine.round_index, 1);
+    let cycle_id = engine.cycle_group_id.clone();
+    assert!(cycle_id.is_some());
+
+    // Complete Round 1 (1500s) -> transitions to short break
+    t_ms += 1_500_000;
+    t_utc += 1_500;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningBreak);
+    assert_eq!(engine.kind, "short_break");
+    assert_eq!(engine.round_index, 1);
+
+    // Complete Short Break (300s) -> returns to Idle at Round 2
+    t_ms += 300_000;
+    t_utc += 300;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    assert_eq!(engine.phase, TimerPhase::Idle);
+    assert_eq!(engine.round_index, 2);
+    assert_eq!(engine.cycle_group_id, cycle_id);
+
+    // Start Round 2 passing the same preset_id (Popover/Pill behavior): must NOT reset to Round 1!
+    t_ms += 10_000;
+    t_utc += 10;
+    engine
+        .start_focus(&db, Some("preset_25_5".into()), None, t_ms, t_utc)
+        .unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningFocus);
+    assert_eq!(engine.round_index, 2);
+    assert_eq!(engine.preset.rounds_before_long, 3);
+    assert_eq!(engine.cycle_group_id, cycle_id);
+
+    // Complete Round 2 + Short Break -> Round 3
+    t_ms += 1_500_000;
+    t_utc += 1_500;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    assert_eq!(engine.kind, "short_break");
+
+    t_ms += 300_000;
+    t_utc += 300;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    assert_eq!(engine.phase, TimerPhase::Idle);
+    assert_eq!(engine.round_index, 3);
+
+    // Start Round 3 with same preset_id -> stays Round 3
+    t_ms += 10_000;
+    t_utc += 10;
+    engine
+        .start_focus(&db, Some("preset_25_5".into()), None, t_ms, t_utc)
+        .unwrap();
+    assert_eq!(engine.round_index, 3);
+
+    // Complete Round 3 -> transitions to LONG break
+    t_ms += 1_500_000;
+    t_utc += 1_500;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningBreak);
+    assert_eq!(engine.kind, "long_break");
+
+    // Complete Long Break (900s) -> cycle finishes and resets cleanly to Round 1
+    t_ms += 900_000;
+    t_utc += 900;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    assert_eq!(engine.phase, TimerPhase::Idle);
+    assert_eq!(engine.round_index, 1);
+    assert!(engine.cycle_group_id.is_none());
+
+    // Switching to a DIFFERENT preset while Idle mid-cycle still resets to Round 1
+    engine
+        .start_focus(&db, Some("preset_25_5".into()), None, t_ms, t_utc)
+        .unwrap();
+    t_ms += 1_500_000;
+    t_utc += 1_500;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    t_ms += 300_000;
+    t_utc += 300;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    assert_eq!(engine.round_index, 2);
+
+    engine.select_preset(&db, "preset_50_10").unwrap();
+    assert_eq!(engine.preset.id, "preset_50_10");
+    assert_eq!(engine.round_index, 1);
+    assert!(engine.cycle_group_id.is_none());
+}

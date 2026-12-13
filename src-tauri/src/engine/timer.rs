@@ -242,6 +242,9 @@ impl TimerEngine {
     }
 
     pub fn select_preset(&mut self, db: &Database, preset_id: &str) -> Result<(), String> {
+        if preset_id == self.preset.id {
+            return Ok(());
+        }
         let p = get_preset_by_id(db, preset_id)?
             .ok_or_else(|| format!("Preset not found: {preset_id}"))?;
         self.preset = p;
@@ -432,7 +435,9 @@ impl TimerEngine {
         }
 
         if let Some(pid) = preset_id {
-            self.select_preset(db, &pid)?;
+            if pid != self.preset.id {
+                self.select_preset(db, &pid)?;
+            }
         }
         if task_id.is_some() {
             self.set_active_task(db, task_id, now_utc)?;
@@ -1095,6 +1100,7 @@ impl TimerEngine {
                     let current_active = self.current_active_sec(now_unbiased_ms);
                     if current_active >= planned {
                         self.accumulated_active_sec = planned;
+                        self.run_start_unbiased_ms = now_unbiased_ms;
                         let mut stop_fx =
                             self.stop_and_commit(db, now_unbiased_ms, now_utc, false)?;
                         effects.append(&mut stop_fx);

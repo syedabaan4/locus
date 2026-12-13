@@ -529,6 +529,7 @@ mockIPC(
         void emit("locus:sessions-changed", null);
         return snapshot;
       case "select_preset": {
+        if (a.presetId === snapshot.presetId) return snapshot;
         const preset = presets.find((p) => p.id === a.presetId) ?? presets[0];
         snapshot = {
           ...snapshot,
