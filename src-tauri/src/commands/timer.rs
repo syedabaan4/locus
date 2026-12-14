@@ -80,9 +80,7 @@ pub fn stop_timer(app: AppHandle, state: State<'_, AppState>) -> Result<TimerSna
     let now_utc = state.now_utc();
     let fx = {
         let mut guard = state.timer.lock().map_err(|_| "Mutex poisoned".to_string())?;
-        let fx = guard.stop_and_commit(&state.db, now_u, now_utc, false)?;
-        guard.clear_session_overrides();
-        fx
+        guard.stop_and_end_cycle(&state.db, now_u, now_utc)?
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);

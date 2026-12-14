@@ -462,12 +462,26 @@ mockIPC(
       case "pause_timer":
       case "resume_timer":
         return snapshot;
-      case "stop_timer":
+      case "stop_timer": {
         discardedSnapshot = null;
-        snapshot = { ...snapshot, phase: "idle", elapsedSec: 0, remainingSec: snapshot.plannedSec, overtimeSec: 0, showFeelPrompt: true, lastFinishedSessionId: "s-last" };
+        const preset = presets.find((p) => p.id === snapshot.presetId) ?? presets[0];
+        snapshot = {
+          ...snapshot,
+          phase: "idle",
+          kind: "focus",
+          cycleGroupId: null,
+          roundIndex: 1,
+          plannedSec: preset.mode === "free" ? null : preset.focusSec,
+          elapsedSec: 0,
+          remainingSec: preset.mode === "free" ? null : preset.focusSec,
+          overtimeSec: 0,
+          showFeelPrompt: snapshot.kind === "focus",
+          lastFinishedSessionId: snapshot.kind === "focus" ? "s-last" : snapshot.lastFinishedSessionId,
+        };
         push();
         void emit("locus:sessions-changed", null);
         return snapshot;
+      }
       case "discard_session":
         if (snapshot.phase !== "idle") {
           discardedSnapshot = { ...snapshot };

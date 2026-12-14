@@ -999,3 +999,55 @@ fn ai_workspace_detection_covers_gemini_and_major_ai_tools_without_false_positiv
         assert_eq!(cls, "neutral", "unexpected AI match for title={title:?}");
     }
 }
+
+#[test]
+fn stop_and_end_cycle_resets_rounds_during_break_and_focus() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    engine.settings.gentle_overtime = false;
+
+    let mut t_ms: u64 = 1_000;
+    let mut t_utc: i64 = chrono::Utc::now().timestamp() - 4_000;
+
+    // Complete Round 1 -> enters Short Break
+    engine
+        .start_focus(&db, Some("preset_25_5".into()), None, t_ms, t_utc)
+        .unwrap();
+    t_ms += 1_500_000;
+    t_utc += 1_500;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningBreak);
+    assert_eq!(engine.round_index, 1);
+    assert!(engine.cycle_group_id.is_some());
+
+    // Press Stop during Short Break (after 60s) -> ends cycle and resets to Round 1
+    t_ms += 60_000;
+    t_utc += 60;
+    engine.stop_and_end_cycle(&db, t_ms, t_utc).unwrap();
+    assert_eq!(engine.phase, TimerPhase::Idle);
+    assert_eq!(engine.round_index, 1);
+    assert!(engine.cycle_group_id.is_none());
+
+    // Reach Round 2 focus, then press Stop mid-focus -> also saves and resets to Round 1
+    engine
+        .start_focus(&db, Some("preset_25_5".into()), None, t_ms, t_utc)
+        .unwrap();
+    t_ms += 1_500_000;
+    t_utc += 1_500;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    t_ms += 300_000;
+    t_utc += 300;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    assert_eq!(engine.round_index, 2);
+
+    engine
+        .start_focus(&db, Some("preset_25_5".into()), None, t_ms, t_utc)
+        .unwrap();
+    assert_eq!(engine.round_index, 2);
+    t_ms += 120_000;
+    t_utc += 120;
+    engine.stop_and_end_cycle(&db, t_ms, t_utc).unwrap();
+    assert_eq!(engine.phase, TimerPhase::Idle);
+    assert_eq!(engine.round_index, 1);
+    assert!(engine.cycle_group_id.is_none());
+}

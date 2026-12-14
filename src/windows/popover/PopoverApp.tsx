@@ -380,12 +380,12 @@ export function PopoverApp() {
                                 </Button>
                               </Hint>
                             )}
-                            <Hint label="Stop and save" side="bottom">
+                            <Hint label={isFree ? "Stop and save" : isBreak ? "End cycle" : "End cycle & save"} side="bottom">
                               <Button
                                 size={isOvertime || (isBreak && !isPaused) ? "icon" : "icon-lg"}
                                 variant="secondary"
                                 className="rounded-full"
-                                aria-label="Stop and save session"
+                                aria-label={isFree ? "Stop and save session" : isBreak ? "End cycle" : "End cycle and save session"}
                                 onClick={async () => {
                                   setSnapshot(await api.stopTimer());
                                   void reloadAll();

@@ -867,6 +867,21 @@ impl TimerEngine {
         Ok(effects)
     }
 
+    /// Commits the current session or break (if long enough) and resets the Pomodoro cycle
+    /// back to Round 1 in Idle. Used by the explicit Stop button so users can end a cycle early.
+    pub fn stop_and_end_cycle(
+        &mut self,
+        db: &Database,
+        now_unbiased_ms: u64,
+        now_utc: i64,
+    ) -> Result<Vec<TimerSideEffect>, String> {
+        let fx = self.stop_and_commit(db, now_unbiased_ms, now_utc, false)?;
+        self.round_index = 1;
+        self.cycle_group_id = None;
+        self.session_overrides.clear();
+        Ok(fx)
+    }
+
     pub fn discard_session(
         &mut self,
         db: &Database,
