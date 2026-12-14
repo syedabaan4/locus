@@ -249,8 +249,11 @@ export function PopoverApp() {
   const todayTaskCount = tasks.filter((t) => t.status === "today" && t.id !== hiddenTaskId).length;
   const roundsTotal = Math.min(12, Math.max(2, snapshot?.roundsBeforeLong ?? 4));
   const roundIdx = snapshot?.roundIndex ?? 1;
-  const roundProgress =
-    isIdle || isBreak || !snapshot?.plannedSec ? 0 : Math.min(1, (snapshot.elapsedSec ?? 0) / snapshot.plannedSec);
+  const roundProgress = isBreak
+    ? 1
+    : isIdle || !snapshot?.plannedSec
+      ? 0
+      : Math.min(1, (snapshot.elapsedSec ?? 0) / snapshot.plannedSec);
 
   const adjustRounds = useCallback(
     async (delta: number) => {
@@ -428,7 +431,11 @@ export function PopoverApp() {
                             <div
                               className={cn(
                                 "h-full rounded-full transition-transform duration-500 ease-(--ease-out)",
-                                n === roundIdx && isOvertime ? "bg-overtime" : n === roundIdx && !isIdle ? "bg-focus" : "bg-foreground/70",
+                                n === roundIdx && isOvertime
+                                  ? "bg-overtime"
+                                  : n === roundIdx && !isIdle && !isBreak
+                                    ? "bg-focus"
+                                    : "bg-foreground/70",
                               )}
                               style={{ transform: `scaleX(${fill})`, transformOrigin: "left" }}
                             />
