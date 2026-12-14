@@ -563,7 +563,7 @@ export function PillApp() {
                       />
                     )}
                   </div>
-                  <span style={{ fontSize: labelFontPx }} className="inline-flex shrink-0 items-center whitespace-nowrap leading-none">
+                  <span style={{ fontSize: labelFontPx }} className="inline-flex shrink-0 items-center whitespace-nowrap leading-none translate-y-[0.05em]">
                     <RollingDigits
                       value={presetLabel}
                       direction="up"
@@ -744,7 +744,7 @@ export function PillApp() {
                           animate={swapMotion.animate}
                           exit={swapMotion.exit}
                           style={{ fontSize: labelFontPx }}
-                          className="font-medium tracking-tight text-overtime select-none"
+                          className="inline-flex items-center leading-none font-medium tracking-tight text-overtime select-none"
                         >
                           Away
                         </motion.span>
@@ -755,6 +755,7 @@ export function PillApp() {
                           animate={swapMotion.animate}
                           exit={swapMotion.exit}
                           style={{ fontSize: clockFontPx }}
+                          className="inline-flex items-center leading-none translate-y-[0.05em]"
                         >
                           <RollingDigits
                             value={clockStr}
