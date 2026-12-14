@@ -124,6 +124,7 @@ pub struct TimerEngine {
     pub rules: Vec<AppRule>,
     pub session_overrides: HashMap<(String, String), String>,
     pub last_discarded: Option<DiscardedSession>,
+    pub break_complete: bool,
 }
 
 impl TimerEngine {
@@ -175,6 +176,7 @@ impl TimerEngine {
             rules,
             session_overrides: HashMap::new(),
             last_discarded: None,
+            break_complete: false,
         };
 
         engine.restore_from_checkpoint(db, chrono::Utc::now().timestamp());
@@ -252,6 +254,7 @@ impl TimerEngine {
             self.round_index = 1;
             self.cycle_group_id = None;
             self.session_overrides.clear();
+            self.break_complete = false;
         } else if self.round_index > self.preset.rounds_before_long {
             self.round_index = self.preset.rounds_before_long.max(MIN_ROUNDS);
         }
@@ -481,6 +484,7 @@ impl TimerEngine {
         self.last_discarded = None;
         self.last_checkpoint_utc = now_utc;
         self.pre_pause_phase = None;
+        self.break_complete = false;
         self.phase = TimerPhase::RunningFocus;
 
         self.persist_checkpoint(db, now_unbiased_ms);
@@ -532,6 +536,7 @@ impl TimerEngine {
         self.current_segment_task_id = None;
         self.last_discarded = None;
         self.pre_pause_phase = None;
+        self.break_complete = false;
         self.phase = TimerPhase::RunningBreak;
 
         self.persist_checkpoint(db, now_unbiased_ms);
@@ -879,7 +884,16 @@ impl TimerEngine {
         self.round_index = 1;
         self.cycle_group_id = None;
         self.session_overrides.clear();
+        self.break_complete = false;
         Ok(fx)
+    }
+
+    pub fn dismiss_break_complete(&mut self) -> Vec<TimerSideEffect> {
+        if !self.break_complete {
+            return Vec::new();
+        }
+        self.break_complete = false;
+        vec![TimerSideEffect::PhaseChanged(self.phase)]
     }
 
     pub fn discard_session(
@@ -951,6 +965,7 @@ impl TimerEngine {
         self.current_activity = None;
         self.show_feel_prompt_until_utc = None;
         self.last_finished_session_id = None;
+        self.break_complete = false;
 
         vec![TimerSideEffect::PhaseChanged(TimerPhase::Idle)]
     }
@@ -987,6 +1002,7 @@ impl TimerEngine {
         self.session_overrides = d.session_overrides;
         self.current_activity = None;
         self.last_checkpoint_utc = now_utc;
+        self.break_complete = false;
 
         match d.phase {
             TimerPhase::AwayPrompt => {
@@ -1118,6 +1134,7 @@ impl TimerEngine {
                         self.run_start_unbiased_ms = now_unbiased_ms;
                         let mut stop_fx =
                             self.stop_and_commit(db, now_unbiased_ms, now_utc, false)?;
+                        self.break_complete = true;
                         effects.append(&mut stop_fx);
                         effects.push(TimerSideEffect::Chime("break_done".to_string()));
                         effects.push(TimerSideEffect::Notify(
@@ -1307,6 +1324,7 @@ impl TimerEngine {
                 .current_activity
                 .as_ref()
                 .map(|a| a.classification.clone()),
+            break_complete: self.phase == TimerPhase::Idle && self.break_complete,
         }
     }
 

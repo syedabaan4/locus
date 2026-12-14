@@ -330,6 +330,20 @@
     0 4px 10px -2px oklch(0 0 0 / 26%);
 }
 
+@keyframes break-done-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.24;
+  }
+}
+
+.break-done-breathe {
+  animation: break-done-breathe 2.1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
 /* ── Scrollbars ──────────────────────────────────────────────────────────── */
 
 ::-webkit-scrollbar {
@@ -366,7 +380,8 @@
 /* ── Accessibility preferences ───────────────────────────────────────────── */
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-enter {
+  .animate-enter,
+  .break-done-breathe {
     animation: none;
   }
 

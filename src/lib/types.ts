@@ -150,6 +150,7 @@ export interface TimerSnapshot {
   showFeelPrompt: boolean;
   currentAppName: string | null;
   currentAppClassification: string | null;
+  breakComplete: boolean;
 }
 
 export interface QualityBreakdown {

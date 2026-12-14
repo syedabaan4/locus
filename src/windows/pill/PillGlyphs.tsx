@@ -78,6 +78,16 @@ export function BreakGlyph({ scale = 1 }: { scale?: number }) {
   );
 }
 
+export function BreakDoneGlyph({ scale = 1 }: { scale?: number }) {
+  const px = Math.round(15 * scale);
+  return (
+    <svg viewBox="0 0 18 18" fill="none" style={{ width: px, height: px }} className="shrink-0 break-done-breathe" aria-hidden="true">
+      <circle cx="9" cy="9" r={RING_RADIUS} stroke="var(--break)" strokeWidth="1.9" />
+      <path d="M7.6 6.4 11.8 9l-4.2 2.6V6.4Z" fill="var(--break)" />
+    </svg>
+  );
+}
+
 export function PausedGlyph({ scale = 1 }: { scale?: number }) {
   const px = Math.round(13 * scale);
   return (

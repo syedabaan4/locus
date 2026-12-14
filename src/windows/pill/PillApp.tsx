@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Coffee, Pause, Play, SkipForward } from "lucide-react";
+import { ChevronDown, Coffee, Pause, Play, SkipForward, X } from "lucide-react";
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/react";
 import {
   api,
@@ -16,6 +16,7 @@ import type { AppSettings, Preset, TaskItem, TimerPhase } from "@/lib/types";
 import { useTimerStore } from "@/stores/useTimerStore";
 import {
   AwayGlyph,
+  BreakDoneGlyph,
   BreakGlyph,
   FocusRingGlyph,
   FreeFocusGlyph,
@@ -118,7 +119,8 @@ export function PillApp() {
 
   const phase: TimerPhase = snapshot?.phase ?? "idle";
 
-  const isDormant = phase === "idle";
+  const isBreakDone = phase === "idle" && (snapshot?.breakComplete ?? false);
+  const isDormant = phase === "idle" && !isBreakDone;
   const isOvertime = phase === "overtimeFocus";
   const isBreak = phase === "runningBreak";
   const isPaused = phase === "paused";
@@ -141,7 +143,7 @@ export function PillApp() {
   const dotPx = +(3.5 * pillScale).toFixed(1);
 
   const showPomodoroDots =
-    snapshot?.mode === "pomodoro" && (isFocus || (isPaused && snapshot?.kind === "focus"));
+    snapshot?.mode === "pomodoro" && (isFocus || isBreakDone || (isPaused && snapshot?.kind === "focus"));
 
   // Target pill geometry synced cleanly with Rust cursor hit-testing
   // All floating pill bars share a uniform 28px height so icons/text never shift vertically on hover
@@ -167,6 +169,9 @@ export function PillApp() {
     }
     if (isBreak) {
       return isExpanded ? sc(184, 28) : sc(100, 28);
+    }
+    if (isBreakDone) {
+      return isExpanded ? sc(showPomodoroDots ? 204 : 176, 28) : sc(104, 28);
     }
     if (isAway) {
       return isExpanded ? sc(162, 28) : sc(96, 28);
@@ -273,15 +278,17 @@ export function PillApp() {
 
   const glyphKey = isAway
     ? "away"
-    : isPaused
-      ? "paused"
-      : isBreak
-        ? "break"
-        : isOvertime
-          ? "overtime"
-          : snapshot?.mode === "free"
-            ? "flow"
-            : "focus";
+    : isBreakDone
+      ? "break-done"
+      : isPaused
+        ? "paused"
+        : isBreak
+          ? "break"
+          : isOvertime
+            ? "overtime"
+            : snapshot?.mode === "free"
+              ? "flow"
+              : "focus";
 
   // Single persistent "active" viewKey for all active floating states so Pause/Resume/Overtime
   // never unmounts or remounts the clock, chevron, glyph, or dots
@@ -295,7 +302,7 @@ export function PillApp() {
   })();
 
   const notchProgress = (() => {
-    if (isOvertime || isAway) return 1;
+    if (isOvertime || isAway || isBreakDone) return 1;
     if (snapshot?.mode === "free" && (isFocus || isPaused)) return 1;
     const planned = snapshot?.plannedSec;
     if (!planned || planned <= 0) return 0.12;
@@ -304,6 +311,7 @@ export function PillApp() {
 
   const notchFillClass = (() => {
     if (isOvertime || isAway) return "bg-overtime";
+    if (isBreakDone) return "bg-break break-done-breathe";
     if (isBreak) return "bg-break";
     if (isPaused) return "bg-white/45";
     if (isDistracted) return "bg-distract";
@@ -334,6 +342,12 @@ export function PillApp() {
   const handleSkipBreak = async (e: React.MouseEvent) => {
     e.stopPropagation();
     const next = await api.skipBreak();
+    setSnapshot(next);
+  };
+
+  const handleDismissBreakComplete = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const next = await api.dismissBreakComplete();
     setSnapshot(next);
   };
 
@@ -419,7 +433,7 @@ export function PillApp() {
 
   const activePadX = Math.round(9 * pillScale);
   const activeControlsRightInset = Math.max(2, (pillBarH - chevBtnPx) / 2);
-  const activeControlsCount = isAway ? 1 : isOvertime || isBreak ? 3 : 2;
+  const activeControlsCount = isAway ? 1 : isOvertime || isBreak || isBreakDone ? 3 : 2;
   const activeControlsWidth =
     3 + activeControlsCount * btnPx + (activeControlsCount - 1) * 2;
   const activeClockReserve = Math.max(
@@ -429,15 +443,19 @@ export function PillApp() {
   const activeExpandedWidth = (() => {
     const base = isOvertime
       ? 196
-      : isBreak
-        ? 184
-        : isAway
-          ? 162
-          : isPaused
-            ? showPomodoroDots
-              ? 188
-              : 162
-            : 188;
+      : isBreakDone
+        ? showPomodoroDots
+          ? 204
+          : 176
+        : isBreak
+          ? 184
+          : isAway
+            ? 162
+            : isPaused
+              ? showPomodoroDots
+                ? 188
+                : 162
+              : 188;
     return Math.round(base * pillScale);
   })();
   const pillY = isDragging ? 12.5 : isNotchCollapsed ? 0 : 14;
@@ -665,6 +683,7 @@ export function PillApp() {
                         )}
                         {glyphKey === "overtime" && <OvertimeGlyph scale={pillScale} />}
                         {glyphKey === "break" && <BreakGlyph scale={pillScale} />}
+                        {glyphKey === "break-done" && <BreakDoneGlyph scale={pillScale} />}
                         {glyphKey === "paused" && <PausedGlyph scale={pillScale} />}
                         {glyphKey === "away" && <AwayGlyph scale={pillScale} />}
                       </motion.span>
@@ -694,20 +713,25 @@ export function PillApp() {
                     >
                       {roundsTotal <= 6 ? (
                         Array.from({ length: roundsTotal }).map((_, i) => {
-                          const filled = i + 1 <= roundIdx;
+                          const n = i + 1;
+                          const dotClass = isBreakDone
+                            ? n < roundIdx
+                              ? "bg-white/65"
+                              : n === roundIdx
+                                ? "bg-break break-done-breathe"
+                                : "bg-white/20"
+                            : n <= roundIdx
+                              ? isPaused
+                                ? "bg-white/45"
+                                : isDistracted
+                                  ? "bg-distract"
+                                  : "bg-focus"
+                              : "bg-white/20";
                           return (
                             <span
                               key={i}
                               style={{ width: dotPx, height: dotPx }}
-                              className={`rounded-full transition-colors duration-300 ${
-                                filled
-                                  ? isPaused
-                                    ? "bg-white/45"
-                                    : isDistracted
-                                      ? "bg-distract"
-                                      : "bg-focus"
-                                  : "bg-white/20"
-                              }`}
+                              className={`rounded-full transition-colors duration-300 ${dotClass}`}
                             />
                           );
                         })
@@ -715,11 +739,13 @@ export function PillApp() {
                         <span
                           style={{ fontSize: +(10.5 * pillScale).toFixed(1) }}
                           className={`font-medium tabular whitespace-nowrap transition-colors duration-200 ${
-                            isPaused
-                              ? "text-white/45"
-                              : isDistracted
-                                ? "text-distract"
-                                : "text-white/65"
+                            isBreakDone
+                              ? "text-break"
+                              : isPaused
+                                ? "text-white/45"
+                                : isDistracted
+                                  ? "text-distract"
+                                  : "text-white/65"
                           }`}
                         >
                           {roundIdx}/{roundsTotal}
@@ -747,6 +773,21 @@ export function PillApp() {
                           className="inline-flex items-center leading-none font-medium tracking-tight text-overtime select-none"
                         >
                           Away
+                        </motion.span>
+                      ) : isBreakDone ? (
+                        <motion.span
+                          key="break-done"
+                          initial={swapMotion.initial}
+                          animate={swapMotion.animate}
+                          exit={swapMotion.exit}
+                          style={{ fontSize: labelFontPx }}
+                          className={`inline-flex items-center whitespace-nowrap leading-none font-medium tracking-tight text-break select-none ${
+                            isExpanded ? "" : "break-done-breathe"
+                          }`}
+                        >
+                          {isExpanded && snapshot?.mode === "pomodoro" && roundIdx > 1
+                            ? `Round ${roundIdx}`
+                            : "Ready"}
                         </motion.span>
                       ) : (
                         <motion.span
@@ -828,10 +869,54 @@ export function PillApp() {
                       </button>
                       </motion.div>
                     )}
+                    {isBreakDone && (
+                      <>
+                        <motion.div
+                          key="start-next"
+                          initial={{ width: 0, opacity: 0 }}
+                          animate={{ width: btnPx + 2, opacity: 1 }}
+                          exit={{ width: 0, opacity: 0 }}
+                          transition={{ width: widthMotion, opacity: { duration: 0.14, ease: EASE_OUT_CUBIC } }}
+                          className="flex shrink-0 overflow-hidden"
+                        >
+                          <button
+                            type="button"
+                            data-no-drag="true"
+                            aria-label={snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Start Round ${roundIdx}` : "Start focus"}
+                            onClick={(e) => void handleStartFocus(e)}
+                            title={snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Start Round ${roundIdx}` : "Start focus"}
+                            style={{ width: btnPx, height: btnPx }}
+                            className="shrink-0 transition-[transform,background-color,filter] duration-150 active:scale-95 rounded-full bg-focus hover:brightness-110 text-black flex items-center justify-center cursor-pointer"
+                          >
+                            <Play aria-hidden="true" strokeWidth={1.75} style={{ width: iconSmPx, height: iconSmPx }} className="fill-current translate-x-[0.5px]" />
+                          </button>
+                        </motion.div>
+                        <motion.div
+                          key="dismiss-break"
+                          initial={{ width: 0, opacity: 0 }}
+                          animate={{ width: btnPx + 2, opacity: 1 }}
+                          exit={{ width: 0, opacity: 0 }}
+                          transition={{ width: widthMotion, opacity: { duration: 0.14, ease: EASE_OUT_CUBIC } }}
+                          className="flex shrink-0 overflow-hidden"
+                        >
+                          <button
+                            type="button"
+                            data-no-drag="true"
+                            aria-label="Dismiss to idle"
+                            onClick={(e) => void handleDismissBreakComplete(e)}
+                            title="Dismiss to idle"
+                            style={{ width: btnPx, height: btnPx }}
+                            className="shrink-0 transition-[transform,background-color,color] duration-150 active:scale-95 rounded-full flex items-center justify-center text-white/55 hover:text-white hover:bg-white/14 cursor-pointer"
+                          >
+                            <X aria-hidden="true" strokeWidth={1.85} style={{ width: iconMdPx, height: iconMdPx }} />
+                          </button>
+                        </motion.div>
+                      </>
+                    )}
                     </AnimatePresence>
 
                     <AnimatePresence initial={false}>
-                    {!isAway && (
+                    {!isAway && !isBreakDone && (
                       <motion.div
                         key="pause"
                         initial={{ width: 0, opacity: 0 }}

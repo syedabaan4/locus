@@ -32,11 +32,12 @@ impl AppState {
         let initial_scale_pct = (initial_scale * 100.0).round() as i32;
         let initial_notch_scale = engine.settings.notch_scale.clamp(0.7, 2.0);
         let initial_notch_scale_pct = (initial_notch_scale * 100.0).round() as i32;
+        let initial_dormant = engine.phase == TimerPhase::Idle && !engine.break_complete;
         let initial_notch_active = engine.settings.idle_pill_style != "orb"
-            && (engine.phase == TimerPhase::Idle || engine.settings.notch_while_active);
+            && (initial_dormant || engine.settings.notch_while_active);
         let initial_hit_width = if initial_notch_active {
             (40.0 * initial_notch_scale).round() as i32
-        } else if engine.phase == TimerPhase::Idle {
+        } else if initial_dormant {
             (26.0 * initial_scale).round() as i32
         } else {
             (104.0 * initial_scale).round() as i32
@@ -74,8 +75,9 @@ impl AppState {
 
     pub fn emit_snapshot(&self, app: &AppHandle) {
         if let Ok(guard) = self.timer.lock() {
+            let is_dormant = guard.phase == TimerPhase::Idle && !guard.break_complete;
             let notch_active = guard.settings.idle_pill_style != "orb"
-                && (guard.phase == TimerPhase::Idle || guard.settings.notch_while_active);
+                && (is_dormant || guard.settings.notch_while_active);
             self.pill_notch_active.store(notch_active, Ordering::Relaxed);
             let snap = guard.snapshot(self.now_unbiased_ms(), self.now_utc());
             let _ = app.emit("locus:timer-state", &snap);
@@ -113,8 +115,9 @@ impl AppState {
         }
         if let Some(phase) = needs_pill_resize {
             let notch_active = if let Ok(guard) = self.timer.lock() {
+                let is_dormant = phase == TimerPhase::Idle && !guard.break_complete;
                 guard.settings.idle_pill_style != "orb"
-                    && (phase == TimerPhase::Idle || guard.settings.notch_while_active)
+                    && (is_dormant || guard.settings.notch_while_active)
             } else {
                 false
             };

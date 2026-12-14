@@ -1051,3 +1051,59 @@ fn stop_and_end_cycle_resets_rounds_during_break_and_focus() {
     assert_eq!(engine.round_index, 1);
     assert!(engine.cycle_group_id.is_none());
 }
+
+#[test]
+fn break_complete_flag_sets_on_natural_break_end_and_clears_on_dismiss_or_start() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    engine.settings.gentle_overtime = false;
+
+    let mut t_ms: u64 = 1_000;
+    let mut t_utc: i64 = chrono::Utc::now().timestamp() - 4_000;
+
+    // Complete Round 1 -> Short Break
+    engine
+        .start_focus(&db, Some("preset_25_5".into()), None, t_ms, t_utc)
+        .unwrap();
+    assert!(!engine.snapshot(t_ms, t_utc).break_complete);
+
+    t_ms += 1_500_000;
+    t_utc += 1_500;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningBreak);
+    assert!(!engine.snapshot(t_ms, t_utc).break_complete);
+
+    // Break finishes naturally -> break_complete is true while Idle at Round 2
+    t_ms += 300_000;
+    t_utc += 300;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    let snap = engine.snapshot(t_ms, t_utc);
+    assert_eq!(snap.phase, TimerPhase::Idle);
+    assert_eq!(snap.round_index, 2);
+    assert!(snap.break_complete);
+
+    // Dismissing clears break_complete without losing Round 2
+    let fx = engine.dismiss_break_complete();
+    assert!(fx.contains(&TimerSideEffect::PhaseChanged(TimerPhase::Idle)));
+    let after_dismiss = engine.snapshot(t_ms, t_utc);
+    assert!(!after_dismiss.break_complete);
+    assert_eq!(after_dismiss.round_index, 2);
+
+    // Starting Round 2 -> Break finishes again -> starting Round 3 clears break_complete automatically
+    engine
+        .start_focus(&db, Some("preset_25_5".into()), None, t_ms, t_utc)
+        .unwrap();
+    t_ms += 1_500_000;
+    t_utc += 1_500;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    t_ms += 300_000;
+    t_utc += 300;
+    engine.tick(&db, t_ms, t_utc, 0).unwrap();
+    assert!(engine.snapshot(t_ms, t_utc).break_complete);
+
+    engine
+        .start_focus(&db, Some("preset_25_5".into()), None, t_ms, t_utc)
+        .unwrap();
+    assert!(!engine.snapshot(t_ms, t_utc).break_complete);
+    assert_eq!(engine.round_index, 3);
+}

@@ -74,6 +74,7 @@ export function PopoverApp() {
   const isPaused = phase === "paused";
   const isBreak = phase === "runningBreak" || (snapshot?.kind !== "focus" && isPaused);
   const isAway = phase === "awayPrompt";
+  const isBreakDone = isIdle && (snapshot?.breakComplete ?? false);
   const isFree = snapshot?.mode === "free";
 
   const actionRef = useRef({ isIdle, isAway, presetId: snapshot?.presetId, taskId: snapshot?.activeTaskId, deadlineOpen: false });
@@ -284,7 +285,9 @@ export function PopoverApp() {
         ? "Away"
         : isPaused
           ? "Paused"
-          : snapshot?.breakAtLocal && !isFree
+          : isBreakDone
+            ? "Break complete"
+            : snapshot?.breakAtLocal && !isFree
             ? `Break at ${snapshot.breakAtLocal}`
             : snapshot?.todayFocusSec
               ? `${formatDuration(snapshot.todayFocusSec)} today`
@@ -519,7 +522,37 @@ export function PopoverApp() {
                     </div>
                   </Prompt>
                 )}
-                {snapshot?.showFeelPrompt && snapshot.lastFinishedSessionId && !isAway && (
+                {isBreakDone && !isAway && (
+                  <Prompt key="break-done">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="size-2 shrink-0 rounded-full bg-break break-done-breathe" aria-hidden="true" />
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium leading-tight">Break complete</p>
+                          <p className="text-xs text-muted-foreground">
+                            {snapshot?.mode === "pomodoro" && roundIdx > 1
+                              ? `Ready for Round ${roundIdx} of ${roundsTotal}.`
+                              : "Ready for your next focus round."}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          className="text-muted-foreground"
+                          onClick={async () => setSnapshot(await api.dismissBreakComplete())}
+                        >
+                          Dismiss
+                        </Button>
+                        <Button size="xs" onClick={() => void startFocus()}>
+                          {snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Round ${roundIdx}` : "Start"}
+                        </Button>
+                      </div>
+                    </div>
+                  </Prompt>
+                )}
+                {snapshot?.showFeelPrompt && snapshot.lastFinishedSessionId && !isAway && !isBreakDone && (
                   <Prompt key="feel">
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-sm font-medium">How did that session feel?</p>

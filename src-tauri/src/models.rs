@@ -311,6 +311,8 @@ pub struct TimerSnapshot {
     pub show_feel_prompt: bool,
     pub current_app_name: Option<String>,
     pub current_app_classification: Option<String>,
+    #[serde(default)]
+    pub break_complete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

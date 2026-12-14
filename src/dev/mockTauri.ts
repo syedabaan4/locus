@@ -182,6 +182,7 @@ function baseSnapshot(name: string = scenario): TimerSnapshot {
     showFeelPrompt: false,
     currentAppName: "VS Code",
     currentAppClassification: "focused",
+    breakComplete: false,
   };
   const breakAt = new Date(Date.now() + 11 * 60 * 1000);
   const hhmm = `${String(breakAt.getHours()).padStart(2, "0")}:${String(breakAt.getMinutes()).padStart(2, "0")}`;
@@ -194,6 +195,8 @@ function baseSnapshot(name: string = scenario): TimerSnapshot {
       return { ...s, phase: "overtimeFocus", elapsedSec: 1500, remainingSec: 0, overtimeSec: 192 };
     case "break":
       return { ...s, phase: "runningBreak", kind: "short_break", plannedSec: 300, elapsedSec: 74, remainingSec: 226, showFeelPrompt: true, lastFinishedSessionId: "s-last" };
+    case "breakComplete":
+      return { ...s, phase: "idle", kind: "focus", roundIndex: 2, breakComplete: true };
     case "away":
       return { ...s, phase: "awayPrompt", elapsedSec: 840, remainingSec: 660, awaySec: 1260 };
     case "flow":
@@ -225,6 +228,9 @@ setInterval(() => {
     };
     if (remaining <= 0 && snapshot.phase === "runningFocus") {
       snapshot = { ...snapshot, phase: "overtimeFocus", overtimeSec: 0 };
+    } else if (remaining <= 0 && snapshot.phase === "runningBreak") {
+      const nextRound = snapshot.roundIndex >= snapshot.roundsBeforeLong ? 1 : snapshot.roundIndex + 1;
+      snapshot = { ...snapshot, phase: "idle", kind: "focus", roundIndex: nextRound, elapsedSec: 0, remainingSec: 1500, breakComplete: true };
     }
     push();
   } else if (snapshot.phase === "overtimeFocus") {
@@ -448,6 +454,7 @@ mockIPC(
           activeTaskId: task?.id ?? snapshot.activeTaskId,
           activeTaskTitle: task?.title ?? snapshot.activeTaskTitle,
           showFeelPrompt: false,
+          breakComplete: false,
         };
         push();
         return snapshot;
@@ -477,6 +484,7 @@ mockIPC(
           overtimeSec: 0,
           showFeelPrompt: snapshot.kind === "focus",
           lastFinishedSessionId: snapshot.kind === "focus" ? "s-last" : snapshot.lastFinishedSessionId,
+          breakComplete: false,
         };
         push();
         void emit("locus:sessions-changed", null);
@@ -519,9 +527,13 @@ mockIPC(
         return snapshot;
       case "skip_break":
         discardedSnapshot = null;
-        snapshot = { ...snapshot, phase: "idle", kind: "focus", plannedSec: 1500, elapsedSec: 0, remainingSec: 1500, roundIndex: snapshot.roundIndex + 1 };
+        snapshot = { ...snapshot, phase: "idle", kind: "focus", plannedSec: 1500, elapsedSec: 0, remainingSec: 1500, roundIndex: snapshot.roundIndex + 1, breakComplete: false };
         push();
         void emit("locus:sessions-changed", null);
+        return snapshot;
+      case "dismiss_break_complete":
+        snapshot = { ...snapshot, breakComplete: false };
+        push();
         return snapshot;
       case "resolve_away":
         if (a.action === "discard") {

@@ -151,6 +151,20 @@ pub fn skip_break(app: AppHandle, state: State<'_, AppState>) -> Result<TimerSna
 }
 
 #[tauri::command]
+pub fn dismiss_break_complete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<TimerSnapshot, String> {
+    let fx = {
+        let mut guard = state.timer.lock().map_err(|_| "Mutex poisoned".to_string())?;
+        guard.dismiss_break_complete()
+    };
+    state.handle_side_effects(&app, fx);
+    state.emit_snapshot(&app);
+    state.current_snapshot()
+}
+
+#[tauri::command]
 pub fn resolve_away(
     app: AppHandle,
     state: State<'_, AppState>,

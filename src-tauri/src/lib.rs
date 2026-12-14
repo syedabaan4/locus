@@ -159,6 +159,7 @@ pub fn run() {
             commands::timer::restore_discarded_session,
             commands::timer::start_break_now,
             commands::timer::skip_break,
+            commands::timer::dismiss_break_complete,
             commands::timer::resolve_away,
             commands::timer::select_preset,
             commands::timer::set_rounds,
