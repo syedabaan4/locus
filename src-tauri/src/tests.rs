@@ -806,7 +806,7 @@ fn migration_v4_upgrades_default_social_rules_without_clobbering_custom_rules() 
     let version: i64 = conn
         .query_row("PRAGMA user_version;", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 
     let social_pat: String = conn
         .query_row(
@@ -947,4 +947,55 @@ fn theme_setting_defaults_to_dark_and_persists_valid_modes() {
     settings.theme = "invalid".to_string();
     save_settings(&db, &settings).unwrap();
     assert_eq!(get_settings(&db).unwrap().theme, "dark");
+}
+
+#[test]
+fn ai_workspace_detection_covers_gemini_and_major_ai_tools_without_false_positives() {
+    let db = Database::open_in_memory().unwrap();
+    let rules = list_app_rules(&db).unwrap();
+
+    for (title, host) in [
+        ("Google Gemini - Brave", Some("gemini.google.com")),
+        ("Google Gemini - Brave", None),
+        ("Google AI Studio - Brave", Some("aistudio.google.com")),
+        ("NotebookLM - Brave", Some("notebooklm.google.com")),
+        ("Perplexity - Brave", Some("www.perplexity.ai")),
+        ("DeepSeek - Brave", Some("chat.deepseek.com")),
+        ("Grok - Brave", Some("grok.com")),
+        ("Microsoft Copilot - Brave", Some("copilot.microsoft.com")),
+        ("Le Chat — Mistral AI - Brave", Some("chat.mistral.ai")),
+        ("Poe - Fast, Helpful AI Chat - Brave", Some("poe.com")),
+        ("T3 Chat - Brave", Some("t3.chat")),
+        ("Qwen - Brave", Some("chat.qwen.ai")),
+        ("Kimi - Brave", Some("www.kimi.com")),
+        ("OpenRouter - Brave", Some("openrouter.ai")),
+        ("Hugging Face - Brave", Some("huggingface.co")),
+        ("v0 by Vercel - Brave", Some("v0.dev")),
+        ("Lovable - Brave", Some("lovable.dev")),
+        ("bolt.new - Brave", Some("bolt.new")),
+    ] {
+        let (name, cls, _) = classify_window_with_url(&rules, "brave.exe", title, host);
+        assert_eq!(
+            cls, "focused",
+            "expected focused for AI site title={title:?} host={host:?}"
+        );
+        assert_eq!(
+            name, "AI Workspace",
+            "expected AI Workspace for title={title:?} host={host:?}"
+        );
+    }
+
+    // Native AI desktop apps
+    let (cg_name, cg_cls, _) = classify_window(&rules, "chatgpt.exe", "ChatGPT");
+    assert_eq!(cg_name, "ChatGPT");
+    assert_eq!(cg_cls, "focused");
+
+    // No false positives on Path of Exile or lowercase "grok" in articles
+    for (title, host) in [
+        ("Path of Exile - PoE Wiki - Brave", Some("www.poewiki.net")),
+        ("How to grok Rust lifetimes - Brave", Some("example.com")),
+    ] {
+        let (_, cls, _) = classify_window_with_url(&rules, "brave.exe", title, host);
+        assert_eq!(cls, "neutral", "unexpected AI match for title={title:?}");
+    }
 }

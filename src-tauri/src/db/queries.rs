@@ -1587,7 +1587,26 @@ pub fn classify_window_with_url(
         }
     }
 
-    // 2. Wildcard pattern rules matched against the active browser URL host first
+    // 2. Native non-browser exe rules (priority > 10) beat wildcard browser-site rules so
+    //    dedicated desktop apps like ChatGPT, Claude, Figma, Obsidian, or VS Code (even when
+    //    editing a file named `youtube.ts` or `reddit.rs`) keep their own app identity.
+    //    Browsers use priority 10 fallbacks so site/URL rules still classify their tabs first.
+    if host_clean.is_none() {
+        for rule in &sorted {
+            if rule.app_exe == exe_lower
+                && rule.title_pattern.as_deref().unwrap_or("").is_empty()
+                && rule.priority > 10
+            {
+                let label = rule
+                    .display_label
+                    .clone()
+                    .unwrap_or_else(|| pretty_exe_name(&exe_lower));
+                return (label, rule.classification.clone(), None);
+            }
+        }
+    }
+
+    // 3. Wildcard pattern rules matched against the active browser URL host first
     if let Some(host) = host_clean {
         for rule in &sorted {
             if rule.app_exe != "*" {
@@ -1599,7 +1618,7 @@ pub fn classify_window_with_url(
         }
     }
 
-    // 3. Wildcard pattern rules matched against the window title
+    // 4. Wildcard pattern rules matched against the window title
     for rule in &sorted {
         if rule.app_exe != "*" {
             continue;
@@ -1609,7 +1628,7 @@ pub fn classify_window_with_url(
         }
     }
 
-    // 4. Exe-level fallback rules without a pattern
+    // 5. Exe-level fallback rules without a pattern (e.g. browsers at priority 10)
     for rule in &sorted {
         let exe_matches = rule.app_exe == "*" || rule.app_exe == exe_lower;
         if !exe_matches {

@@ -1,10 +1,12 @@
 use rusqlite::{params, Connection};
 
-const LATEST_VERSION: i64 = 4;
+const LATEST_VERSION: i64 = 5;
 
+const OLD_AI_WORKSPACE_PATTERN_V1: &str = r"(?i)\b(claude|chatgpt|anthropic|openai)\b";
 const OLD_SOCIAL_FEED_PATTERN_V1: &str = r"(?i)(twitter|x\.com|reddit|instagram|facebook|threads)";
 const OLD_VIDEO_STREAM_PATTERN_V1: &str = r"(?i)\b(youtube|netflix|twitch|tiktok)\b";
 
+pub const AI_WORKSPACE_PATTERN_V5: &str = r"(?i)\b(claude|chatgpt|anthropic|openai|gemini|aistudio\.google|google ai studio|notebooklm|perplexity|deepseek|grok\.com|copilot|mistral|poe\.com|t3\.chat|t3 chat|qwen|kimi\.(?:com|ai)|openrouter|huggingface|hugging face|v0\.(?:dev|app)|lovable\.dev|bolt\.new)\b|(?-i:(?:^|\s)Grok(?:\s*[-—–|]|$)|(?:^|\s)Poe(?:\s*[-—–|]|$)|(?:^|\s)Kimi(?:\s*[-—–|]|$))";
 pub const SOCIAL_FEED_PATTERN_V4: &str = r"(?i)\b(twitter|x\.com|reddit|redd\.it|instagram|facebook|fb\.com|messenger\.com|threads\.(?:net|com)|bluesky|bsky\.app|linkedin|snapchat|pinterest|tumblr|mastodon|9gag|4chan|imgur|quora|weibo|vk\.com)\b|(?-i:\s/\sX(?:\s*[-—–|]|$)|\bon\s+X:|\bX Pro(?:\s*[-—–|]|$)|^X\.\s+It['’]s what['’]s happening|(?:^|[•|—–-]\s*|\(\d+\)\s*)Threads(?:\s*[-—–|•]|$)|(?:^|\(\d+\)\s*)Messenger(?:\s*[-—–|]|$))|(?:^|[\s:•|—–])r/[A-Za-z0-9_]{2,}\b";
 pub const VIDEO_STREAM_PATTERN_V4: &str = r"(?i)\b(youtube|youtu\.be|netflix|twitch|tiktok|kick\.com|disneyplus|hulu|primevideo|prime video|crunchyroll|hbomax|rumble\.com|bilibili|dailymotion)\b|\bdisney\+|(?-i:\|\s*Kick(?:\s*[-—–|]|$))";
 pub const DISCORD_WEB_PATTERN_V4: &str = r"(?i)\bdiscord\.com\b|\bdiscord\s*\|";
@@ -35,8 +37,53 @@ pub fn run_migrations(conn: &Connection) -> Result<(), String> {
 
     if current_version < 4 {
         migrate_v4(conn)?;
+        conn.execute("PRAGMA user_version = 4;", [])
+            .map_err(|e| format!("Failed updating user_version: {e}"))?;
+    }
+
+    if current_version < 5 {
+        migrate_v5(conn)?;
         conn.execute(&format!("PRAGMA user_version = {LATEST_VERSION};"), [])
             .map_err(|e| format!("Failed updating user_version: {e}"))?;
+    }
+
+    Ok(())
+}
+
+fn migrate_v5(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "
+        UPDATE app_rules
+        SET title_pattern = ?1
+        WHERE app_exe = '*'
+          AND display_label = 'AI Workspace'
+          AND title_pattern = ?2
+        ",
+        params![AI_WORKSPACE_PATTERN_V5, OLD_AI_WORKSPACE_PATTERN_V1],
+    )
+    .map_err(|e| format!("Failed updating AI Workspace rule in v5 migration: {e}"))?;
+
+    for (exe, label) in [
+        ("chatgpt.exe", "ChatGPT"),
+        ("windsurf.exe", "Windsurf"),
+        ("lm studio.exe", "LM Studio"),
+        ("lmstudio.exe", "LM Studio"),
+        ("t3code.exe", "T3 Code"),
+        ("t3 code.exe", "T3 Code"),
+        ("antigravity.exe", "Antigravity"),
+        ("codex.exe", "Codex"),
+    ] {
+        conn.execute(
+            "
+            INSERT INTO app_rules (app_exe, title_pattern, display_label, classification, priority)
+            SELECT ?1, NULL, ?2, 'focused', 50
+            WHERE NOT EXISTS (
+                SELECT 1 FROM app_rules WHERE app_exe = ?1 AND title_pattern IS NULL
+            )
+            ",
+            params![exe, label],
+        )
+        .map_err(|e| format!("Failed adding AI app rule {exe} in v5 migration: {e}"))?;
     }
 
     Ok(())
