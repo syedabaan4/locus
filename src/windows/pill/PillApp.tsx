@@ -581,11 +581,11 @@ export function PillApp() {
                       />
                     )}
                   </div>
-                  <span style={{ fontSize: labelFontPx }} className="inline-flex shrink-0 items-center whitespace-nowrap leading-none translate-y-[0.05em]">
+                  <span style={{ fontSize: clockFontPx }} className="inline-flex shrink-0 items-center whitespace-nowrap leading-none translate-y-[0.05em]">
                     <RollingDigits
                       value={presetLabel}
                       direction="up"
-                      className="font-medium text-white/90"
+                      className="font-medium tracking-tight text-white/90"
                     />
                   </span>
                 </div>
