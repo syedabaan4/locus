@@ -56,11 +56,11 @@ export function buildDesktopConflictInfo(
     remote.kind === "focus"
       ? remote.presetName
       : remote.kind === "long_break"
-        ? "Long Break"
+        ? "Long break"
         : "Break";
   const desktopOwnerName =
     remote.ownerName.trim() ||
-    (remote.ownerPlatform === "windows" ? "Desktop" : "Phone");
+    (remote.ownerPlatform === "windows" ? "Your computer" : "Phone");
 
   return {
     desktopSessionId: remote.sessionId ?? "",

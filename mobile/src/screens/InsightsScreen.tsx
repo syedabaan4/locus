@@ -199,7 +199,7 @@ function sessionMeta(s: SessionSummaryRow) {
   } else if (s.outcome === "skipped") {
     parts.push("Skipped");
   }
-  if (s.sourcePlatform === "windows") parts.push("Desktop");
+  if (s.sourcePlatform === "windows") parts.push("Computer");
   return parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
 }
 

@@ -300,7 +300,8 @@ function sendRemoteCommand(
   cmd: Parameters<typeof locusSyncClient.sendTimerCommand>[0],
 ): boolean {
   if (!get().syncStatus.connected) {
-    useToastStore.getState().show("Desktop is offline", { durationMs: 2500 });
+    const name = get().syncStatus.pairedDevice?.name?.trim() || "Your computer";
+    useToastStore.getState().show(`${name} isn't connected`, { durationMs: 2500 });
     return false;
   }
   void locusSyncClient.sendTimerCommand(cmd);
@@ -699,13 +700,14 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
   const awaySec = s.companion.kind === "mirroring" ? s.companion.awaySec : null;
   const ownerPrefix =
     s.companion.kind === "mirroring"
-      ? `${s.companion.ownerName?.trim() || (s.companion.ownerPlatform === "windows" ? "Desktop" : "Phone")} · `
+      ? `${s.companion.ownerName?.trim() || (s.companion.ownerPlatform === "windows" ? "Computer" : "Phone")} · `
       : "";
 
   const inActiveFocus = s.phase === "runningFocus" || s.phase === "overtimeFocus";
   const monitorUsage =
     inActiveFocus && (isMirrored ? s.phoneDistractionGuard : s.settings.appTrackingEnabled);
-  const guardSubtitleSuffix = isMirrored && monitorUsage ? " · Guarding phone" : "";
+  const guardSubtitleSuffix = isMirrored && monitorUsage ? " · Phone distractions count" : "";
+  const roundLabel = preset?.mode === "free" ? "Flow" : `Round ${s.roundIndex} of ${s.roundsBeforeLong}`;
 
   let payload: TimerNotificationPayload;
   if (s.phase === "idle") {
@@ -743,10 +745,7 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
     payload = {
       active: true,
       title: `${ownerPrefix}Overtime${taskSuffix}`,
-      subtitle:
-        isMirrored && monitorUsage
-          ? "Guarding phone · Tap Start break when ready"
-          : "Tap Start break when ready",
+      subtitle: `Time is up${guardSubtitleSuffix}`,
       chronometerBaseMs: nowMs - overtimeSec * 1000,
       countDown: false,
       showPause: false,
@@ -774,7 +773,7 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
     payload = {
       active: true,
       title: `${ownerPrefix}Away · ${formatClock(awaySec).text}`,
-      subtitle: "Open Locus to resolve away time",
+      subtitle: "Open Locus to decide whether it counts",
       chronometerBaseMs: null,
       countDown: true,
       showPause: false,
@@ -790,7 +789,7 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
     payload = {
       active: true,
       title: `${ownerPrefix}${s.kind === "focus" ? "Paused" : "Break paused"} · ${formatClock(shown).text}`,
-      subtitle: activeTask?.title ?? "Tap Resume to continue",
+      subtitle: activeTask?.title ?? roundLabel,
       chronometerBaseMs: null,
       countDown: true,
       showPause: false,
@@ -874,10 +873,10 @@ function applyRemoteMirror(
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       void locusNative.notifyAlert({
         id: 4050,
-        title: "Focus block complete",
+        title: "Focus round complete",
         body:
           remote.phase === "overtimeFocus"
-            ? "Counting gentle overtime on desktop."
+            ? "Overtime is counting. Start a break when you're ready."
             : "Time for a break.",
         vibrate: true,
       });
@@ -886,7 +885,7 @@ function applyRemoteMirror(
       void locusNative.notifyAlert({
         id: 4051,
         title: "Break complete",
-        body: "Ready for your next focus round on desktop.",
+        body: "Ready for your next focus round.",
         vibrate: true,
       });
     }
@@ -1407,7 +1406,9 @@ export const useLocusStore = create<LocusState>((set, get) => ({
               void locusNative.notifyAlert({
                 id: DISTRACTION_NOTIF_ID,
                 title: "Distracting app open",
-                body: `${classified.appName} is open during focus.`,
+                body: isMirrored
+                  ? `${classified.appName} counts against your focus on ${cur.companion.kind === "mirroring" ? cur.companion.ownerName?.trim() || "your computer" : "your computer"}.`
+                  : `${classified.appName} is open during focus.`,
                 vibrate: cur.settings.soundEnabled,
               });
             }
@@ -1812,8 +1813,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
           if (s.settings.soundEnabled) {
             void locusNative.notifyAlert({
               id: 4050,
-              title: "Focus block complete",
-              body: "Counting gentle overtime. Tap Start break when ready.",
+              title: "Focus round complete",
+              body: "Overtime is counting. Start a break when you're ready.",
               vibrate: true,
             });
           }
@@ -1823,7 +1824,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
           if (s.settings.soundEnabled) {
             void locusNative.notifyAlert({
               id: 4050,
-              title: "Focus block complete",
+              title: "Focus round complete",
               body: "Time for a break.",
               vibrate: true,
             });

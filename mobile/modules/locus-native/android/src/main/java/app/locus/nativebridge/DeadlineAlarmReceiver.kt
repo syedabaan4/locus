@@ -68,11 +68,7 @@ class DeadlineAlarmReceiver : BroadcastReceiver() {
         null
       }
 
-      val smallIcon = if (context.applicationInfo.icon != 0) {
-        context.applicationInfo.icon
-      } else {
-        android.R.drawable.ic_lock_idle_alarm
-      }
+      val smallIcon = R.drawable.ic_stat_locus
 
       val builder = NotificationCompat.Builder(context, FocusTimerService.CHANNEL_ALERTS)
         .setSmallIcon(smallIcon)
@@ -127,7 +123,7 @@ class DeadlineAlarmReceiver : BroadcastReceiver() {
         } else {
           val lead = formatLeadDuration(remainingSec)
           val text = if (dueTime.isNotEmpty()) "$taskTitle — due at $dueTime" else taskTitle
-          "Upcoming deadline (in $lead)" to text
+          "Due in $lead" to text
         }
 
         postAlertNotification(

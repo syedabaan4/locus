@@ -1106,8 +1106,7 @@ impl TimerEngine {
                         effects.push(TimerSideEffect::Notify(
                             "Focus round complete".to_string(),
                             if self.preset.allow_overtime && self.settings.gentle_overtime {
-                                "Counting up gently in flow. Start your break whenever you're ready."
-                                    .to_string()
+                                "Overtime is counting. Start a break when you're ready.".to_string()
                             } else {
                                 "Time for a break.".to_string()
                             },

@@ -48,33 +48,30 @@ class FocusTimerService : Service() {
       if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
       val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-      if (nm.getNotificationChannel(CHANNEL_TIMER) == null) {
-        val timerChannel = NotificationChannel(
-          CHANNEL_TIMER,
-          "Active Focus Timer",
-          NotificationManager.IMPORTANCE_LOW
-        ).apply {
-          description = "Ongoing timer countdown and focus controls"
-          setShowBadge(false)
-          enableVibration(false)
-          setSound(null, null)
-          lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-        }
-        nm.createNotificationChannel(timerChannel)
+      // Re-creating updates the name and description; user settings are kept.
+      val timerChannel = NotificationChannel(
+        CHANNEL_TIMER,
+        "Timer",
+        NotificationManager.IMPORTANCE_LOW
+      ).apply {
+        description = "The running timer and its controls"
+        setShowBadge(false)
+        enableVibration(false)
+        setSound(null, null)
+        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
       }
+      nm.createNotificationChannel(timerChannel)
 
-      if (nm.getNotificationChannel(CHANNEL_ALERTS) == null) {
-        val alertChannel = NotificationChannel(
-          CHANNEL_ALERTS,
-          "Session & Deadline Alerts",
-          NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-          description = "Session completion alerts and task deadline reminders"
-          enableVibration(true)
-          lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-        }
-        nm.createNotificationChannel(alertChannel)
+      val alertChannel = NotificationChannel(
+        CHANNEL_ALERTS,
+        "Alerts",
+        NotificationManager.IMPORTANCE_HIGH
+      ).apply {
+        description = "When a session or break ends, distracting apps, and task deadlines"
+        enableVibration(true)
+        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
       }
+      nm.createNotificationChannel(alertChannel)
     }
   }
 
@@ -190,11 +187,7 @@ class FocusTimerService : Service() {
       null
     }
 
-    val smallIcon = if (applicationInfo.icon != 0) {
-      applicationInfo.icon
-    } else {
-      android.R.drawable.ic_lock_idle_alarm
-    }
+    val smallIcon = R.drawable.ic_stat_locus
 
     val builder = NotificationCompat.Builder(this, CHANNEL_TIMER)
       .setSmallIcon(smallIcon)

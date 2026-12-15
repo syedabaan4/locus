@@ -914,10 +914,10 @@ function SyncPanel() {
                 />
                 <div className="min-w-0 flex-1 space-y-2.5">
                   <p className="text-sm">
-                    Open Locus on Android → Settings → Sync → Pair with desktop, then scan this code.
+                    On your phone, open Locus, go to Settings and tap Pair, then scan this code.
                   </p>
                   <p className="text-xs text-muted-foreground tabular">
-                    {remainingSec > 0 ? `Expires in ${mins}:${secs}` : "Code expired. Cancel and try again."}
+                    {remainingSec > 0 ? `Expires in ${mins}:${secs}` : "This code has expired. Cancel and pair again for a new one."}
                   </p>
                   <div className="space-y-2">
                     <button
@@ -925,7 +925,7 @@ function SyncPanel() {
                       onClick={() => setManualOpen((o) => !o)}
                       className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      Can&apos;t scan? Enter manually
+                      Can&apos;t scan? Type the code instead
                       <ChevronDown className={cn("size-3.5 transition-transform", manualOpen && "rotate-180")} />
                     </button>
                     {manualOpen && (
@@ -937,7 +937,7 @@ function SyncPanel() {
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-3">
-                          <span className="text-muted-foreground">Pair code</span>
+                          <span className="text-muted-foreground">Code</span>
                           <span className="font-mono tracking-wider select-all">{pairing.pairCode}</span>
                         </div>
                       </div>
@@ -972,7 +972,7 @@ function SyncPanel() {
                   <span className="truncate text-sm font-medium">{syncStatus.pairedDevice.name}</span>
                 </div>
                 <p className="text-sm text-muted-foreground">
-                  {syncStatus.connected ? "Connected" : "Offline"} ·{" "}
+                  {syncStatus.syncing ? "Syncing…" : syncStatus.connected ? "Connected" : "Not connected"} ·{" "}
                   {formatLastSynced(
                     syncStatus.lastSyncedAtUtc ?? syncStatus.pairedDevice.lastSyncedAtUtc,
                     nowSec,
@@ -999,37 +999,38 @@ function SyncPanel() {
               </div>
             </div>
             <SettingRow
-              title="Phone distraction guard"
-              description="Watch for distracting phone apps during PC focus sessions. Synced."
+              title="Count phone distractions"
+              description={`Distracting apps on ${syncStatus.pairedDevice.name} count against focus on this computer.`}
             >
               <Switch
                 checked={syncStatus.phoneDistractionGuard}
                 onCheckedChange={(v) => void handleToggleGuard(v)}
-                aria-label="Phone distraction guard"
+                aria-label="Count phone distractions"
               />
             </SettingRow>
             {computerNameRow}
           </Card>
-          <div className="space-y-1 px-1">
-            <p className="text-xs text-muted-foreground">Syncs over local Wi-Fi only.</p>
-            {syncStatus.lastError && <p className="text-xs text-destructive">{syncStatus.lastError}</p>}
-          </div>
+          <p className="px-1 text-xs text-muted-foreground" title={syncStatus.lastError ?? undefined}>
+            {syncStatus.connected
+              ? "Syncs over your Wi-Fi only. Nothing goes to the cloud."
+              : `Open Locus on ${syncStatus.pairedDevice.name} and keep both on the same Wi-Fi.`}
+          </p>
         </>
       ) : (
         <>
           <Card className="gap-0 py-0">
             {computerNameRow}
             <SettingRow
-              title="Pair Android device"
-              description="Sync tasks, deadlines, sessions, and live timer over local Wi-Fi."
+              title="Pair phone"
+              description="See this computer's timer on your Android phone and keep tasks and sessions in sync."
             >
               <Button size="sm" disabled={startingPair} onClick={() => void handleStartPairing()}>
-                {startingPair ? "Starting…" : "Pair device"}
+                {startingPair ? "Starting…" : "Pair phone"}
               </Button>
             </SettingRow>
           </Card>
           <p className="px-1 text-xs text-muted-foreground">
-            Zero cloud. Traffic is encrypted and only starts when you pair a device.
+            Syncs over your Wi-Fi only, encrypted. Nothing goes to the cloud.
           </p>
         </>
       )}

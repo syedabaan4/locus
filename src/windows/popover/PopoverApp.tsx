@@ -504,7 +504,7 @@ export function PopoverApp() {
                     if (!guardOn) {
                       return (
                         <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                          <span className="truncate">Phone guard off</span>
+                          <span className="truncate">Phone distractions ignored</span>
                           <Button
                             variant="ghost"
                             size="xs"
@@ -519,8 +519,8 @@ export function PopoverApp() {
                       <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
                         <span className="truncate">
                           {syncStatus.connected
-                            ? `Guarding ${syncStatus.pairedDevice.name}`
-                            : `${syncStatus.pairedDevice.name} offline · Phone not guarded`}
+                            ? "Phone distractions count"
+                            : `${syncStatus.pairedDevice.name} not connected · Phone not counted`}
                         </span>
                       </div>
                     );
@@ -533,17 +533,17 @@ export function PopoverApp() {
                   <Prompt key="away">
                     <div className="space-y-0.5">
                       <p className="text-sm font-medium">You were away for {formatDuration(snapshot?.awaySec ?? 0)}</p>
-                      <p className="text-xs text-muted-foreground">What should happen to that time?</p>
+                      <p className="text-xs text-muted-foreground">Resume leaves the away time out.</p>
                     </div>
                     <div className="mt-3 grid grid-cols-2 gap-2">
                       <Button size="sm" onClick={async () => setSnapshot(await api.resolveAway("resume"))}>
                         Resume
                       </Button>
                       <Button size="sm" variant="secondary" onClick={async () => setSnapshot(await api.resolveAway("count_offline"))}>
-                        Count as focus
+                        Count it and resume
                       </Button>
-                      <Button size="sm" variant="secondary" onClick={async () => setSnapshot(await api.resolveAway("keep_pre_lock"))}>
-                        End & save
+                      <Button size="sm" variant="ghost" onClick={async () => setSnapshot(await api.resolveAway("keep_pre_lock"))}>
+                        End session
                       </Button>
                       <Button
                         size="sm"

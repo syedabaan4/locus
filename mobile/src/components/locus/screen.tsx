@@ -1,3 +1,7 @@
+import { router } from "expo-router";
+import { ChevronLeft } from "lucide-react-native";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
 import { Text } from "@/components/ui/text";
 import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
@@ -29,6 +33,19 @@ export function PageHeader({ title, description, right }: { title: string; descr
         {description ? <Text className="text-[13px] text-muted-foreground">{description}</Text> : null}
       </View>
       {right}
+    </View>
+  );
+}
+
+/** Header for a page pushed on top of the tabs, with a back button. */
+export function SubPageHeader({ title, description, right }: { title: string; description?: string; right?: ReactNode }) {
+  return (
+    <View className="gap-1">
+      <Button variant="ghost" size="sm" className="-ml-3 self-start px-2" accessibilityLabel="Back" onPress={() => router.back()}>
+        <Icon as={ChevronLeft} className="size-5" />
+        <Text className="text-[15px]">Settings</Text>
+      </Button>
+      <PageHeader title={title} description={description} right={right} />
     </View>
   );
 }

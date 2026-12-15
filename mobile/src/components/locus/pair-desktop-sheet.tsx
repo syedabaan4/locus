@@ -6,6 +6,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import { useLocusStore } from "@/store/useLocusStore";
 import { useToastStore } from "@/store/useToastStore";
+import { friendlySyncError } from "@/sync/copy";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
@@ -17,7 +18,23 @@ type PairActionState =
   | { status: "submitting"; mode: PairMode }
   | { status: "error"; mode: PairMode; message: string };
 
-const DEFAULT_PORT = "48219";
+const DEFAULT_PORT = 48219;
+
+/** Accepts "192.168.1.42" or "192.168.1.42:48219", as the computer shows it. */
+function parseAddress(raw: string): { host: string; port: number } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const m = /^(.+?)(?::(\d{1,5}))?$/.exec(trimmed);
+  if (!m) return null;
+  const port = m[2] ? parseInt(m[2], 10) : DEFAULT_PORT;
+  if (port < 1 || port > 65535) return null;
+  return { host: m[1], port };
+}
+
+function pairedToast() {
+  const name = useLocusStore.getState().syncStatus.pairedDevice?.name;
+  useToastStore.getState().show(name ? `Paired with ${name}` : "Paired");
+}
 
 export function PairDesktopSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const pairWithQr = useLocusStore((s) => s.pairWithQr);
@@ -27,8 +44,7 @@ export function PairDesktopSheet({ open, onClose }: { open: boolean; onClose: ()
   const [mode, setMode] = useState<PairMode>("scan");
   const [actionState, setActionState] = useState<PairActionState>({ status: "idle" });
 
-  const [host, setHost] = useState("");
-  const [port, setPort] = useState(DEFAULT_PORT);
+  const [address, setAddress] = useState("");
   const [code, setCode] = useState("");
 
   const [prevOpen, setPrevOpen] = useState(open);
@@ -56,50 +72,45 @@ export function PairDesktopSheet({ open, onClose }: { open: boolean; onClose: ()
     try {
       await pairWithQr(result.data);
       if (attemptId !== attemptIdRef.current) return;
-      useToastStore.getState().show("Paired with desktop");
+      pairedToast();
       handleClose();
     } catch (err) {
       if (attemptId !== attemptIdRef.current) return;
       setActionState({
         status: "error",
         mode: "scan",
-        message: err instanceof Error ? err.message : "Could not connect to desktop.",
+        message: friendlySyncError(err instanceof Error ? err.message : null) ?? "Couldn't connect to your computer.",
       });
     }
   };
 
   const handleManualPair = async () => {
     if (actionState.status === "submitting") return;
-    const trimmedHost = host.trim();
-    const portNum = parseInt(port.trim(), 10);
+    const parsed = parseAddress(address);
     const trimmedCode = code.trim();
 
-    if (!trimmedHost) {
-      setActionState({ status: "error", mode: "manual", message: "Enter the desktop IP address." });
-      return;
-    }
-    if (!Number.isFinite(portNum) || portNum < 1 || portNum > 65535) {
-      setActionState({ status: "error", mode: "manual", message: "Enter a valid port number." });
+    if (!parsed) {
+      setActionState({ status: "error", mode: "manual", message: "Enter the address shown on your computer." });
       return;
     }
     if (!/^\d{6}$/.test(trimmedCode)) {
-      setActionState({ status: "error", mode: "manual", message: "Enter the 6-digit pairing code." });
+      setActionState({ status: "error", mode: "manual", message: "Enter the 6-digit code shown on your computer." });
       return;
     }
 
     const attemptId = ++attemptIdRef.current;
     setActionState({ status: "submitting", mode: "manual" });
     try {
-      await pairWithManualCode(trimmedHost, portNum, trimmedCode);
+      await pairWithManualCode(parsed.host, parsed.port, trimmedCode);
       if (attemptId !== attemptIdRef.current) return;
-      useToastStore.getState().show("Paired with desktop");
+      pairedToast();
       handleClose();
     } catch (err) {
       if (attemptId !== attemptIdRef.current) return;
       setActionState({
         status: "error",
         mode: "manual",
-        message: err instanceof Error ? err.message : "Could not connect to desktop.",
+        message: friendlySyncError(err instanceof Error ? err.message : null) ?? "Couldn't connect to your computer.",
       });
     }
   };
@@ -110,7 +121,8 @@ export function PairDesktopSheet({ open, onClose }: { open: boolean; onClose: ()
   const manualError = actionState.status === "error" && actionState.mode === "manual" ? actionState.message : null;
 
   return (
-    <Sheet open={open} onClose={handleClose} title="Pair with desktop" description="Same Wi-Fi required. Zero cloud.">
+    <Sheet open={open} onClose={handleClose} title="Pair with your computer"
+      description="On your computer, open Locus, go to Settings, then Sync, and choose Pair phone. Keep both on the same Wi-Fi.">
       <View className="gap-4 pb-2">
         <ToggleGroup
           type="single"
@@ -126,10 +138,10 @@ export function PairDesktopSheet({ open, onClose }: { open: boolean; onClose: ()
           }}
         >
           <ToggleGroupItem value="scan" isFirst className="flex-1 shrink">
-            <Text>Scan QR</Text>
+            <Text>Scan code</Text>
           </ToggleGroupItem>
           <ToggleGroupItem value="manual" isLast className={cn("flex-1 shrink border-l-0")}>
-            <Text>Enter manually</Text>
+            <Text>Type code</Text>
           </ToggleGroupItem>
         </ToggleGroup>
 
@@ -173,7 +185,7 @@ export function PairDesktopSheet({ open, onClose }: { open: boolean; onClose: ()
           ) : (
             <View className="items-center gap-3 rounded-xl border border-border bg-card px-4 py-6">
               <Text className="text-center text-[13px] leading-5 text-muted-foreground">
-                Camera access is only used to scan the QR code in desktop Settings.
+                The camera is only used to scan the code on your computer.
               </Text>
               <Button variant="outline" size="sm" onPress={() => void requestPermission()}>
                 <Text>Allow camera</Text>
@@ -183,28 +195,18 @@ export function PairDesktopSheet({ open, onClose }: { open: boolean; onClose: ()
         ) : (
           <View className="gap-3">
             <View className="gap-1.5">
-              <Text className="text-xs text-muted-foreground">Desktop IP</Text>
+              <Text className="text-xs text-muted-foreground">Address</Text>
               <Input
-                value={host}
-                onChangeText={setHost}
-                placeholder="192.168.1.42"
+                value={address}
+                onChangeText={setAddress}
+                placeholder="192.168.1.42:48219"
                 keyboardType="numbers-and-punctuation"
                 autoCapitalize="none"
                 autoCorrect={false}
               />
             </View>
             <View className="gap-1.5">
-              <Text className="text-xs text-muted-foreground">Port</Text>
-              <Input
-                value={port}
-                onChangeText={setPort}
-                placeholder="48219"
-                keyboardType="number-pad"
-                className="tabular-nums"
-              />
-            </View>
-            <View className="gap-1.5">
-              <Text className="text-xs text-muted-foreground">6-digit pairing code</Text>
+              <Text className="text-xs text-muted-foreground">Code</Text>
               <Input
                 value={code}
                 onChangeText={setCode}

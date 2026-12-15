@@ -705,7 +705,7 @@ export class LocusSyncClient {
       }
       if (challenge.type === "auth_revoked") {
         sock.closeQuietly();
-        this.handleRevokedByPeer("Unpaired from desktop");
+        this.handleRevokedByPeer("Unpaired on your computer");
         return;
       }
       if (challenge.type === "auth_error") {
@@ -739,7 +739,7 @@ export class LocusSyncClient {
 
       if (authResult.type === "auth_revoked") {
         sock.closeQuietly();
-        this.handleRevokedByPeer("Unpaired from desktop");
+        this.handleRevokedByPeer("Unpaired on your computer");
         return;
       }
       if (authResult.type === "auth_error") {
@@ -1205,7 +1205,7 @@ export class LocusSyncClient {
         break;
       }
       case "unpair": {
-        this.handleRevokedByPeer("Unpaired from desktop");
+        this.handleRevokedByPeer("Unpaired on your computer");
         break;
       }
       case "ping": {

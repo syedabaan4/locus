@@ -139,6 +139,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
   const pairedDevice = syncStatus.paired ? syncStatus.pairedDevice : null;
   const isMirrored = companion.kind === "mirroring";
   const remoteOwnerName = companion.kind === "mirroring" ? companion.ownerName : null;
+  const ownerLabel = remoteOwnerName?.trim() || pairedDevice?.name || "your computer";
   const isMirrorLost = companion.kind === "mirroring" && companion.link === "lost";
   const remoteAwaySec = companion.kind === "mirroring" ? companion.awaySec : null;
   const isAway = remoteAwaySec != null;
@@ -397,11 +398,11 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
               <Text className="min-w-0 flex-1 text-xs text-muted-foreground" numberOfLines={1}>
                 {isFocusActive
                   ? !phoneDistractionGuard
-                    ? `Running on ${remoteOwnerName ?? "Desktop"} · Phone guard off`
+                    ? `Running on ${ownerLabel} · Phone distractions ignored`
                     : usageAccess === false
-                      ? `Running on ${remoteOwnerName ?? "Desktop"} · Usage access off`
-                      : `Running on ${remoteOwnerName ?? "Desktop"} · Phone guard on`
-                  : `Running on ${remoteOwnerName ?? "Desktop"}`}
+                      ? `Running on ${ownerLabel}`
+                      : `Running on ${ownerLabel} · Phone distractions count`
+                  : `Running on ${ownerLabel}`}
               </Text>
               {isFocusActive && !phoneDistractionGuard && (
                 <Button
@@ -417,7 +418,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
             {isFocusActive && phoneDistractionGuard && usageAccess === false && (
               <View className="flex-row items-center justify-between gap-2">
                 <Text className="min-w-0 flex-1 text-xs text-muted-foreground" numberOfLines={1}>
-                  Allow usage access to guard this phone
+                  Allow usage access to count phone distractions
                 </Text>
                 <Button
                   variant="ghost"
@@ -435,7 +436,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
         {isIdle && !isBreakDone && !isMirrored && !timerConflict && syncStatus.connected && pairedDevice && (
           <View className="mt-2 flex-row items-center justify-between gap-2">
             <Text className="min-w-0 flex-1 text-xs text-muted-foreground" numberOfLines={1}>
-              {pairedDevice.name} connected
+              Connected to {pairedDevice.name}
             </Text>
             <Button
               variant="ghost"
@@ -444,7 +445,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
               disabled={isStartingDesktop}
               onPress={startFocusOnDesktop}
             >
-              <Text className="text-xs">{isStartingDesktop ? "Starting…" : "Start on desktop"}</Text>
+              <Text className="text-xs">{isStartingDesktop ? "Starting…" : "Start on computer"}</Text>
             </Button>
           </View>
         )}
@@ -458,17 +459,18 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           className="mb-4 gap-3 rounded-xl border border-border bg-card p-3.5"
         >
           <View className="gap-0.5">
-            <Text className="text-sm font-medium">Desktop timer is running</Text>
+            <Text className="text-sm font-medium">{timerConflict.desktopOwnerName} is also running a timer</Text>
             <Text className="text-xs text-muted-foreground tabular-nums">
-              {timerConflict.desktopOwnerName} · {formatDuration(timerConflict.desktopElapsedSec)} · Phone · {formatDuration(timerConflict.phoneElapsedSec)}
+              {timerConflict.desktopOwnerName} {formatDuration(timerConflict.desktopElapsedSec)} · This phone {formatDuration(timerConflict.phoneElapsedSec)}
             </Text>
+            <Text className="text-xs text-muted-foreground">Switching saves this phone&apos;s session and shows the computer&apos;s timer.</Text>
           </View>
           <View className="flex-row flex-wrap gap-2">
             <Button size="sm" variant="default" onPress={() => resolveTimerConflict("switch_to_desktop")}>
-              <Text>Switch to Desktop</Text>
+              <Text>Switch to computer</Text>
             </Button>
             <Button size="sm" variant="secondary" onPress={() => resolveTimerConflict("run_separately")}>
-              <Text>Keep running separately</Text>
+              <Text>Keep both</Text>
             </Button>
           </View>
         </Animated.View>
@@ -483,19 +485,19 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
         >
           <View className="gap-0.5">
             <Text className="text-sm font-medium tabular-nums">
-              Desktop was away for {formatDuration(remoteAwaySec)}
+              Away from {ownerLabel} for {formatDuration(remoteAwaySec)}
             </Text>
-            <Text className="text-xs text-muted-foreground">What should happen to that time?</Text>
+            <Text className="text-xs text-muted-foreground">Resume leaves the away time out.</Text>
           </View>
           <View className="flex-row flex-wrap gap-2">
             <Button size="sm" variant="default" className="basis-[48%] grow" onPress={() => resolveRemoteAway("resume")}>
               <Text>Resume</Text>
             </Button>
             <Button size="sm" variant="secondary" className="basis-[48%] grow" onPress={() => resolveRemoteAway("count_offline")}>
-              <Text>Count as focus</Text>
+              <Text>Count it and resume</Text>
             </Button>
-            <Button size="sm" variant="secondary" className="basis-[48%] grow" onPress={() => resolveRemoteAway("keep_pre_lock")}>
-              <Text>End & save</Text>
+            <Button size="sm" variant="ghost" className="basis-[48%] grow" onPress={() => resolveRemoteAway("keep_pre_lock")}>
+              <Text>End session</Text>
             </Button>
             <Button size="sm" variant="ghost" className="basis-[48%] grow" onPress={() => resolveRemoteAway("discard")}>
               <Text className="text-destructive">Discard</Text>
@@ -512,9 +514,9 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           className="mb-4 gap-3 rounded-xl border border-border bg-card p-3.5"
         >
           <View className="gap-0.5">
-            <Text className="text-sm font-medium">Connection lost</Text>
+            <Text className="text-sm font-medium">Lost connection to {ownerLabel}</Text>
             <Text className="text-xs text-muted-foreground">
-              Running on {remoteOwnerName ?? "Desktop"}.
+              The timer keeps running there. Reconnect to see it here.
             </Text>
           </View>
           <View className="flex-row flex-wrap gap-2">
@@ -522,7 +524,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
               <Text>Reconnect</Text>
             </Button>
             <Button size="sm" variant="ghost" onPress={detachMirroredTimer}>
-              <Text className="text-muted-foreground">Stop mirroring</Text>
+              <Text className="text-muted-foreground">Dismiss</Text>
             </Button>
           </View>
         </Animated.View>
