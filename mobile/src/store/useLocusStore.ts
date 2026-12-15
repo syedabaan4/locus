@@ -1,4 +1,5 @@
 import * as Haptics from "expo-haptics";
+import { AppState } from "react-native";
 import { create } from "zustand";
 import {
   cacheAppIcon,
@@ -13,6 +14,7 @@ import {
   fetchSettings,
   getActivityForDate,
   getCachedIconMap,
+  getPhoneDistractionGuard,
   getTodayFocusSec,
   listAppRules,
   listPresets,
@@ -25,6 +27,7 @@ import {
   savePreset as dbSavePreset,
   saveSettings,
   setDefaultAppClassification,
+  setPhoneDistractionGuard as dbSetPhoneDistractionGuard,
   setSessionSubjectiveFeel,
   setTaskDeadline as dbSetTaskDeadline,
   snoozeTaskReminder as dbSnoozeTaskReminder,
@@ -33,6 +36,8 @@ import {
 } from "../db/queries";
 import { formatClock, generateId, localDateStr } from "../format";
 import { locusNative, type TimerNotificationPayload } from "../native/locusNative";
+import { locusSyncClient } from "../sync/client";
+import { buildDesktopConflictInfo } from "../sync/conflict";
 import {
   DEFAULT_SETTINGS,
   type ActivityEventRecord,
@@ -40,10 +45,16 @@ import {
   type AppRule,
   type AppSettings,
   type Classification,
+  type CompanionState,
   type DeadlineDraft,
+  type LiveTimerSyncState,
+  type MobileConflictResolution,
+  type PairedDeviceInfo,
   type Preset,
   type SessionKind,
   type SessionSegmentRecord,
+  type SyncStatus,
+  type SyncTimerPhase,
   type TaskItem,
   type TaskStatus,
   type TimerMode,
@@ -146,12 +157,31 @@ interface LocusState {
   overtimeSec: number;
   sessionsRevision: number;
 
+  // LAN sync & mirroring state
+  syncStatus: SyncStatus;
+  companion: CompanionState;
+  phoneDistractionGuard: boolean;
+
   // Lifecycle & actions
   init: () => void;
   tick: () => void;
+  onAppForeground: () => void;
   refreshData: () => void;
   refreshActivity: () => void;
   syncUsageFromOs: () => Promise<ActivityEventRecord[]>;
+
+  // Sync & conflict actions
+  pairWithQr: (rawQr: string) => Promise<void>;
+  pairWithManualCode: (host: string, port: number, code: string) => Promise<void>;
+  unpairDevice: () => Promise<PairedDeviceInfo | null>;
+  restoreUnpairedDevice: (device: PairedDeviceInfo) => Promise<void>;
+  syncNow: () => Promise<void>;
+  updateSyncManualHost: (host: string, port: number) => Promise<void>;
+  setPhoneDistractionGuard: (enabled: boolean) => void;
+  resolveTimerConflict: (resolution: MobileConflictResolution) => void;
+  startFocusOnDesktop: () => void;
+  detachMirroredTimer: () => void;
+  resolveRemoteAway: (action: "keep_pre_lock" | "resume" | "count_offline" | "discard") => void;
 
   // Timer actions
   startFocus: (presetId?: string | null, taskId?: string | null) => void;
@@ -191,12 +221,232 @@ interface LocusState {
   removeSession: (sessionId: string) => void;
 }
 
+const DEFAULT_SYNC_STATUS: SyncStatus = {
+  paired: false,
+  pairedDevice: null,
+  connected: false,
+  syncing: false,
+  lastSyncedAtUtc: null,
+  lastError: null,
+  onWifi: true,
+  deviceId: "",
+  deviceName: "Android",
+};
+
 let tickerHandle: ReturnType<typeof setInterval> | null = null;
 let tickCounter = 0;
 let lastNotifKey = "";
 let discardedBackup: DiscardedBackup | null = null;
 let pendingFeel: { sessionId: string; feel: 1 | 2 | 3 } | null = null;
 let notifPermRequested = false;
+
+type StoreSet = (
+  partial: Partial<LocusState> | ((state: LocusState) => Partial<LocusState>),
+) => void;
+type StoreGet = () => LocusState;
+
+const IDLE_COMPANION: CompanionState = {
+  kind: "none",
+  detachedKey: null,
+  startingDesktopAtMs: null,
+};
+
+function desktopSessionKey(remote: LiveTimerSyncState): string {
+  if (remote.sessionId) return `s:${remote.sessionId}`;
+  if (remote.breakComplete) {
+    return `bc:${remote.cycleGroupId ?? ""}:${remote.roundIndex}:${remote.presetId}`;
+  }
+  return "idle";
+}
+
+function companionSessionKey(s: LocusState): string | null {
+  if (s.sessionId) return `s:${s.sessionId}`;
+  if (s.breakComplete) {
+    return `bc:${s.cycleGroupId ?? ""}:${s.roundIndex}:${s.presetId}`;
+  }
+  return null;
+}
+
+function buildConflictSnapshot(
+  s: LocusState,
+  remote: LiveTimerSyncState,
+  nowMs: number,
+) {
+  const { activeSec, overtimeSec } = computeDisplayCounters(s, nowMs);
+  const preset = s.presets.find((p) => p.id === s.presetId) ?? s.presets[0];
+  const task = s.activeTaskId ? s.tasks.find((t) => t.id === s.activeTaskId) : null;
+  const label =
+    s.kind === "focus"
+      ? (preset?.name ?? "Focus")
+      : s.kind === "long_break"
+        ? "Long Break"
+        : "Break";
+  return buildDesktopConflictInfo(
+    {
+      sessionId: s.sessionId,
+      phase: s.phase,
+      elapsedSec: activeSec + overtimeSec,
+      taskTitle: task?.title ?? null,
+      label,
+    },
+    remote,
+    nowMs,
+    locusSyncClient.getClockOffsetMs(),
+  );
+}
+
+function sendRemoteCommand(
+  get: StoreGet,
+  cmd: Parameters<typeof locusSyncClient.sendTimerCommand>[0],
+): boolean {
+  if (!get().syncStatus.connected) {
+    useToastStore.getState().show("Desktop is offline", { durationMs: 2500 });
+    return false;
+  }
+  void locusSyncClient.sendTimerCommand(cmd);
+  return true;
+}
+
+let guardSentSessionId: string | null = null;
+let guardPollInFlight = false;
+const guardSentDurations = new Map<string, number>();
+const DISTRACTION_NOTIF_ID = 4060;
+const DISTRACTION_ALERT_COOLDOWN_MS = 30_000;
+const PHONE_DISTRACTION_MIN_SEC = 3;
+
+let usageSyncInFlight = false;
+let lastTickAtMs = 0;
+let activeDistractionApp: { pkg: string; appName: string; isGame: boolean } | null = null;
+const lastDistractionAlertByPkg = new Map<string, number>();
+let lastPhoneFgSent: {
+  sessionId: string;
+  appExe: string | null;
+  classification: string | null;
+  sentAtMs: number;
+} | null = null;
+
+function clearActiveDistractionAlert(opts?: {
+  clearRemoteSessionId?: string | null;
+}): void {
+  if (activeDistractionApp !== null) {
+    activeDistractionApp = null;
+    void locusNative.cancelNotification(DISTRACTION_NOTIF_ID);
+  }
+  const remoteSid = opts?.clearRemoteSessionId;
+  if (remoteSid && lastPhoneFgSent?.classification === "distracting") {
+    lastPhoneFgSent = {
+      sessionId: remoteSid,
+      appExe: null,
+      classification: null,
+      sentAtMs: Date.now(),
+    };
+    void locusSyncClient.sendPhoneForeground({
+      sessionId: remoteSid,
+      appExe: null,
+      appName: null,
+      classification: null,
+    });
+  }
+}
+
+function reconcileActiveDistraction(cur: LocusState): void {
+  if (activeDistractionApp === null) return;
+  const isMirrored = cur.companion.kind === "mirroring";
+  const classified = classifyApp(
+    cur.rules,
+    activeDistractionApp.pkg,
+    activeDistractionApp.appName,
+    activeDistractionApp.isGame,
+  );
+  const ovKey = `${activeDistractionApp.pkg}::${classified.appName}`;
+  const finalCls: Classification = isMirrored
+    ? classified.classification
+    : (cur.sessionOverrides.get(ovKey) ?? classified.classification);
+  if (finalCls !== "distracting") {
+    clearActiveDistractionAlert({
+      clearRemoteSessionId: isMirrored ? cur.sessionId : null,
+    });
+  }
+}
+
+function resetSyncHelpers(): void {
+  guardSentSessionId = null;
+  guardPollInFlight = false;
+  guardSentDurations.clear();
+  usageSyncInFlight = false;
+  lastTickAtMs = 0;
+  lastDistractionAlertByPkg.clear();
+  lastPhoneFgSent = null;
+  clearActiveDistractionAlert();
+}
+
+async function pollPhoneDistractionGuard(get: StoreGet): Promise<void> {
+  const s = get();
+  if (
+    s.companion.kind !== "mirroring" ||
+    !s.syncStatus.connected ||
+    !s.phoneDistractionGuard ||
+    (s.phase !== "runningFocus" && s.phase !== "overtimeFocus") ||
+    !s.sessionId ||
+    guardPollInFlight
+  ) {
+    return;
+  }
+
+  const pollSessionId = s.sessionId;
+  if (guardSentSessionId !== pollSessionId) {
+    guardSentSessionId = pollSessionId;
+    guardSentDurations.clear();
+  }
+  if (AppState.currentState === "active") {
+    clearActiveDistractionAlert({ clearRemoteSessionId: pollSessionId });
+  }
+
+  guardPollInFlight = true;
+  try {
+    const nowMs = Date.now();
+    const clockOffsetMs = locusSyncClient.getClockOffsetMs();
+    const startMs =
+      s.sessionStartedUtc > 0
+        ? Math.min(nowMs - 1000, s.sessionStartedUtc * 1000 - clockOffsetMs)
+        : nowMs - 60_000;
+    const rulesSnap = get().rules;
+    const cachedPkgs = Array.from(getCachedIconMap().keys());
+    const intervals = await locusNative.queryUsageIntervals(startMs, nowMs, cachedPkgs);
+    const cur = get();
+    if (cur.companion.kind !== "mirroring" || cur.sessionId !== pollSessionId) return;
+
+    for (const iv of intervals) {
+      const pkg = iv.packageName.toLowerCase();
+      if (iv.iconBase64) {
+        cacheAppIcon(pkg, `data:image/png;base64,${iv.iconBase64}`);
+      }
+      const classified = classifyApp(rulesSnap, pkg, iv.appName, Boolean(iv.isGame));
+      if (classified.classification === "distracting" && iv.durationSec >= PHONE_DISTRACTION_MIN_SEC) {
+        const key = `${pkg}@${iv.startedAtUtc}`;
+        const prevSent = guardSentDurations.get(key) ?? 0;
+        if (iv.durationSec > prevSent) {
+          guardSentDurations.set(key, iv.durationSec);
+          void locusSyncClient.sendPhoneActivity({
+            sessionId: pollSessionId,
+            appExe: pkg,
+            appName: classified.appName,
+            startedAtUtc: iv.startedAtUtc,
+            durationSec: iv.durationSec,
+          });
+        }
+      }
+    }
+  } catch {
+    // ignore OS UsageStats poll errors
+  } finally {
+    guardPollInFlight = false;
+  }
+}
+
+function triggerDeltaPush(): void {
+  void locusSyncClient.pushDelta(Math.max(0, Math.floor(Date.now() / 1000) - 5));
+}
 
 function stableTaskNotifId(taskId: string): number {
   let hash = 2166136261;
@@ -305,7 +555,7 @@ function computeDisplayCounters(s: LocusState, nowMs: number) {
 }
 
 function persistCheckpointFromState(s: LocusState, nowMs: number): void {
-  if (s.phase === "idle" || !s.sessionId) return;
+  if (s.phase === "idle" || !s.sessionId || s.companion.kind === "mirroring") return;
   const nowUtc = Math.floor(nowMs / 1000);
   const { activeSec, overtimeSec } = computeDisplayCounters(s, nowMs);
   const pausedDelta =
@@ -365,7 +615,7 @@ async function fetchFinalUsageActivities(
       if (item.iconBase64) {
         cacheAppIcon(pkg, `data:image/png;base64,${item.iconBase64}`);
       }
-      const classified = classifyApp(rules, pkg, item.appName);
+      const classified = classifyApp(rules, pkg, item.appName, Boolean(item.isGame));
       const ovKey = `${pkg}::${classified.appName}`;
       return {
         appExe: pkg,
@@ -373,6 +623,7 @@ async function fetchFinalUsageActivities(
         classification: overrides.get(ovKey) ?? classified.classification,
         startedAtUtc: item.startedAtUtc,
         durationSec: item.durationSec,
+        sourcePlatform: "android",
       };
     });
   } catch {
@@ -439,11 +690,22 @@ async function commitSessionAsync(params: {
   params.onDone();
 }
 
-function pushTimerNotification(s: LocusState, nowMs: number) {
+function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
   const { elapsedSec, remainingSec, overtimeSec } = computeDisplayCounters(s, nowMs);
   const preset = s.presets.find((p) => p.id === s.presetId);
   const activeTask = s.tasks.find((t) => t.id === s.activeTaskId);
   const taskSuffix = activeTask ? ` · ${activeTask.title}` : "";
+  const isMirrored = s.companion.kind === "mirroring";
+  const awaySec = s.companion.kind === "mirroring" ? s.companion.awaySec : null;
+  const ownerPrefix =
+    s.companion.kind === "mirroring"
+      ? `${s.companion.ownerName?.trim() || (s.companion.ownerPlatform === "windows" ? "Desktop" : "Phone")} · `
+      : "";
+
+  const inActiveFocus = s.phase === "runningFocus" || s.phase === "overtimeFocus";
+  const monitorUsage =
+    inActiveFocus && (isMirrored ? s.phoneDistractionGuard : s.settings.appTrackingEnabled);
+  const guardSubtitleSuffix = isMirrored && monitorUsage ? " · Guarding phone" : "";
 
   let payload: TimerNotificationPayload;
   if (s.phase === "idle") {
@@ -458,13 +720,14 @@ function pushTimerNotification(s: LocusState, nowMs: number) {
       showStartBreak: false,
       showSkipBreak: false,
       showStop: false,
+      monitorUsage: false,
     };
   } else if (s.phase === "runningFocus") {
     const isFree = preset?.mode === "free";
     payload = {
       active: true,
-      title: `Focus${taskSuffix}`,
-      subtitle: isFree ? "Flow" : `Round ${s.roundIndex} of ${s.roundsBeforeLong}`,
+      title: `${ownerPrefix}Focus${taskSuffix}`,
+      subtitle: `${isFree ? "Flow" : `Round ${s.roundIndex} of ${s.roundsBeforeLong}`}${guardSubtitleSuffix}`,
       chronometerBaseMs: isFree
         ? nowMs - elapsedSec * 1000
         : nowMs + (remainingSec ?? 0) * 1000,
@@ -474,12 +737,16 @@ function pushTimerNotification(s: LocusState, nowMs: number) {
       showStartBreak: false,
       showSkipBreak: false,
       showStop: true,
+      monitorUsage,
     };
   } else if (s.phase === "overtimeFocus") {
     payload = {
       active: true,
-      title: `Overtime${taskSuffix}`,
-      subtitle: "Tap Start break when ready",
+      title: `${ownerPrefix}Overtime${taskSuffix}`,
+      subtitle:
+        isMirrored && monitorUsage
+          ? "Guarding phone · Tap Start break when ready"
+          : "Tap Start break when ready",
       chronometerBaseMs: nowMs - overtimeSec * 1000,
       countDown: false,
       showPause: false,
@@ -487,11 +754,12 @@ function pushTimerNotification(s: LocusState, nowMs: number) {
       showStartBreak: true,
       showSkipBreak: false,
       showStop: true,
+      monitorUsage,
     };
   } else if (s.phase === "runningBreak") {
     payload = {
       active: true,
-      title: s.kind === "long_break" ? "Long break" : "Short break",
+      title: `${ownerPrefix}${s.kind === "long_break" ? "Long break" : "Short break"}`,
       subtitle: `Round ${s.roundIndex} of ${s.roundsBeforeLong}`,
       chronometerBaseMs: nowMs + (remainingSec ?? 0) * 1000,
       countDown: true,
@@ -500,13 +768,28 @@ function pushTimerNotification(s: LocusState, nowMs: number) {
       showStartBreak: false,
       showSkipBreak: true,
       showStop: true,
+      monitorUsage: false,
+    };
+  } else if (awaySec != null) {
+    payload = {
+      active: true,
+      title: `${ownerPrefix}Away · ${formatClock(awaySec).text}`,
+      subtitle: "Open Locus to resolve away time",
+      chronometerBaseMs: null,
+      countDown: true,
+      showPause: false,
+      showResume: false,
+      showStartBreak: false,
+      showSkipBreak: false,
+      showStop: false,
+      monitorUsage: false,
     };
   } else {
     const shown =
       s.prePausePhase === "overtimeFocus" ? overtimeSec : (remainingSec ?? elapsedSec);
     payload = {
       active: true,
-      title: `${s.kind === "focus" ? "Paused" : "Break paused"} · ${formatClock(shown).text}`,
+      title: `${ownerPrefix}${s.kind === "focus" ? "Paused" : "Break paused"} · ${formatClock(shown).text}`,
       subtitle: activeTask?.title ?? "Tap Resume to continue",
       chronometerBaseMs: null,
       countDown: true,
@@ -515,14 +798,252 @@ function pushTimerNotification(s: LocusState, nowMs: number) {
       showStartBreak: false,
       showSkipBreak: false,
       showStop: true,
+      monitorUsage: false,
     };
   }
 
   const bucket = payload.chronometerBaseMs != null ? Math.floor(payload.chronometerBaseMs / 3000) : null;
-  const key = `${payload.active}|${s.phase}|${payload.title}|${payload.subtitle}|${bucket}|${payload.countDown}`;
-  if (key === lastNotifKey) return;
+  const key = `${payload.active}|${payload.monitorUsage ? 1 : 0}|${isMirrored}|${awaySec != null}|${s.phase}|${payload.title}|${payload.subtitle}|${bucket}|${payload.countDown}`;
+  if (!force && key === lastNotifKey) return;
   lastNotifKey = key;
   void locusNative.updateTimerNotification(payload);
+}
+
+function clearMirrorToIdle(
+  set: StoreSet,
+  get: StoreGet,
+  detachedKey: string | null = null,
+): void {
+  const cur = get();
+  const preset =
+    cur.presets.find((p) => p.id === cur.presetId) ??
+    cur.presets.find((p) => p.isDefault) ??
+    cur.presets[0];
+  const idlePlanned = preset && preset.mode === "pomodoro" ? preset.focusSec : null;
+  guardSentSessionId = null;
+  guardSentDurations.clear();
+  lastPhoneFgSent = null;
+  clearActiveDistractionAlert({ clearRemoteSessionId: cur.sessionId });
+  set({
+    companion: { kind: "none", detachedKey, startingDesktopAtMs: null },
+    phase: "idle",
+    prePausePhase: null,
+    sessionId: null,
+    kind: "focus",
+    cycleGroupId: null,
+    roundIndex: 1,
+    plannedSec: idlePlanned,
+    accumulatedActiveSec: 0,
+    accumulatedOvertimeSec: 0,
+    accumulatedPausedSec: 0,
+    pauseCount: 0,
+    pauseStartMs: null,
+    segments: [],
+    currentSegmentStartUtc: 0,
+    currentSegmentType: "active",
+    currentSegmentTaskId: null,
+    activities: [],
+    currentActivity: null,
+    sessionOverrides: new Map(),
+    elapsedSec: 0,
+    remainingSec: idlePlanned,
+    overtimeSec: 0,
+    breakComplete: false,
+  });
+  pushTimerNotification(get(), Date.now());
+  get().refreshActivity();
+}
+
+function applyRemoteMirror(
+  set: StoreSet,
+  get: StoreGet,
+  remote: LiveTimerSyncState,
+): void {
+  const prev = get();
+  const wasMirroring = prev.companion.kind === "mirroring";
+  const prevPhase: SyncTimerPhase | null =
+    prev.companion.kind === "mirroring"
+      ? (prev.companion.lastRemotePhase ?? prev.phase)
+      : null;
+
+  if (wasMirroring && prev.settings.soundEnabled && remote.hostIdleSec >= 60) {
+    if (
+      prevPhase === "runningFocus" &&
+      (remote.phase === "runningBreak" || remote.phase === "overtimeFocus")
+    ) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      void locusNative.notifyAlert({
+        id: 4050,
+        title: "Focus block complete",
+        body:
+          remote.phase === "overtimeFocus"
+            ? "Counting gentle overtime on desktop."
+            : "Time for a break.",
+        vibrate: true,
+      });
+    } else if (prevPhase === "runningBreak" && remote.phase === "idle" && remote.breakComplete) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      void locusNative.notifyAlert({
+        id: 4051,
+        title: "Break complete",
+        body: "Ready for your next focus round on desktop.",
+        vibrate: true,
+      });
+    }
+  }
+
+  const clockOffsetMs = locusSyncClient.getClockOffsetMs();
+  const nowMs = Date.now();
+  const mappedPhase: TimerPhase = remote.phase === "awayPrompt" ? "paused" : remote.phase;
+  const mappedPrePause: TimerPhase | null =
+    remote.prePausePhase === "awayPrompt" ? "paused" : remote.prePausePhase;
+  const runStartMs =
+    remote.runStartUtcMs != null ? remote.runStartUtcMs - clockOffsetMs : nowMs;
+  const pauseStartMs =
+    remote.pauseStartUtcMs != null ? remote.pauseStartUtcMs - clockOffsetMs : null;
+  const sessionStartedUtc = remote.sessionStartedUtc ?? Math.floor(nowMs / 1000);
+  const sameMirroredSession =
+    wasMirroring && prev.sessionId === remote.sessionId && remote.sessionId != null;
+
+  if (!sameMirroredSession) {
+    guardSentSessionId = remote.sessionId;
+    guardSentDurations.clear();
+    lastPhoneFgSent = null;
+    clearActiveDistractionAlert();
+  } else if (mappedPhase !== "runningFocus" && mappedPhase !== "overtimeFocus") {
+    clearActiveDistractionAlert({ clearRemoteSessionId: remote.sessionId });
+  }
+
+  set({
+    companion: {
+      kind: "mirroring",
+      ownerName: remote.ownerName,
+      ownerPlatform: remote.ownerPlatform,
+      link: prev.syncStatus.connected ? "connected" : "grace",
+      disconnectedSinceMs: prev.syncStatus.connected ? null : nowMs,
+      awaySec: remote.phase === "awayPrompt" ? Math.max(0, remote.awaySec) : null,
+      lastRemotePhase: remote.phase,
+    },
+    phase: mappedPhase,
+    prePausePhase: mappedPrePause,
+    sessionId: remote.sessionId,
+    kind: remote.kind,
+    presetId: remote.presetId,
+    cycleGroupId: remote.cycleGroupId,
+    roundIndex: remote.roundIndex,
+    roundsBeforeLong: remote.roundsBeforeLong,
+    activeTaskId: remote.activeTaskId,
+    plannedSec: remote.plannedSec,
+    accumulatedActiveSec: remote.accumulatedActiveSec,
+    accumulatedOvertimeSec: remote.accumulatedOvertimeSec,
+    accumulatedPausedSec: remote.accumulatedPausedSec,
+    pauseCount: remote.pauseCount,
+    runStartMs,
+    pauseStartMs,
+    sessionStartedUtc,
+    breakComplete: remote.breakComplete,
+    segments: [],
+    currentSegmentStartUtc: 0,
+    currentSegmentType: "active",
+    currentSegmentTaskId: null,
+    activities: sameMirroredSession ? prev.activities : [],
+    currentActivity: null,
+    sessionOverrides: new Map(),
+  });
+
+  const counters = computeDisplayCounters(get(), nowMs);
+  set({
+    elapsedSec: counters.elapsedSec,
+    remainingSec: counters.remainingSec,
+    overtimeSec: counters.overtimeSec,
+  });
+  if (!sameMirroredSession) {
+    get().refreshActivity();
+  }
+  pushTimerNotification(get(), nowMs);
+}
+
+function settleAfterLocalIdle(set: StoreSet, get: StoreGet): void {
+  const cur = get();
+  if (cur.companion.kind !== "conflict") return;
+  if (cur.syncStatus.connected) {
+    applyRemoteMirror(set, get, cur.companion.remote);
+  } else {
+    set({ companion: IDLE_COMPANION });
+  }
+}
+
+function applyConflictResolution(
+  set: StoreSet,
+  get: StoreGet,
+  resolution: MobileConflictResolution,
+): void {
+  const s = get();
+  if (s.companion.kind !== "conflict") return;
+  const remote = s.companion.remote;
+
+  if (resolution === "switch_to_desktop") {
+    const nowMs = Date.now();
+    const nowUtc = Math.floor(nowMs / 1000);
+    if (s.phase !== "idle" && s.sessionId) {
+      const { activeSec, overtimeSec } = computeDisplayCounters(s, nowMs);
+      const totalWork = activeSec + overtimeSec;
+      const shouldPersist = s.kind === "focus" ? totalWork >= 15 : activeSec >= 5;
+      if (shouldPersist) {
+        const curPreset = s.presets.find((p) => p.id === s.presetId);
+        const pausedDelta =
+          s.phase === "paused" && s.pauseStartMs
+            ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
+            : 0;
+        void commitSessionAsync({
+          id: s.sessionId,
+          kind: s.kind,
+          mode: curPreset?.mode ?? "pomodoro",
+          presetId: s.presetId,
+          cycleGroupId: s.cycleGroupId,
+          roundIndex: curPreset?.mode === "pomodoro" ? s.roundIndex : null,
+          plannedSec: s.plannedSec,
+          activeSec,
+          overtimeSec,
+          pausedSec: s.accumulatedPausedSec + pausedDelta,
+          pauseCount: s.pauseCount,
+          outcome: computeSessionOutcome(activeSec, overtimeSec, s.plannedSec),
+          startedAtUtc: s.sessionStartedUtc,
+          endedAtUtc: nowUtc,
+          nowMs,
+          taskId: s.kind === "focus" ? s.activeTaskId : null,
+          segments: closeSegmentToList(s, nowUtc),
+          fallbackActivities: buildLiveActivities(s.activities, s.currentActivity, nowMs),
+          rules: s.rules,
+          overrides: new Map(s.sessionOverrides),
+          trackingEnabled: s.settings.appTrackingEnabled,
+          onDone: () => {
+            get().refreshData();
+            triggerDeltaPush();
+          },
+        });
+      } else {
+        clearCheckpoint();
+      }
+    }
+    discardedBackup = null;
+    pendingFeel = null;
+    lastDistractionAlertByPkg.clear();
+    clearActiveDistractionAlert();
+    if (!remote.detached && (remote.phase !== "idle" || remote.breakComplete)) {
+      applyRemoteMirror(set, get, remote);
+    } else {
+      clearMirrorToIdle(set, get, null);
+    }
+  } else if (resolution === "run_separately") {
+    set({
+      companion: {
+        kind: "none",
+        detachedKey: desktopSessionKey(remote),
+        startingDesktopAtMs: null,
+      },
+    });
+  }
 }
 
 const EMPTY_ACTIVITY: ActivitySummary = {
@@ -578,14 +1099,20 @@ export const useLocusStore = create<LocusState>((set, get) => ({
   overtimeSec: 0,
   sessionsRevision: 0,
 
+  syncStatus: DEFAULT_SYNC_STATUS,
+  companion: IDLE_COMPANION,
+  phoneDistractionGuard: true,
+
   init: () => {
     if (get().ready) return;
+    resetSyncHelpers();
     const presets = listPresets();
     const defPreset = presets.find((p) => p.isDefault) ?? presets[0];
     const tasks = listTasks();
     const rules = listAppRules();
     const settings = fetchSettings();
     const todayFocusSecCached = getTodayFocusSec();
+    const phoneDistractionGuard = getPhoneDistractionGuard();
 
     set({
       ready: true,
@@ -593,6 +1120,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       tasks,
       rules,
       settings,
+      phoneDistractionGuard,
       presetId: defPreset?.id ?? "preset_25_5",
       roundsBeforeLong: defPreset?.roundsBeforeLong ?? 4,
       plannedSec: defPreset && defPreset.mode === "pomodoro" ? defPreset.focusSec : null,
@@ -679,6 +1207,156 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     get().refreshActivity();
     syncAlarmsFromDb();
 
+    locusSyncClient.setHandlers({
+      onStatusChanged: (status) => {
+        const prev = get();
+        const prevConnected = prev.syncStatus.connected;
+        let nextCompanion = prev.companion;
+
+        if (!status.connected) {
+          lastPhoneFgSent = null;
+          clearActiveDistractionAlert();
+          if (prev.companion.kind === "mirroring" && prev.companion.link === "connected") {
+            nextCompanion = {
+              ...prev.companion,
+              link: "grace",
+              disconnectedSinceMs: Date.now(),
+            };
+          } else if (prev.companion.kind === "none" && prev.companion.startingDesktopAtMs != null) {
+            nextCompanion = {
+              ...prev.companion,
+              startingDesktopAtMs: null,
+            };
+          } else if (prev.companion.kind === "conflict") {
+            nextCompanion = IDLE_COMPANION;
+          }
+        } else {
+          if (prev.companion.kind === "mirroring" && prev.companion.link !== "connected") {
+            nextCompanion = {
+              ...prev.companion,
+              link: "connected",
+              disconnectedSinceMs: null,
+            };
+          }
+        }
+
+        set({ syncStatus: status, companion: nextCompanion });
+        if (status.connected && !prevConnected && nextCompanion.kind === "mirroring") {
+          void pollPhoneDistractionGuard(get);
+        }
+      },
+
+      onDeltaApplied: (res) => {
+        const nextPresets = listPresets();
+        const nextTasks = listTasks();
+        const nextSettings = fetchSettings();
+        const nextTodayFocusSec = getTodayFocusSec();
+        const nextGuard = getPhoneDistractionGuard();
+        set((s) => {
+          const patch: Partial<LocusState> = {
+            presets: nextPresets,
+            tasks: nextTasks,
+            settings: nextSettings,
+            todayFocusSecCached: nextTodayFocusSec,
+            phoneDistractionGuard: nextGuard,
+            sessionsRevision: res.sessionsChanged ? s.sessionsRevision + 1 : s.sessionsRevision,
+          };
+          if (s.phase === "idle" && s.companion.kind !== "mirroring") {
+            const curPreset =
+              nextPresets.find((p) => p.id === s.presetId) ??
+              nextPresets.find((p) => p.isDefault) ??
+              nextPresets[0];
+            if (curPreset) {
+              patch.presetId = curPreset.id;
+              patch.roundsBeforeLong = curPreset.roundsBeforeLong;
+              patch.plannedSec = curPreset.mode === "pomodoro" ? curPreset.focusSec : null;
+              patch.remainingSec = curPreset.mode === "pomodoro" ? curPreset.focusSec : null;
+            }
+          }
+          return patch;
+        });
+        if (res.settingsChanged) {
+          pushTimerNotification(get(), Date.now());
+          if (!nextGuard) {
+            const cur = get();
+            clearActiveDistractionAlert({
+              clearRemoteSessionId: cur.companion.kind === "mirroring" ? cur.sessionId : null,
+            });
+          }
+        }
+        if (res.tasksChanged || res.settingsChanged) {
+          syncAlarmsFromDb();
+        }
+        get().refreshActivity();
+      },
+
+      onRemoteTimerState: (remote) => {
+        const s = get();
+        const key = desktopSessionKey(remote);
+        const remoteActive = !remote.detached && (remote.phase !== "idle" || remote.breakComplete);
+
+        if (!remoteActive) {
+          if (s.companion.kind === "mirroring") {
+            clearMirrorToIdle(set, get, null);
+          } else if (s.companion.kind === "conflict") {
+            set({ companion: IDLE_COMPANION });
+          } else if (
+            s.companion.kind === "none" &&
+            (s.companion.detachedKey !== null || s.companion.startingDesktopAtMs !== null)
+          ) {
+            set({ companion: IDLE_COMPANION });
+          }
+          return;
+        }
+
+        if (s.companion.kind === "none" && s.companion.detachedKey === key) {
+          return;
+        }
+
+        if (s.companion.kind !== "mirroring" && s.phase !== "idle") {
+          const conflict = buildConflictSnapshot(s, remote, Date.now());
+          set({ companion: { kind: "conflict", remote, conflict } });
+          return;
+        }
+
+        applyRemoteMirror(set, get, remote);
+      },
+
+      onReminderAction: () => {
+        set({ tasks: listTasks() });
+        syncAlarmsFromDb();
+      },
+
+      onRemoteLiveActivity: (ev) => {
+        const s = get();
+        if (s.companion.kind !== "mirroring" || s.sessionId !== ev.sessionId) return;
+        set({
+          activities: ev.activities,
+          currentActivity: null,
+        });
+        get().refreshActivity();
+      },
+
+      onUnpairedByPeer: (reason) => {
+        if (get().companion.kind === "mirroring") {
+          clearMirrorToIdle(set, get, null);
+        } else {
+          set({ companion: IDLE_COMPANION });
+        }
+        void locusSyncClient.getStatus().then((syncStatus) => {
+          set({ syncStatus });
+        });
+        useToastStore.getState().show(reason);
+      },
+    });
+
+    void (async () => {
+      await locusSyncClient.initDeviceIdentity();
+      const syncStatus = await locusSyncClient.getStatus();
+      set({ syncStatus });
+      await locusSyncClient.startAutoReconnect();
+    })();
+
     // Wire native notification buttons (Pause / Resume / Stop / Break / Skip / Snooze)
     locusNative.onNotificationAction((ev) => {
       const st = get();
@@ -690,8 +1368,251 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       else if (ev.action === "snooze_reminder" && ev.taskId) st.snoozeReminder(ev.taskId, 900);
     });
 
+    // Wire background foreground-app monitor from FocusTimerService
+    locusNative.onBackgroundUsageTick((ev) => {
+      const s = get();
+      if (!s.ready) return;
+      const nowMs = Date.now();
+      if (nowMs - lastTickAtMs >= 1500) {
+        s.tick();
+      }
+
+      const cur = get();
+      const isMirrored = cur.companion.kind === "mirroring";
+      const inFocus = cur.phase === "runningFocus" || cur.phase === "overtimeFocus";
+      const trackingEnabled = isMirrored
+        ? cur.phoneDistractionGuard
+        : cur.settings.appTrackingEnabled;
+      if (!inFocus || !trackingEnabled) {
+        clearActiveDistractionAlert({
+          clearRemoteSessionId: isMirrored ? cur.sessionId : null,
+        });
+        return;
+      }
+
+      if (ev.packageName) {
+        const pkg = ev.packageName.toLowerCase();
+        const classified = classifyApp(cur.rules, pkg, ev.appName, ev.isGame);
+        const ovKey = `${pkg}::${classified.appName}`;
+        const finalCls: Classification = isMirrored
+          ? classified.classification
+          : (cur.sessionOverrides.get(ovKey) ?? classified.classification);
+
+        if (finalCls === "distracting") {
+          if (activeDistractionApp?.pkg !== pkg) {
+            activeDistractionApp = { pkg, appName: classified.appName, isGame: ev.isGame };
+            const prevAlert = lastDistractionAlertByPkg.get(pkg) ?? 0;
+            if (nowMs - prevAlert >= DISTRACTION_ALERT_COOLDOWN_MS) {
+              lastDistractionAlertByPkg.set(pkg, nowMs);
+              void locusNative.notifyAlert({
+                id: DISTRACTION_NOTIF_ID,
+                title: "Distracting app open",
+                body: `${classified.appName} is open during focus.`,
+                vibrate: cur.settings.soundEnabled,
+              });
+            }
+          }
+        } else if (activeDistractionApp !== null) {
+          activeDistractionApp = null;
+          void locusNative.cancelNotification(DISTRACTION_NOTIF_ID);
+        }
+
+        if (isMirrored && cur.sessionId) {
+          if (cur.syncStatus.connected) {
+            if (finalCls === "distracting") {
+              const needSend =
+                !lastPhoneFgSent ||
+                lastPhoneFgSent.sessionId !== cur.sessionId ||
+                lastPhoneFgSent.appExe !== pkg ||
+                lastPhoneFgSent.classification !== "distracting" ||
+                nowMs - lastPhoneFgSent.sentAtMs >= 7_000;
+              if (needSend) {
+                lastPhoneFgSent = {
+                  sessionId: cur.sessionId,
+                  appExe: pkg,
+                  classification: "distracting",
+                  sentAtMs: nowMs,
+                };
+                void locusSyncClient.sendPhoneForeground({
+                  sessionId: cur.sessionId,
+                  appExe: pkg,
+                  appName: classified.appName,
+                  classification: "distracting",
+                });
+              }
+            } else if (lastPhoneFgSent?.classification === "distracting") {
+              lastPhoneFgSent = {
+                sessionId: cur.sessionId,
+                appExe: null,
+                classification: null,
+                sentAtMs: nowMs,
+              };
+              void locusSyncClient.sendPhoneForeground({
+                sessionId: cur.sessionId,
+                appExe: null,
+                appName: null,
+                classification: null,
+              });
+            }
+          }
+          void pollPhoneDistractionGuard(get);
+        } else if (!isMirrored) {
+          void get().syncUsageFromOs();
+        }
+      } else {
+        if (activeDistractionApp !== null) {
+          activeDistractionApp = null;
+          void locusNative.cancelNotification(DISTRACTION_NOTIF_ID);
+        }
+        if (isMirrored && cur.sessionId) {
+          if (cur.syncStatus.connected && lastPhoneFgSent?.classification === "distracting") {
+            lastPhoneFgSent = {
+              sessionId: cur.sessionId,
+              appExe: null,
+              classification: null,
+              sentAtMs: nowMs,
+            };
+            void locusSyncClient.sendPhoneForeground({
+              sessionId: cur.sessionId,
+              appExe: null,
+              appName: null,
+              classification: null,
+            });
+          }
+          void pollPhoneDistractionGuard(get);
+        } else if (!isMirrored) {
+          void get().syncUsageFromOs();
+        }
+      }
+    });
+
     if (tickerHandle) clearInterval(tickerHandle);
     tickerHandle = setInterval(() => get().tick(), 1000);
+  },
+
+  onAppForeground: () => {
+    pushTimerNotification(get(), Date.now(), true);
+  },
+
+  pairWithQr: async (rawQr) => {
+    try {
+      await locusSyncClient.pairWithQr(rawQr);
+      const syncStatus = await locusSyncClient.getStatus();
+      set({ syncStatus });
+    } catch (err) {
+      const syncStatus = await locusSyncClient.getStatus().catch(() => get().syncStatus);
+      set({ syncStatus });
+      throw err;
+    }
+  },
+
+  pairWithManualCode: async (host, port, code) => {
+    try {
+      await locusSyncClient.pairWithManualCode(host, port, code);
+      const syncStatus = await locusSyncClient.getStatus();
+      set({ syncStatus });
+    } catch (err) {
+      const syncStatus = await locusSyncClient.getStatus().catch(() => get().syncStatus);
+      set({ syncStatus });
+      throw err;
+    }
+  },
+
+  unpairDevice: async () => {
+    const removed = await locusSyncClient.unpair();
+    if (get().companion.kind === "mirroring") {
+      clearMirrorToIdle(set, get, null);
+    } else {
+      set({ companion: IDLE_COMPANION });
+    }
+    const syncStatus = await locusSyncClient.getStatus();
+    set({ syncStatus });
+    return removed;
+  },
+
+  restoreUnpairedDevice: async (device) => {
+    await locusSyncClient.restoreUnpaired(device);
+    const syncStatus = await locusSyncClient.getStatus();
+    set({ syncStatus });
+  },
+
+  syncNow: async () => {
+    await locusSyncClient.onAppForeground();
+    const syncStatus = await locusSyncClient.getStatus();
+    set({ syncStatus });
+  },
+
+  updateSyncManualHost: async (host, port) => {
+    await locusSyncClient.updateManualHost(host, port);
+    const syncStatus = await locusSyncClient.getStatus();
+    set({ syncStatus });
+  },
+
+  setPhoneDistractionGuard: (enabled) => {
+    dbSetPhoneDistractionGuard(enabled);
+    set({ phoneDistractionGuard: enabled });
+    pushTimerNotification(get(), Date.now());
+    triggerDeltaPush();
+    const cur = get();
+    const isMirrored = cur.companion.kind === "mirroring";
+    if (!enabled) {
+      clearActiveDistractionAlert({
+        clearRemoteSessionId: isMirrored ? cur.sessionId : null,
+      });
+    } else if (
+      isMirrored &&
+      (cur.phase === "runningFocus" || cur.phase === "overtimeFocus")
+    ) {
+      void pollPhoneDistractionGuard(get);
+    }
+  },
+
+  resolveTimerConflict: (resolution) => {
+    applyConflictResolution(set, get, resolution);
+  },
+
+  startFocusOnDesktop: () => {
+    const s = get();
+    if (
+      s.companion.kind !== "none" ||
+      s.companion.startingDesktopAtMs != null ||
+      s.phase !== "idle" ||
+      !s.syncStatus.connected
+    ) {
+      return;
+    }
+    const preset = s.presets.find((p) => p.id === s.presetId) ?? s.presets[0];
+    set({
+      companion: {
+        kind: "none",
+        detachedKey: null,
+        startingDesktopAtMs: Date.now(),
+      },
+    });
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (
+      !sendRemoteCommand(get, {
+        command: "start_focus",
+        presetId: s.presetId,
+        taskId: s.activeTaskId,
+        rounds: preset?.mode === "pomodoro" ? s.roundsBeforeLong : null,
+      })
+    ) {
+      set({ companion: IDLE_COMPANION });
+    }
+  },
+
+  detachMirroredTimer: () => {
+    const s = get();
+    if (s.companion.kind !== "mirroring") return;
+    clearMirrorToIdle(set, get, companionSessionKey(s));
+  },
+
+  resolveRemoteAway: (action) => {
+    sendRemoteCommand(get, {
+      command: "resolve_away",
+      awayAction: action,
+    });
   },
 
   refreshData: () => {
@@ -721,6 +1642,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
   syncUsageFromOs: async () => {
     const s = get();
+    if (s.companion.kind === "mirroring") {
+      await pollPhoneDistractionGuard(get);
+      return get().activities;
+    }
     if (
       !s.settings.appTrackingEnabled ||
       s.kind !== "focus" ||
@@ -729,35 +1654,49 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     ) {
       return s.activities;
     }
-    const startMs = s.sessionStartedUtc * 1000;
-    const endMs = Date.now();
-    const cachedPkgs = Array.from(getCachedIconMap().keys());
-    const intervals = await locusNative.queryUsageIntervals(startMs, endMs, cachedPkgs);
-
-    const cur = get();
-    if (cur.sessionId !== s.sessionId) return cur.activities;
-
-    const events: ActivityEventRecord[] = [];
-    for (const item of intervals) {
-      const pkg = item.packageName.toLowerCase();
-      if (item.iconBase64) {
-        cacheAppIcon(pkg, `data:image/png;base64,${item.iconBase64}`);
-      }
-      const classified = classifyApp(cur.rules, pkg, item.appName);
-      const ovKey = `${pkg}::${classified.appName}`;
-      const finalCls = cur.sessionOverrides.get(ovKey) ?? classified.classification;
-      events.push({
-        appExe: pkg,
-        appName: classified.appName,
-        classification: finalCls,
-        startedAtUtc: item.startedAtUtc,
-        durationSec: item.durationSec,
-      });
+    if (usageSyncInFlight) {
+      return s.activities;
     }
+    usageSyncInFlight = true;
+    try {
+      const startMs = s.sessionStartedUtc * 1000;
+      const endMs = Date.now();
+      const cachedPkgs = Array.from(getCachedIconMap().keys());
+      const intervals = await locusNative.queryUsageIntervals(startMs, endMs, cachedPkgs);
 
-    set({ activities: events, currentActivity: null });
-    get().refreshActivity();
-    return events;
+      const cur = get();
+      if (cur.sessionId !== s.sessionId) return cur.activities;
+
+      const events: ActivityEventRecord[] = [];
+      for (const item of intervals) {
+        const pkg = item.packageName.toLowerCase();
+        if (item.iconBase64) {
+          cacheAppIcon(pkg, `data:image/png;base64,${item.iconBase64}`);
+        }
+        const classified = classifyApp(cur.rules, pkg, item.appName, Boolean(item.isGame));
+        const ovKey = `${pkg}::${classified.appName}`;
+        const finalCls = cur.sessionOverrides.get(ovKey) ?? classified.classification;
+        events.push({
+          sessionId: cur.sessionId ?? undefined,
+          appExe: pkg,
+          appName: classified.appName,
+          classification: finalCls,
+          startedAtUtc: item.startedAtUtc,
+          durationSec: item.durationSec,
+          sourcePlatform: "android",
+        });
+      }
+
+      if (AppState.currentState === "active") {
+        clearActiveDistractionAlert();
+      }
+
+      set({ activities: events, currentActivity: null });
+      get().refreshActivity();
+      return events;
+    } finally {
+      usageSyncInFlight = false;
+    }
   },
 
   tick: () => {
@@ -765,11 +1704,84 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     if (!s.ready) return;
     tickCounter++;
     const nowMs = Date.now();
+    lastTickAtMs = nowMs;
     const nowUtc = Math.floor(nowMs / 1000);
 
     // Expire feel prompt after 12 seconds
     if (s.feelPromptUntilUtc != null && nowUtc > s.feelPromptUntilUtc) {
       set({ feelPromptUntilUtc: null });
+    }
+
+    // Expire "Starting…" feedback if desktop stays idle beyond 5 seconds
+    if (
+      s.companion.kind === "none" &&
+      s.companion.startingDesktopAtMs != null &&
+      nowMs - s.companion.startingDesktopAtMs > 5_000
+    ) {
+      set({ companion: { ...s.companion, startingDesktopAtMs: null } });
+    }
+
+    // Mirrored remote timer path: recompute displayed counters & run distraction guard only
+    const curComp = get().companion;
+    if (curComp.kind === "mirroring") {
+      if (
+        curComp.link === "grace" &&
+        !s.syncStatus.connected &&
+        curComp.disconnectedSinceMs != null &&
+        nowMs - curComp.disconnectedSinceMs > 10_000
+      ) {
+        set({ companion: { ...curComp, link: "lost" } });
+      }
+
+      if (s.phase === "runningFocus" || s.phase === "runningBreak" || s.phase === "overtimeFocus") {
+        const { elapsedSec, remainingSec, overtimeSec } = computeDisplayCounters(s, nowMs);
+        set({ elapsedSec, remainingSec, overtimeSec });
+        pushTimerNotification(get(), nowMs);
+      }
+
+      if (
+        tickCounter % 5 === 0 &&
+        s.syncStatus.connected &&
+        s.phoneDistractionGuard &&
+        (s.phase === "runningFocus" || s.phase === "overtimeFocus") &&
+        s.sessionId
+      ) {
+        void pollPhoneDistractionGuard(get);
+      }
+
+      // Poll due task reminders every 5 seconds while mirroring
+      if (tickCounter % 5 === 1) {
+        const inFocus = s.phase === "runningFocus" || s.phase === "overtimeFocus";
+        const fired = markDueRemindersFired(nowUtc, inFocus, s.settings.holdRemindersDuringFocus);
+        if (fired.length > 0) {
+          for (const ev of fired) {
+            const title = ev.isOverdueCatchup
+              ? `Missed deadline: ${ev.taskTitle}`
+              : ev.isAtDue
+                ? `Due now: ${ev.taskTitle}`
+                : `Upcoming: ${ev.taskTitle}`;
+            useToastStore.getState().show(title, {
+              durationMs: 7000,
+              actionLabel: "Snooze 15m",
+              onAction: () => get().snoozeReminder(ev.taskId, 900),
+            });
+            void locusNative.notifyAlert({
+              id: stableTaskNotifId(ev.taskId),
+              title: ev.isOverdueCatchup
+                ? "Missed deadline"
+                : ev.isAtDue
+                  ? "Task due now"
+                  : "Upcoming deadline",
+              body: ev.taskTitle,
+              taskId: ev.taskId,
+              vibrate: true,
+            });
+          }
+          syncAlarmsFromDb();
+          set({ tasks: listTasks() });
+        }
+      }
+      return;
     }
 
     // Active timer transitions
@@ -882,6 +1894,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
         });
         pushTimerNotification(get(), nowMs);
         get().refreshData();
+        if (s.sessionId) {
+          triggerDeltaPush();
+        }
+        settleAfterLocalIdle(set, get);
 
         if (s.settings.soundEnabled) {
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -909,6 +1925,21 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       ) {
         void get().syncUsageFromOs();
       }
+    }
+
+    // Keep live counters ticking on conflict card when both desktop & phone are active
+    const curForConflict = get();
+    if (curForConflict.companion.kind === "conflict") {
+      set({
+        companion: {
+          ...curForConflict.companion,
+          conflict: buildConflictSnapshot(
+            curForConflict,
+            curForConflict.companion.remote,
+            nowMs,
+          ),
+        },
+      });
     }
 
     // Periodic crash checkpoint every 10 ticks while active
@@ -952,6 +1983,17 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
   startFocus: (presetId, taskId) => {
     const s = get();
+    if (s.companion.kind === "mirroring") {
+      if (s.phase !== "idle" || s.breakComplete) {
+        sendRemoteCommand(get, {
+          command: "start_focus",
+          presetId: presetId ?? null,
+          taskId: taskId !== undefined ? taskId : null,
+        });
+        return;
+      }
+      clearMirrorToIdle(set, get, null);
+    }
     const nowMs = Date.now();
     const nowUtc = Math.floor(nowMs / 1000);
 
@@ -994,6 +2036,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
               persistCheckpointFromState(get(), Date.now());
             }
             get().refreshData();
+            triggerDeltaPush();
           },
         };
       }
@@ -1014,6 +2057,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
     discardedBackup = null;
     pendingFeel = null;
+    lastDistractionAlertByPkg.clear();
+    clearActiveDistractionAlert();
 
     let nextRoundIndex = presetChanged ? 1 : s.roundIndex;
     let nextCycleGroupId = presetChanged ? null : s.cycleGroupId;
@@ -1083,6 +2128,11 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
   pauseTimer: () => {
     const s = get();
+    if (s.companion.kind === "mirroring") {
+      if (s.companion.awaySec != null) return;
+      sendRemoteCommand(get, { command: "pause" });
+      return;
+    }
     if (s.phase !== "runningFocus" && s.phase !== "overtimeFocus" && s.phase !== "runningBreak") {
       return;
     }
@@ -1115,6 +2165,11 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
   resumeTimer: () => {
     const s = get();
+    if (s.companion.kind === "mirroring") {
+      if (s.companion.awaySec != null) return;
+      sendRemoteCommand(get, { command: "resume" });
+      return;
+    }
     if (s.phase !== "paused") return;
     const nowMs = Date.now();
     const nowUtc = Math.floor(nowMs / 1000);
@@ -1141,6 +2196,13 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
   togglePause: () => {
     const s = get();
+    if (s.companion.kind === "mirroring") {
+      if (s.companion.awaySec != null) return;
+      if (s.phase !== "idle") {
+        sendRemoteCommand(get, { command: "toggle_pause" });
+        return;
+      }
+    }
     if (s.phase === "idle") s.startFocus();
     else if (s.phase === "paused") s.resumeTimer();
     else s.pauseTimer();
@@ -1148,6 +2210,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
   stopTimer: () => {
     const s = get();
+    if (s.companion.kind === "mirroring") {
+      sendRemoteCommand(get, { command: "stop" });
+      return;
+    }
     if (s.phase === "idle" || !s.sessionId) return;
     const nowMs = Date.now();
     const nowUtc = Math.floor(nowMs / 1000);
@@ -1175,6 +2241,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     const fallbackActivities = buildLiveActivities(s.activities, s.currentActivity, nowMs);
 
     discardedBackup = null;
+    lastDistractionAlertByPkg.clear();
+    clearActiveDistractionAlert();
     const idlePlanned = preset && preset.mode === "pomodoro" ? preset.focusSec : null;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
@@ -1209,6 +2277,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       breakComplete: false,
     });
     pushTimerNotification(get(), nowMs);
+    settleAfterLocalIdle(set, get);
 
     if (!shouldPersist) {
       clearCheckpoint();
@@ -1238,12 +2307,19 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       rules: snapRules,
       overrides: snapOverrides,
       trackingEnabled: snapTracking,
-      onDone: () => get().refreshData(),
+      onDone: () => {
+        get().refreshData();
+        triggerDeltaPush();
+      },
     });
   },
 
   discardSession: () => {
     const s = get();
+    if (s.companion.kind === "mirroring") {
+      sendRemoteCommand(get, { command: "discard" });
+      return;
+    }
     if (s.phase === "idle" || !s.sessionId) return;
     const nowMs = Date.now();
     const nowUtc = Math.floor(nowMs / 1000);
@@ -1275,6 +2351,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     };
 
     clearCheckpoint();
+    lastDistractionAlertByPkg.clear();
+    clearActiveDistractionAlert();
 
     const preset = s.presets.find((p) => p.id === s.presetId);
     const idlePlanned = preset && preset.mode === "pomodoro" ? preset.focusSec : null;
@@ -1306,6 +2384,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     });
     pushTimerNotification(get(), nowMs);
     get().refreshActivity();
+    settleAfterLocalIdle(set, get);
 
     useToastStore.getState().show(`Discarded ${label}`, {
       durationMs: 6000,
@@ -1316,7 +2395,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
   restoreDiscardedSession: () => {
     const b = discardedBackup;
-    if (!b || get().phase !== "idle") return;
+    if (!b || get().phase !== "idle" || get().companion.kind === "mirroring") return;
     discardedBackup = null;
     const nowMs = Date.now();
     const nowUtc = Math.floor(nowMs / 1000);
@@ -1366,6 +2445,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
   startBreakNow: () => {
     const s = get();
+    if (s.companion.kind === "mirroring") {
+      sendRemoteCommand(get, { command: "start_break" });
+      return;
+    }
     if (!s.sessionId) return;
     const nowMs = Date.now();
     const nowUtc = Math.floor(nowMs / 1000);
@@ -1394,6 +2477,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
     discardedBackup = null;
     pendingFeel = null;
+    lastDistractionAlertByPkg.clear();
+    clearActiveDistractionAlert();
 
     const shouldPersist = totalWork >= 15;
     const finishedId = snapKind === "focus" && totalWork >= 120 ? snapSessionId : null;
@@ -1462,6 +2547,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
             persistCheckpointFromState(get(), Date.now());
           }
           get().refreshData();
+          triggerDeltaPush();
         },
       });
     } else {
@@ -1471,6 +2557,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
   skipBreak: () => {
     const s = get();
+    if (s.companion.kind === "mirroring") {
+      sendRemoteCommand(get, { command: "skip_break" });
+      return;
+    }
     const nowMs = Date.now();
     const nowUtc = Math.floor(nowMs / 1000);
     const preset = s.presets.find((p) => p.id === s.presetId);
@@ -1504,6 +2594,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
     discardedBackup = null;
     pendingFeel = null;
+    lastDistractionAlertByPkg.clear();
+    clearActiveDistractionAlert();
 
     const nextRound = s.roundIndex >= s.roundsBeforeLong ? 1 : s.roundIndex + 1;
     const isPomodoro = (preset?.mode ?? "pomodoro") === "pomodoro";
@@ -1546,9 +2638,16 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     persistCheckpointFromState(get(), nowMs);
     pushTimerNotification(get(), nowMs);
     get().refreshData();
+    if (s.kind !== "focus" && s.phase !== "idle" && s.sessionId) {
+      triggerDeltaPush();
+    }
   },
 
   dismissBreakComplete: () => {
+    if (get().companion.kind === "mirroring") {
+      sendRemoteCommand(get, { command: "dismiss_break_complete" });
+      return;
+    }
     if (get().breakComplete) {
       set({ breakComplete: false });
     }
@@ -1556,6 +2655,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
   selectPreset: (presetId) => {
     const s = get();
+    if (s.companion.kind === "mirroring") {
+      sendRemoteCommand(get, { command: "select_preset", presetId });
+      return;
+    }
     if (presetId === s.presetId) return;
     const p = s.presets.find((x) => x.id === presetId);
     if (!p) return;
@@ -1578,6 +2681,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
   setRounds: (rounds) => {
     const clamped = Math.max(2, Math.min(12, Math.floor(rounds)));
     const s = get();
+    if (s.companion.kind === "mirroring") {
+      sendRemoteCommand(get, { command: "set_rounds", rounds: clamped });
+      return;
+    }
     const nextRoundIndex = s.roundIndex > clamped ? clamped : s.roundIndex;
     set({ roundsBeforeLong: clamped, roundIndex: nextRoundIndex });
     const next = get();
@@ -1590,6 +2697,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
   setActiveTask: (taskId) => {
     const s = get();
+    if (s.companion.kind === "mirroring") {
+      sendRemoteCommand(get, { command: "set_active_task", taskId });
+      return;
+    }
     const nowMs = Date.now();
     const nowUtc = Math.floor(nowMs / 1000);
     const changed = taskId !== s.activeTaskId;
@@ -1631,25 +2742,28 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     setSessionSubjectiveFeel(sid, feel);
     set({ feelPromptUntilUtc: null });
     get().refreshData();
+    triggerDeltaPush();
   },
 
   saveCustomPreset: (preset) => {
     const saved = dbSavePreset(preset);
     const presets = listPresets();
     set({ presets });
-    if (get().phase === "idle") {
+    if (get().phase === "idle" && get().companion.kind !== "mirroring") {
       get().selectPreset(saved.id);
     }
+    triggerDeltaPush();
   },
 
   removeCustomPreset: (id) => {
     dbDeletePreset(id);
     const presets = listPresets();
     set({ presets });
-    if (get().presetId === id) {
+    if (get().presetId === id && get().companion.kind !== "mirroring") {
       const def = presets.find((p) => p.isDefault) ?? presets[0];
       if (def) get().selectPreset(def.id);
     }
+    triggerDeltaPush();
   },
 
   addTask: (title, status = "today", deadline = null) => {
@@ -1658,6 +2772,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     dbCreateTask(clean, status, deadline);
     set({ tasks: listTasks() });
     syncAlarmsFromDb();
+    triggerDeltaPush();
   },
 
   editTask: (id, patch) => {
@@ -1665,6 +2780,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     set({ tasks: listTasks() });
     syncAlarmsFromDb();
     pushTimerNotification(get(), Date.now());
+    triggerDeltaPush();
+    if (patch.status === "done") {
+      void locusSyncClient.sendReminderAction(id, "dismiss");
+    }
   },
 
   setTaskDeadline: (id, draft) => {
@@ -1679,11 +2798,17 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     );
     set({ tasks: listTasks() });
     syncAlarmsFromDb();
+    triggerDeltaPush();
   },
 
   snoozeReminder: (taskId, sec) => {
     dbSnoozeTaskReminder(taskId, sec);
     syncAlarmsFromDb();
+    void locusSyncClient.sendReminderAction(
+      taskId,
+      "snooze",
+      Math.floor(Date.now() / 1000) + Math.max(60, sec),
+    );
     useToastStore.getState().show("Snoozed 15m", { durationMs: 2000 });
   },
 
@@ -1694,25 +2819,35 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       activeTaskId: s.activeTaskId === id ? null : s.activeTaskId,
     }));
     syncAlarmsFromDb();
+    triggerDeltaPush();
   },
 
   updateSettings: (patch) => {
     const next = saveSettings({ ...get().settings, ...patch });
     set({ settings: next });
+    if (patch.appTrackingEnabled !== undefined) {
+      pushTimerNotification(get(), Date.now());
+      if (!patch.appTrackingEnabled) {
+        clearActiveDistractionAlert();
+      }
+    }
+    triggerDeltaPush();
   },
 
   reclassifyApp: (appExe, appName, classification, scope) => {
     const exe = appExe.toLowerCase();
     const ovKey = `${exe}::${appName}`;
+    const patchList = (list: ActivityEventRecord[], cls: Classification) =>
+      list.map((a) =>
+        a.appExe.toLowerCase() === exe && a.appName === appName ? { ...a, classification: cls } : a,
+      );
     if (scope === "always") {
       setDefaultAppClassification(exe, appName, classification);
       const rules = listAppRules();
       set((s) => {
         const nextOverrides = new Map(s.sessionOverrides);
         nextOverrides.delete(ovKey);
-        const activities = s.activities.map((a) =>
-          a.appExe === exe && a.appName === appName ? { ...a, classification } : a,
-        );
+        const activities = patchList(s.activities, classification);
         const currentActivity =
           s.currentActivity && s.currentActivity.appExe === exe && s.currentActivity.appName === appName
             ? { ...s.currentActivity, classification }
@@ -1724,9 +2859,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       set((s) => {
         const nextOverrides = new Map(s.sessionOverrides);
         nextOverrides.delete(ovKey);
-        const activities = s.activities.map((a) =>
-          a.appExe === exe && a.appName === appName ? { ...a, classification: def } : a,
-        );
+        const activities = patchList(s.activities, def);
         const currentActivity =
           s.currentActivity && s.currentActivity.appExe === exe && s.currentActivity.appName === appName
             ? { ...s.currentActivity, classification: def }
@@ -1737,9 +2870,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       set((s) => {
         const nextOverrides = new Map(s.sessionOverrides);
         nextOverrides.set(ovKey, classification);
-        const activities = s.activities.map((a) =>
-          a.appExe === exe && a.appName === appName ? { ...a, classification } : a,
-        );
+        const activities = patchList(s.activities, classification);
         const currentActivity =
           s.currentActivity && s.currentActivity.appExe === exe && s.currentActivity.appName === appName
             ? { ...s.currentActivity, classification }
@@ -1747,26 +2878,39 @@ export const useLocusStore = create<LocusState>((set, get) => ({
         return { sessionOverrides: nextOverrides, activities, currentActivity };
       });
     }
-    if (get().phase !== "idle") {
-      persistCheckpointFromState(get(), Date.now());
+    const after = get();
+    if (after.phase !== "idle" && after.companion.kind !== "mirroring") {
+      persistCheckpointFromState(after, Date.now());
     }
-    get().refreshActivity();
+    reconcileActiveDistraction(after);
+    after.refreshActivity();
   },
 
   saveRule: (rule) => {
     dbSaveAppRule(rule);
     set({ rules: listAppRules() });
-    get().refreshActivity();
+    const cur = get();
+    reconcileActiveDistraction(cur);
+    cur.refreshActivity();
+    if (cur.phase === "runningFocus" || cur.phase === "overtimeFocus") {
+      void cur.syncUsageFromOs();
+    }
   },
 
   removeRule: (id) => {
     dbDeleteAppRule(id);
     set({ rules: listAppRules() });
-    get().refreshActivity();
+    const cur = get();
+    reconcileActiveDistraction(cur);
+    cur.refreshActivity();
+    if (cur.phase === "runningFocus" || cur.phase === "overtimeFocus") {
+      void cur.syncUsageFromOs();
+    }
   },
 
   removeSession: (sessionId) => {
     dbDeleteSession(sessionId);
     get().refreshData();
+    triggerDeltaPush();
   },
 }));

@@ -217,13 +217,20 @@ pub struct SessionRecord {
     pub local_date: String,
     pub local_hour: i64,
     pub local_dow: i64,
+    #[serde(default)]
+    pub source_device_id: Option<String>,
+    #[serde(default)]
+    pub source_platform: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSegmentRecord {
+    #[serde(default)]
     pub id: Option<i64>,
+    #[serde(default)]
     pub session_id: String,
+    #[serde(default)]
     pub task_id: Option<String>,
     pub segment_type: String, // "active" | "paused" | "idle" | "overtime"
     pub started_at_utc: i64,
@@ -234,14 +241,19 @@ pub struct SessionSegmentRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityEventRecord {
+    #[serde(default)]
     pub id: Option<i64>,
+    #[serde(default)]
     pub session_id: String,
     pub app_exe: String,
     pub app_name: String,
+    #[serde(default)]
     pub title_hint: Option<String>,
     pub classification: String, // "focused" | "neutral" | "distracting"
     pub started_at_utc: i64,
     pub duration_sec: i64,
+    #[serde(default)]
+    pub source_platform: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -341,6 +353,8 @@ pub struct RibbonBlock {
     pub task_title: Option<String>,
     pub segments: Vec<RibbonSegment>,
     pub distraction_ticks: Vec<f64>, // minutes from midnight
+    #[serde(default)]
+    pub source_platform: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -532,4 +546,117 @@ pub struct PatternAnalytics {
     pub day_fingerprints: Vec<DayFingerprint>,
     pub distraction_triggers: Vec<DistractionTrigger>,
     pub insights: Vec<InsightCard>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedDeviceInfo {
+    pub device_id: String,
+    pub name: String,
+    pub platform: String,
+    #[serde(skip_serializing, default)]
+    pub shared_key_b64: String,
+    pub last_host: Option<String>,
+    pub last_port: Option<i64>,
+    pub last_synced_at_utc: i64,
+    pub created_at_utc: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingSessionInfo {
+    pub qr_svg: String,
+    pub ips: Vec<String>,
+    pub port: u16,
+    pub pair_code: String,
+    pub expires_at_utc: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatus {
+    pub device_id: String,
+    pub device_name: String,
+    pub phone_distraction_guard: bool,
+    pub server_running: bool,
+    pub port: Option<u16>,
+    pub paired_device: Option<PairedDeviceInfo>,
+    pub connected: bool,
+    pub syncing: bool,
+    pub last_synced_at_utc: Option<i64>,
+    pub last_error: Option<String>,
+    pub pairing: Option<PairingSessionInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTaskRow {
+    pub id: String,
+    pub title: String,
+    pub notes: Option<String>,
+    pub tag: Option<String>,
+    pub estimated_sec: Option<i64>,
+    pub status: String,
+    pub sort_order: i64,
+    pub created_at_utc: i64,
+    pub completed_at_utc: Option<i64>,
+    pub due_at_utc: Option<i64>,
+    pub reminder_mode: String,
+    pub reminder_count: i64,
+    pub reminder_spacing_sec: i64,
+    pub remind_at_due: bool,
+    pub reminder_offsets_sec: Vec<i64>,
+    pub updated_at_utc: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPresetRow {
+    pub preset: Preset,
+    pub updated_at_utc: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSessionBundle {
+    pub session: SessionRecord,
+    pub updated_at_utc: i64,
+    pub segments: Vec<SessionSegmentRecord>,
+    pub activities: Vec<ActivityEventRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSettingEntry {
+    pub key: String,
+    pub value: String,
+    pub updated_at_utc: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTombstone {
+    pub entity_type: String,
+    pub entity_id: String,
+    pub deleted_at_utc: i64,
+    pub device_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDeltaBatch {
+    pub server_now_utc: i64,
+    pub tasks: Vec<SyncTaskRow>,
+    pub presets: Vec<SyncPresetRow>,
+    pub sessions: Vec<SyncSessionBundle>,
+    pub shared_settings: Vec<SyncSettingEntry>,
+    pub tombstones: Vec<SyncTombstone>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ApplyDeltaResult {
+    pub tasks_changed: bool,
+    pub presets_changed: bool,
+    pub sessions_changed: bool,
+    pub settings_changed: bool,
 }

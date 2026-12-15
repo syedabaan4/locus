@@ -373,7 +373,11 @@ function Timeline({ ribbon, onDelete }: { ribbon: RibbonBlock[]; onDelete: (b: R
                       <span className="text-muted-foreground">
                         {b.outcome === "abandoned" ? "Abandoned" : "Completed"}
                         {b.qualityScore != null && ` · Quality ${Math.round(b.qualityScore)}`}
+                        {b.sourcePlatform === "android" && " · Phone"}
                       </span>
+                    )}
+                    {b.kind !== "focus" && b.sourcePlatform === "android" && (
+                      <span className="text-muted-foreground">Phone</span>
                     )}
                   </TooltipContent>
                 </Tooltip>
@@ -437,6 +441,9 @@ function SessionsCard({ ribbon, onDelete }: { ribbon: RibbonBlock[]; onDelete: (
               if (b.qualityScore != null) metaParts.push(`Quality ${Math.round(b.qualityScore)}`);
             } else if (b.outcome === "skipped") {
               metaParts.push("Skipped");
+            }
+            if (b.sourcePlatform === "android") {
+              metaParts.push("Phone");
             }
             return (
               <ContextMenu key={b.sessionId}>

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { AppState, Pressable, View } from "react-native";
 import { CLASSIFICATION_DOT, CLASSIFICATION_LABEL, CLASSIFICATIONS } from "@/components/locus/classification";
 import { List, ListRow, SectionLabel } from "@/components/locus/list";
+import { PairDesktopSheet } from "@/components/locus/pair-desktop-sheet";
 import { PageHeader, Screen } from "@/components/locus/screen";
 import { Sheet, SheetOption } from "@/components/locus/sheet";
 import { Button } from "@/components/ui/button";
@@ -11,9 +12,10 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Text } from "@/components/ui/text";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { spacingToUnitParts, unitPartsToSec } from "@/format";
+import { formatDateShort, formatTimeOfDay, localDateStr, spacingToUnitParts, unitPartsToSec } from "@/format";
 import { cn } from "@/lib/utils";
-import { locusNative } from "@/native/locusNative";
+import { classifyApp } from "@/db/queries";
+import { locusNative, type InstalledAppInfo } from "@/native/locusNative";
 import { useShallow } from "zustand/react/shallow";
 import { Uniwind } from "uniwind";
 import { useLocusStore } from "@/store/useLocusStore";
@@ -23,13 +25,50 @@ import type { AndroidPermissionsStatus, AppRule, ReminderMode, ThemeMode } from 
 const RULES_PAGE = 25;
 
 export function SettingsScreen() {
-  const { settings, rules, updateSettings, saveRule, removeRule } = useLocusStore(
-    useShallow((s) => ({ settings: s.settings, rules: s.rules, updateSettings: s.updateSettings, saveRule: s.saveRule, removeRule: s.removeRule })),
+  const {
+    settings,
+    rules,
+    syncStatus,
+    phoneDistractionGuard,
+    updateSettings,
+    saveRule,
+    removeRule,
+    unpairDevice,
+    restoreUnpairedDevice,
+    syncNow,
+    updateSyncManualHost,
+    setPhoneDistractionGuard,
+  } = useLocusStore(
+    useShallow((s) => ({
+      settings: s.settings,
+      rules: s.rules,
+      syncStatus: s.syncStatus,
+      phoneDistractionGuard: s.phoneDistractionGuard,
+      updateSettings: s.updateSettings,
+      saveRule: s.saveRule,
+      removeRule: s.removeRule,
+      unpairDevice: s.unpairDevice,
+      restoreUnpairedDevice: s.restoreUnpairedDevice,
+      syncNow: s.syncNow,
+      updateSyncManualHost: s.updateSyncManualHost,
+      setPhoneDistractionGuard: s.setPhoneDistractionGuard,
+    })),
   );
   const [perms, setPerms] = useState<AndroidPermissionsStatus | null>(null);
   const [ruleQuery, setRuleQuery] = useState("");
   const [ruleLimit, setRuleLimit] = useState(RULES_PAGE);
   const [editingRule, setEditingRule] = useState<AppRule | null>(null);
+  const [appPickerOpen, setAppPickerOpen] = useState(false);
+  const [installedApps, setInstalledApps] = useState<InstalledAppInfo[]>([]);
+  const [loadingApps, setLoadingApps] = useState(false);
+  const [appPickerQuery, setAppPickerQuery] = useState("");
+  const [appPickerLimit, setAppPickerLimit] = useState(40);
+  const [pairOpen, setPairOpen] = useState(false);
+  const [ipSheetOpen, setIpSheetOpen] = useState(false);
+  const [manualHost, setManualHost] = useState("");
+  const [manualPort, setManualPort] = useState("48219");
+  const [ipError, setIpError] = useState<string | null>(null);
+  const [savingIp, setSavingIp] = useState(false);
 
   const refreshPerms = useCallback(() => {
     void locusNative.getPermissions().then(setPerms).catch(() => undefined);
@@ -50,12 +89,89 @@ export function SettingsScreen() {
     : rules;
   const shownRules = matching.slice(0, ruleLimit);
 
+  const pickerQ = appPickerQuery.trim().toLowerCase();
+  const filteredApps = pickerQ
+    ? installedApps.filter((a) =>
+        [a.appName, a.packageName].some((f) => f.toLowerCase().includes(pickerQ)),
+      )
+    : installedApps;
+  const shownInstalledApps = filteredApps.slice(0, appPickerLimit);
+
+  const openAppPicker = async () => {
+    setAppPickerQuery("");
+    setAppPickerLimit(40);
+    setAppPickerOpen(true);
+    if (!locusNative.hasInstalledAppsApi) {
+      setInstalledApps([]);
+      setLoadingApps(false);
+      return;
+    }
+    setLoadingApps(true);
+    try {
+      const apps = await locusNative.listInstalledApps();
+      setInstalledApps(apps);
+    } finally {
+      setLoadingApps(false);
+    }
+  };
+
   const deleteRule = (r: AppRule) => {
     const backup = { ...r };
     removeRule(r.id);
     useToastStore.getState().show(`Removed rule for ${r.displayLabel ?? r.appExe}`, {
       actionLabel: "Undo",
       onAction: () => saveRule({ ...backup, id: 0 }),
+    });
+  };
+
+  const pairedDevice = syncStatus.paired ? syncStatus.pairedDevice : null;
+  const lastSyncedText = formatLastSynced(syncStatus.lastSyncedAtUtc ?? pairedDevice?.lastSyncedAtUtc);
+  const syncConnLabel = syncStatus.connected
+    ? "Connected"
+    : !syncStatus.onWifi
+      ? "Connect to Wi-Fi to sync"
+      : "Offline";
+  const syncSubtitle = lastSyncedText ? `${syncConnLabel} · ${lastSyncedText}` : syncConnLabel;
+
+  const openUpdateIp = () => {
+    setManualHost(pairedDevice?.lastHost ?? "");
+    setManualPort(String(pairedDevice?.lastPort ?? 48219));
+    setIpError(null);
+    setIpSheetOpen(true);
+  };
+
+  const handleSaveIp = async () => {
+    const trimmedHost = manualHost.trim();
+    const portNum = parseInt(manualPort.trim(), 10);
+    if (!trimmedHost) {
+      setIpError("Enter the desktop IP address.");
+      return;
+    }
+    if (!Number.isFinite(portNum) || portNum < 1 || portNum > 65535) {
+      setIpError("Enter a valid port number.");
+      return;
+    }
+    setIpError(null);
+    setSavingIp(true);
+    try {
+      await updateSyncManualHost(trimmedHost, portNum);
+      setIpSheetOpen(false);
+      useToastStore.getState().show("Updated desktop IP");
+    } catch (err) {
+      setIpError(err instanceof Error ? err.message : "Could not update IP.");
+    } finally {
+      setSavingIp(false);
+    }
+  };
+
+  const handleUnpair = async () => {
+    const removed = await unpairDevice();
+    if (!removed) return;
+    useToastStore.getState().show(`Unpaired ${removed.name}`, {
+      actionLabel: "Undo",
+      onAction: () => {
+        void restoreUnpairedDevice(removed);
+      },
     });
   };
 
@@ -102,6 +218,63 @@ export function SettingsScreen() {
           </List>
         </View>
       )}
+
+      <View>
+        <SectionLabel>Sync</SectionLabel>
+        {!pairedDevice ? (
+          <List>
+            <SettingRow title="Desktop sync" description="Sync tasks, deadlines, sessions, and live timer over local Wi-Fi.">
+              <Button variant="outline" size="sm" onPress={() => setPairOpen(true)}>
+                <Text>Pair</Text>
+              </Button>
+            </SettingRow>
+          </List>
+        ) : (
+          <List>
+            <ListRow className="py-3.5">
+              <View
+                key={syncStatus.connected ? "connected" : "offline"}
+                className={cn("size-2 shrink-0 rounded-full", syncStatus.connected ? "bg-focus" : "bg-muted-foreground/40")}
+              />
+              <View className="min-w-0 flex-1 gap-0.5">
+                <Text className="text-[15px]" numberOfLines={1}>
+                  {pairedDevice.name}
+                </Text>
+                <Text className="text-[13px] leading-5 text-muted-foreground tabular-nums" numberOfLines={1}>
+                  {syncSubtitle}
+                </Text>
+              </View>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={syncStatus.syncing || !syncStatus.connected}
+                onPress={() => void syncNow()}
+              >
+                <Text>{syncStatus.syncing ? "Syncing…" : "Sync now"}</Text>
+              </Button>
+            </ListRow>
+            <SettingRow
+              title="Phone distraction guard"
+              description="Watch for distracting phone apps during PC focus sessions. Synced."
+            >
+              <Switch checked={phoneDistractionGuard} onCheckedChange={setPhoneDistractionGuard} />
+            </SettingRow>
+            <View>
+              <ListRow className="min-h-0 justify-between py-2.5">
+                <Button variant="outline" size="sm" onPress={openUpdateIp}>
+                  <Text>Update IP</Text>
+                </Button>
+                <Button variant="ghost" size="sm" onPress={() => void handleUnpair()}>
+                  <Text className="text-destructive">Unpair</Text>
+                </Button>
+              </ListRow>
+              {syncStatus.lastError ? (
+                <Text className="px-4 pb-3 text-xs text-destructive">{syncStatus.lastError}</Text>
+              ) : null}
+            </View>
+          </List>
+        )}
+      </View>
 
       <View>
         <SectionLabel>General</SectionLabel>
@@ -267,7 +440,16 @@ export function SettingsScreen() {
       </View>
 
       <View className="gap-3">
-        <SectionLabel right={<Text className="text-xs text-muted-foreground tabular-nums">{rules.length}</Text>}>
+        <SectionLabel
+          right={
+            <View className="flex-row items-center gap-2.5">
+              <Text className="text-xs text-muted-foreground tabular-nums">{rules.length}</Text>
+              <Button variant="outline" size="sm" onPress={() => void openAppPicker()}>
+                <Text>Add app</Text>
+              </Button>
+            </View>
+          }
+        >
           App rules
         </SectionLabel>
         <View className="-mt-2 flex-row items-center rounded-md border border-input bg-input/30 pl-3">
@@ -333,10 +515,112 @@ export function SettingsScreen() {
       </View>
 
       <Sheet
+        open={appPickerOpen}
+        onClose={() => setAppPickerOpen(false)}
+        title="Add app rule"
+        description="Pick an installed app to set its category."
+      >
+        <View className="gap-3 pb-2">
+          <View className="flex-row items-center rounded-md border border-input bg-input/30 pl-3">
+            <Icon as={Search} className="size-4 text-muted-foreground" />
+            <Input
+              value={appPickerQuery}
+              onChangeText={(t) => {
+                setAppPickerQuery(t);
+                setAppPickerLimit(40);
+              }}
+              placeholder="Search installed apps"
+              className="flex-1 border-0 bg-transparent"
+            />
+            {appPickerQuery ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                accessibilityLabel="Clear search"
+                onPress={() => setAppPickerQuery("")}
+              >
+                <Icon as={X} className="size-4 text-muted-foreground" />
+              </Button>
+            ) : null}
+          </View>
+          {loadingApps ? (
+            <Text className="py-6 text-center text-[13px] text-muted-foreground">Loading apps…</Text>
+          ) : shownInstalledApps.length === 0 ? (
+            <Text className="px-1 py-6 text-center text-[13px] text-muted-foreground">
+              {!locusNative.hasInstalledAppsApi
+                ? "Rebuild and reinstall the Android app to load installed apps."
+                : pickerQ
+                  ? `No apps match “${appPickerQuery.trim()}”.`
+                  : "No apps found."}
+            </Text>
+          ) : (
+            <List>
+              {shownInstalledApps.map((app) => {
+                const effectiveCls = classifyApp(
+                  rules,
+                  app.packageName,
+                  app.appName,
+                  app.isGame,
+                ).classification;
+                return (
+                  <ListRow
+                    key={app.packageName}
+                    className="min-h-0 py-2.5 pr-3"
+                    onPress={() => {
+                      const lower = app.packageName.toLowerCase();
+                      const existing = rules.find(
+                        (r) => r.appExe.toLowerCase() === lower && !r.titlePattern,
+                      );
+                      setAppPickerOpen(false);
+                      setEditingRule(
+                        existing
+                          ? { ...existing }
+                          : {
+                              id: 0,
+                              appExe: lower,
+                              titlePattern: null,
+                              displayLabel: app.appName,
+                              classification: effectiveCls,
+                              priority: 60,
+                            },
+                      );
+                    }}
+                  >
+                    <View className="min-w-0 flex-1">
+                      <Text className="text-[15px]" numberOfLines={1}>
+                        {app.appName}
+                        {app.isGame ? (
+                          <Text className="text-[13px] text-muted-foreground"> · Game</Text>
+                        ) : null}
+                      </Text>
+                      <Text className="font-mono text-[11px] text-muted-foreground" numberOfLines={1}>
+                        {app.packageName}
+                      </Text>
+                    </View>
+                    <View className="flex-row items-center gap-1.5 rounded-full bg-secondary px-2.5 py-1">
+                      <View className={cn("size-1.5 rounded-full", CLASSIFICATION_DOT[effectiveCls])} />
+                      <Text className="text-xs font-medium">{CLASSIFICATION_LABEL[effectiveCls]}</Text>
+                    </View>
+                  </ListRow>
+                );
+              })}
+            </List>
+          )}
+          {filteredApps.length > shownInstalledApps.length && (
+            <Button variant="ghost" size="sm" onPress={() => setAppPickerLimit((n) => n + 40)}>
+              <Text className="text-muted-foreground tabular-nums">
+                Show {Math.min(40, filteredApps.length - shownInstalledApps.length)} more
+              </Text>
+            </Button>
+          )}
+        </View>
+      </Sheet>
+
+      <Sheet
         open={editingRule != null}
         onClose={() => setEditingRule(null)}
         title={editingRule?.displayLabel ?? editingRule?.appExe ?? ""}
-        description="Category for future sessions"
+        description="Category for this app"
       >
         {editingRule &&
           CLASSIFICATIONS.map((c) => (
@@ -347,14 +631,73 @@ export function SettingsScreen() {
               leading={<View className={cn("size-2 rounded-full", CLASSIFICATION_DOT[c])} />}
               trailing={editingRule.classification === c ? <Icon as={Check} className="size-4" /> : undefined}
               onPress={() => {
+                const isNew = editingRule.id === 0;
                 saveRule({ ...editingRule, classification: c });
+                if (isNew) {
+                  useToastStore
+                    .getState()
+                    .show(`Added rule for ${editingRule.displayLabel ?? editingRule.appExe}`);
+                }
                 setEditingRule(null);
               }}
             />
           ))}
       </Sheet>
+
+      <Sheet
+        open={ipSheetOpen}
+        onClose={() => setIpSheetOpen(false)}
+        title="Update desktop IP"
+        description="Use if automatic discovery fails."
+        footer={
+          <>
+            <Button variant="secondary" className="flex-1" onPress={() => setIpSheetOpen(false)}>
+              <Text>Cancel</Text>
+            </Button>
+            <Button className="flex-1" disabled={savingIp} onPress={() => void handleSaveIp()}>
+              <Text>{savingIp ? "Saving…" : "Save"}</Text>
+            </Button>
+          </>
+        }
+      >
+        <View className="gap-3 pb-2">
+          <View className="gap-1.5">
+            <Text className="text-xs text-muted-foreground">Desktop IP</Text>
+            <Input
+              value={manualHost}
+              onChangeText={setManualHost}
+              placeholder="192.168.1.42"
+              keyboardType="numbers-and-punctuation"
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+          <View className="gap-1.5">
+            <Text className="text-xs text-muted-foreground">Port</Text>
+            <Input
+              value={manualPort}
+              onChangeText={setManualPort}
+              placeholder="48219"
+              keyboardType="number-pad"
+              className="tabular-nums"
+            />
+          </View>
+          {ipError ? <Text className="text-xs text-destructive">{ipError}</Text> : null}
+        </View>
+      </Sheet>
+
+      <PairDesktopSheet open={pairOpen} onClose={() => setPairOpen(false)} />
     </Screen>
   );
+}
+
+function formatLastSynced(utcSec: number | null | undefined): string | null {
+  if (!utcSec || utcSec <= 0) return null;
+  const d = new Date(utcSec * 1000);
+  if (localDateStr(d) === localDateStr()) {
+    return `Synced ${formatTimeOfDay(utcSec)}`;
+  }
+  return `Synced ${formatDateShort(utcSec)}`;
 }
 
 function SettingRow({ title, description, children }: { title: string; description?: string; children: ReactNode }) {

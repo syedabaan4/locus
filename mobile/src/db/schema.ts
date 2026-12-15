@@ -93,6 +93,13 @@ const ANDROID_V5_AI_RULES: [string, string, string, number][] = [
   ["com.moonshot.kimichat", "Kimi", "focused", 55],
 ];
 
+const ANDROID_V7_YOUTUBE_RULES: [string, string, string, number][] = [
+  ["app.revanced.android.youtube", "YouTube", "distracting", 55],
+  ["app.rvx.android.youtube", "YouTube", "distracting", 55],
+  ["org.schabi.newpipe", "NewPipe", "distracting", 55],
+  ["com.google.android.apps.youtube.kids", "YouTube Kids", "distracting", 55],
+];
+
 function seedRulesIfMissing(db: SQLite.SQLiteDatabase, rules: [string, string, string, number][]) {
   for (const [pkg, label, cls, prio] of rules) {
     const exists = db.getFirstSync<{ c: number }>(
@@ -289,5 +296,77 @@ function initializeSchema(db: SQLite.SQLiteDatabase) {
   if (ver < 5) {
     seedRulesIfMissing(db, ANDROID_V5_AI_RULES);
     db.execSync("PRAGMA user_version = 5;");
+  }
+
+  if (ver < 6) {
+    db.withTransactionSync(() => {
+      db.execSync(`
+        ALTER TABLE presets ADD COLUMN updated_at_utc INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE tasks ADD COLUMN updated_at_utc INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE sessions ADD COLUMN updated_at_utc INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE sessions ADD COLUMN source_device_id TEXT;
+        ALTER TABLE sessions ADD COLUMN source_platform TEXT;
+        ALTER TABLE activity_events ADD COLUMN source_platform TEXT;
+
+        UPDATE presets
+        SET updated_at_utc = strftime('%s', 'now')
+        WHERE updated_at_utc = 0
+          AND (
+            id NOT IN ('preset_free', 'preset_25_5', 'preset_50_10', 'preset_90_20')
+            OR (is_default = 1 AND id != 'preset_25_5')
+          );
+
+        UPDATE tasks
+        SET updated_at_utc = MAX(created_at_utc, COALESCE(completed_at_utc, 0))
+        WHERE updated_at_utc = 0;
+
+        UPDATE sessions
+        SET updated_at_utc = ended_at_utc
+        WHERE updated_at_utc = 0;
+
+        CREATE TABLE IF NOT EXISTS sync_meta (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS paired_devices (
+          device_id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          platform TEXT NOT NULL CHECK (platform IN ('windows', 'android')),
+          shared_key_b64 TEXT NOT NULL,
+          last_host TEXT,
+          last_port INTEGER,
+          last_synced_at_utc INTEGER NOT NULL DEFAULT 0,
+          created_at_utc INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_tombstones (
+          entity_type TEXT NOT NULL CHECK (entity_type IN ('task', 'preset', 'session')),
+          entity_id TEXT NOT NULL,
+          deleted_at_utc INTEGER NOT NULL,
+          device_id TEXT NOT NULL,
+          PRIMARY KEY (entity_type, entity_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_setting_timestamps (
+          key TEXT PRIMARY KEY,
+          updated_at_utc INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at_utc);
+        CREATE INDEX IF NOT EXISTS idx_presets_updated ON presets(updated_at_utc);
+        CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at_utc);
+        CREATE INDEX IF NOT EXISTS idx_tombstones_deleted ON sync_tombstones(deleted_at_utc);
+
+        PRAGMA user_version = 6;
+      `);
+    });
+  }
+
+  if (ver < 7) {
+    db.withTransactionSync(() => {
+      seedRulesIfMissing(db, ANDROID_V7_YOUTUBE_RULES);
+      db.execSync("PRAGMA user_version = 7;");
+    });
   }
 }

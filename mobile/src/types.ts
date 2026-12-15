@@ -86,6 +86,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 export interface SessionSegmentRecord {
+  id?: number | null;
+  sessionId?: string;
   taskId: string | null;
   segmentType: "active" | "paused" | "idle" | "overtime";
   startedAtUtc: number;
@@ -94,11 +96,15 @@ export interface SessionSegmentRecord {
 }
 
 export interface ActivityEventRecord {
+  id?: number | null;
+  sessionId?: string;
   appExe: string;
   appName: string;
+  titleHint?: string | null;
   classification: Classification;
   startedAtUtc: number;
   durationSec: number;
+  sourcePlatform?: "windows" | "android" | null;
 }
 
 export interface AppBreakdownItem {
@@ -134,6 +140,7 @@ export interface SessionSummaryRow {
   startedAtUtc: number;
   endedAtUtc: number;
   localDate: string;
+  sourcePlatform?: "windows" | "android" | null;
 }
 
 export interface DailyAnalytics {
@@ -211,4 +218,197 @@ export interface DeadlineDraft {
   reminderSpacingSec: number;
   remindAtDue: boolean;
   reminderOffsetsSec: number[];
+}
+
+// --- LAN Sync Types ---
+
+export type SyncPlatform = "windows" | "android";
+export type SyncTimerPhase = TimerPhase | "awayPrompt";
+
+export type MobileConflictResolution = "switch_to_desktop" | "run_separately";
+
+export type CompanionState =
+  | {
+      kind: "none";
+      detachedKey: string | null;
+      startingDesktopAtMs: number | null;
+    }
+  | {
+      kind: "conflict";
+      remote: LiveTimerSyncState;
+      conflict: TimerConflictInfo;
+    }
+  | {
+      kind: "mirroring";
+      ownerName: string;
+      ownerPlatform: SyncPlatform;
+      link: "connected" | "grace" | "lost";
+      disconnectedSinceMs: number | null;
+      awaySec: number | null;
+      lastRemotePhase: SyncTimerPhase | null;
+    };
+
+export interface TimerConflictInfo {
+  desktopSessionId: string;
+  desktopOwnerName: string;
+  desktopLabel: string;
+  desktopElapsedSec: number;
+  desktopTaskTitle: string | null;
+  desktopPhase: string;
+  phoneSessionId: string;
+  phoneLabel: string;
+  phoneElapsedSec: number;
+  phoneTaskTitle: string | null;
+  phonePhase: string;
+}
+
+export interface PairedDeviceInfo {
+  deviceId: string;
+  name: string;
+  platform: SyncPlatform;
+  sharedKeyB64: string;
+  lastHost: string | null;
+  lastPort: number | null;
+  lastSyncedAtUtc: number;
+  createdAtUtc: number;
+}
+
+export interface SyncStatus {
+  paired: boolean;
+  pairedDevice: PairedDeviceInfo | null;
+  connected: boolean;
+  syncing: boolean;
+  lastSyncedAtUtc: number | null;
+  lastError: string | null;
+  onWifi: boolean;
+  deviceId: string;
+  deviceName: string;
+}
+
+export interface LiveTimerSyncState {
+  ownerDeviceId: string;
+  ownerName: string;
+  ownerPlatform: SyncPlatform;
+  revision: number;
+  actionAtMs: number;
+  sessionId: string | null;
+  phase: SyncTimerPhase;
+  prePausePhase: SyncTimerPhase | null;
+  kind: SessionKind;
+  mode: TimerMode;
+  presetId: string;
+  presetName: string;
+  cycleGroupId: string | null;
+  roundIndex: number;
+  roundsBeforeLong: number;
+  activeTaskId: string | null;
+  activeTaskTitle: string | null;
+  plannedSec: number | null;
+  accumulatedActiveSec: number;
+  accumulatedOvertimeSec: number;
+  accumulatedPausedSec: number;
+  pauseCount: number;
+  runStartUtcMs: number | null;
+  pauseStartUtcMs: number | null;
+  sessionStartedUtc: number | null;
+  awaySec: number;
+  breakComplete: boolean;
+  hostIdleSec: number;
+  detached: boolean;
+}
+
+export interface SyncTaskRow {
+  id: string;
+  title: string;
+  notes: string | null;
+  tag: string | null;
+  estimatedSec: number | null;
+  status: TaskStatus;
+  sortOrder: number;
+  createdAtUtc: number;
+  completedAtUtc: number | null;
+  dueAtUtc: number | null;
+  reminderMode: ReminderMode;
+  reminderCount: number;
+  reminderSpacingSec: number;
+  remindAtDue: boolean;
+  reminderOffsetsSec: number[];
+  updatedAtUtc: number;
+}
+
+export interface SyncPresetRow {
+  preset: Preset;
+  updatedAtUtc: number;
+}
+
+export interface SyncSessionRow {
+  id: string;
+  kind: SessionKind;
+  mode: TimerMode;
+  presetId: string | null;
+  cycleGroupId: string | null;
+  roundIndex: number | null;
+  plannedSec: number | null;
+  activeSec: number;
+  overtimeSec: number;
+  pausedSec: number;
+  pauseCount: number;
+  idleTrimmedSec: number;
+  outcome: string;
+  subjectiveFeel: number | null;
+  qualityScore: number | null;
+  deepSec: number;
+  longestSpanSec: number;
+  contextSwitches: number;
+  startedAtUtc: number;
+  endedAtUtc: number;
+  localDate: string;
+  localHour: number;
+  localDow: number;
+  sourceDeviceId: string | null;
+  sourcePlatform: SyncPlatform | null;
+}
+
+export interface SyncSessionBundle {
+  session: SyncSessionRow;
+  updatedAtUtc: number;
+  segments: SessionSegmentRecord[];
+  activities: ActivityEventRecord[];
+}
+
+export interface SyncSettingEntry {
+  key: string;
+  value: string;
+  updatedAtUtc: number;
+}
+
+export type SyncEntityType = "task" | "preset" | "session";
+
+export interface SyncTombstone {
+  entityType: SyncEntityType;
+  entityId: string;
+  deletedAtUtc: number;
+  deviceId: string;
+}
+
+export interface SyncDeltaBatch {
+  serverNowUtc: number;
+  tasks: SyncTaskRow[];
+  presets: SyncPresetRow[];
+  sessions: SyncSessionBundle[];
+  sharedSettings: SyncSettingEntry[];
+  tombstones: SyncTombstone[];
+}
+
+export interface ApplyDeltaResult {
+  tasksChanged: boolean;
+  presetsChanged: boolean;
+  sessionsChanged: boolean;
+  settingsChanged: boolean;
+  tasksApplied: number;
+  presetsApplied: number;
+  sessionsApplied: number;
+  settingsApplied: number;
+  tombstonesApplied: number;
+  changed: boolean;
 }

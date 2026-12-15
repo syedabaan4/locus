@@ -215,7 +215,7 @@ pub fn get_daily_analytics(
                 "
                 SELECT id, kind, outcome, active_sec, overtime_sec, paused_sec, pause_count,
                        planned_sec, quality_score, deep_sec, longest_span_sec, context_switches,
-                       subjective_feel, started_at_utc, ended_at_utc
+                       subjective_feel, started_at_utc, ended_at_utc, source_platform
                 FROM sessions
                 WHERE local_date = ?1
                 ORDER BY started_at_utc ASC
@@ -240,6 +240,7 @@ pub fn get_daily_analytics(
             Option<i64>,
             i64,
             i64,
+            Option<String>,
         )> = stmt
             .query_map(params![date], |row| {
                 Ok((
@@ -258,6 +259,7 @@ pub fn get_daily_analytics(
                     row.get(12)?,
                     row.get(13)?,
                     row.get(14)?,
+                    row.get(15)?,
                 ))
             })
             .map_err(|e| e.to_string())?
@@ -292,6 +294,7 @@ pub fn get_daily_analytics(
             feel,
             started,
             ended,
+            source_platform,
         ) in &sessions
         {
             if kind == "focus" {
@@ -371,7 +374,7 @@ pub fn get_daily_analytics(
             let mut act_stmt = conn
                 .prepare(
                     "
-                    SELECT app_exe, app_name, title_hint, classification, started_at_utc, duration_sec
+                    SELECT app_exe, app_name, title_hint, classification, started_at_utc, duration_sec, source_platform
                     FROM activity_events
                     WHERE session_id = ?1
                     ORDER BY started_at_utc ASC
@@ -389,6 +392,7 @@ pub fn get_daily_analytics(
                         classification: r.get(3)?,
                         started_at_utc: r.get(4)?,
                         duration_sec: r.get(5)?,
+                        source_platform: r.get(6)?,
                     })
                 })
                 .map_err(|e| e.to_string())?
@@ -427,6 +431,7 @@ pub fn get_daily_analytics(
                 task_title: primary_task_title,
                 segments: ribbon_segs,
                 distraction_ticks,
+                source_platform: source_platform.clone(),
             });
         }
 

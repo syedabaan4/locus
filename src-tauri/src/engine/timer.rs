@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 pub const MIN_ROUNDS: i64 = 2;
 pub const MAX_ROUNDS: i64 = 12;
+pub const PHONE_DISTRACTION_MIN_SEC: i64 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveActivity {
@@ -830,6 +831,8 @@ impl TimerEngine {
                 local_date,
                 local_hour,
                 local_dow,
+                source_device_id: None,
+                source_platform: Some("windows".to_string()),
             };
 
             commit_session_tx(db, &record, &self.segments, &self.activities)?;
@@ -1238,6 +1241,7 @@ impl TimerEngine {
                     classification: curr.classification.clone(),
                     started_at_utc: curr.started_at_utc,
                     duration_sec: dur,
+                    source_platform: Some("windows".to_string()),
                 });
             }
         }
@@ -1396,6 +1400,7 @@ impl TimerEngine {
                     classification: curr.classification,
                     started_at_utc: curr.started_at_utc,
                     duration_sec: dur,
+                    source_platform: Some("windows".to_string()),
                 });
             }
             let _ = now_utc;
@@ -1434,5 +1439,60 @@ impl TimerEngine {
         if let Ok(json) = serde_json::to_string(&cp) {
             let _ = save_checkpoint(db, &json);
         }
+    }
+
+    pub fn ingest_remote_phone_activity(
+        &mut self,
+        db: &Database,
+        app_exe: &str,
+        app_name: &str,
+        started_at_utc: i64,
+        duration_sec: i64,
+        now_unbiased_ms: u64,
+    ) -> bool {
+        if !self.settings.app_tracking_enabled {
+            return false;
+        }
+        let is_active_focus = matches!(
+            self.phase,
+            TimerPhase::RunningFocus | TimerPhase::OvertimeFocus
+        ) || (self.phase == TimerPhase::Paused && self.kind == "focus");
+        if !is_active_focus {
+            return false;
+        }
+        if duration_sec < PHONE_DISTRACTION_MIN_SEC {
+            return false;
+        }
+
+        let trimmed_name = app_name.trim();
+        let display_name = if trimmed_name.ends_with(" (Phone)") {
+            trimmed_name.to_string()
+        } else {
+            format!("{trimmed_name} (Phone)")
+        };
+
+        if let Some(existing) = self.activities.iter_mut().rev().find(|a| {
+            a.app_exe.eq_ignore_ascii_case(app_exe)
+                && a.source_platform.as_deref() == Some("android")
+                && (a.started_at_utc - started_at_utc).abs() <= 2
+        }) {
+            existing.app_name = display_name;
+            existing.duration_sec = existing.duration_sec.max(duration_sec);
+        } else {
+            self.activities.push(ActivityEventRecord {
+                id: None,
+                session_id: self.session_id.clone().unwrap_or_default(),
+                app_exe: app_exe.to_string(),
+                app_name: display_name,
+                title_hint: None,
+                classification: "distracting".to_string(),
+                started_at_utc,
+                duration_sec,
+                source_platform: Some("android".to_string()),
+            });
+        }
+
+        self.persist_checkpoint(db, now_unbiased_ms);
+        true
     }
 }

@@ -11,6 +11,7 @@ import { AppState, Platform } from "react-native";
 import { Uniwind } from "uniwind";
 import { Toaster } from "@/components/locus/toaster";
 import { useLocusStore } from "@/store/useLocusStore";
+import { locusSyncClient } from "@/sync/client";
 import { DARK_COLORS, useResolvedTheme, useThemeColors } from "@/theme";
 
 Uniwind.setTheme("dark");
@@ -21,6 +22,7 @@ SplashScreen.setOptions({ duration: 200, fade: true });
 export default function RootLayout() {
   const init = useLocusStore((s) => s.init);
   const tick = useLocusStore((s) => s.tick);
+  const onAppForeground = useLocusStore((s) => s.onAppForeground);
   const refreshActivity = useLocusStore((s) => s.refreshActivity);
   const syncUsageFromOs = useLocusStore((s) => s.syncUsageFromOs);
   const ready = useLocusStore((s) => s.ready);
@@ -34,11 +36,13 @@ export default function RootLayout() {
     const sub = AppState.addEventListener("change", (state) => {
       if (state === "active") {
         tick();
+        onAppForeground();
         void syncUsageFromOs().then(() => refreshActivity());
+        void locusSyncClient.onAppForeground();
       }
     });
     return () => sub.remove();
-  }, [init, tick, refreshActivity, syncUsageFromOs]);
+  }, [init, tick, onAppForeground, refreshActivity, syncUsageFromOs]);
 
   useEffect(() => {
     if (ready) {

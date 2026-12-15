@@ -13,6 +13,7 @@ export interface TimerNotificationPayload {
   showStartBreak: boolean;
   showSkipBreak: boolean;
   showStop: boolean;
+  monitorUsage?: boolean;
 }
 
 export interface DeadlineAlarmPayload {
@@ -30,12 +31,33 @@ export interface UsageIntervalResult {
   appName: string;
   startedAtUtc: number;
   durationSec: number;
+  isGame?: boolean;
   iconBase64?: string | null;
+}
+
+export interface InstalledAppInfo {
+  packageName: string;
+  appName: string;
+  isGame: boolean;
+}
+
+export interface BackgroundUsageTickEvent {
+  packageName: string | null;
+  appName: string | null;
+  isGame: boolean;
+  nowMs: number;
 }
 
 export interface NativeActionEvent {
   action: "pause" | "resume" | "stop" | "start_break" | "skip_break" | "snooze_reminder";
   taskId?: string;
+}
+
+export interface DesktopDiscoveredEvent {
+  host: string;
+  port: number;
+  deviceId: string;
+  name: string;
 }
 
 interface LocusNativeSpec {
@@ -45,12 +67,67 @@ interface LocusNativeSpec {
   openExactAlarmSettings(): Promise<void>;
   updateTimerNotification(payloadJson: string): Promise<void>;
   notifyAlert(payloadJson: string): Promise<void>;
+  cancelNotification(notifId: number): Promise<void>;
   queryUsageIntervals(startMs: number, endMs: number, cachedPackagesJson: string): Promise<string>;
+  listInstalledApps(): Promise<string>;
   syncDeadlineAlarms(alarmsJson: string): Promise<number>;
+  getDeviceName(): Promise<string>;
+  isOnWifi(): Promise<boolean>;
+  startNsdDiscovery(): Promise<void>;
+  stopNsdDiscovery(): Promise<void>;
+  randomHex(byteLen: number): Promise<string>;
+  computeHmacSha256(keyB64: string, message: string): Promise<string>;
+  encryptSyncFrame(keyB64: string, plaintextUtf8: string): Promise<string>;
+  decryptSyncFrame(keyB64: string, ivB64: string, ctB64: string): Promise<string>;
+  unwrapPairingKey(
+    code: string,
+    clientNonce: string,
+    ivB64: string,
+    wrappedKeyB64: string,
+  ): Promise<string>;
   addListener(
     eventName: "onNotificationAction",
     listener: (ev: NativeActionEvent) => void,
   ): EventSubscription;
+  addListener(
+    eventName: "onDesktopDiscovered",
+    listener: (ev: DesktopDiscoveredEvent) => void,
+  ): EventSubscription;
+  addListener(
+    eventName: "onBackgroundUsageTick",
+    listener: (ev: { packageName?: string; appName?: string; isGame?: boolean; nowMs?: number }) => void,
+  ): EventSubscription;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = globalThis.atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return globalThis.btoa(bin);
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
 }
 
 const nativeMod =
@@ -60,6 +137,7 @@ const nativeMod =
 
 export const locusNative = {
   isAvailable: nativeMod != null,
+  hasInstalledAppsApi: Boolean(nativeMod && typeof nativeMod.listInstalledApps === "function"),
 
   async getPermissions(): Promise<AndroidPermissionsStatus> {
     if (!nativeMod) return { usageAccess: false, notifications: true, exactAlarms: true };
@@ -97,6 +175,11 @@ export const locusNative = {
     await nativeMod.notifyAlert(JSON.stringify(payload));
   },
 
+  async cancelNotification(notifId: number): Promise<void> {
+    if (!nativeMod || typeof nativeMod.cancelNotification !== "function") return;
+    await nativeMod.cancelNotification(notifId);
+  },
+
   async queryUsageIntervals(
     startMs: number,
     endMs: number,
@@ -112,6 +195,42 @@ export const locusNative = {
     }
   },
 
+  async listInstalledApps(): Promise<InstalledAppInfo[]> {
+    if (!nativeMod || typeof nativeMod.listInstalledApps !== "function") return [];
+    const raw = await nativeMod.listInstalledApps();
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as InstalledAppInfo[]) : [];
+    } catch {
+      return [];
+    }
+  },
+
+  onBackgroundUsageTick(cb: (ev: BackgroundUsageTickEvent) => void): () => void {
+    if (!nativeMod || typeof nativeMod.addListener !== "function") return () => undefined;
+    try {
+      const sub = nativeMod.addListener("onBackgroundUsageTick", (raw) => {
+        const pkg =
+          typeof raw.packageName === "string" && raw.packageName.trim().length > 0
+            ? raw.packageName.trim()
+            : null;
+        const appName =
+          typeof raw.appName === "string" && raw.appName.trim().length > 0
+            ? raw.appName.trim()
+            : null;
+        cb({
+          packageName: pkg,
+          appName,
+          isGame: Boolean(raw.isGame),
+          nowMs: typeof raw.nowMs === "number" ? raw.nowMs : Date.now(),
+        });
+      });
+      return () => sub.remove();
+    } catch {
+      return () => undefined;
+    }
+  },
+
   async syncDeadlineAlarms(alarms: DeadlineAlarmPayload[]): Promise<number> {
     if (!nativeMod) return 0;
     return nativeMod.syncDeadlineAlarms(JSON.stringify(alarms));
@@ -121,5 +240,134 @@ export const locusNative = {
     if (!nativeMod) return () => undefined;
     const sub = nativeMod.addListener("onNotificationAction", cb);
     return () => sub.remove();
+  },
+
+  async getDeviceName(): Promise<string> {
+    if (!nativeMod) return Platform.OS === "web" ? "Web" : "Android";
+    return nativeMod.getDeviceName();
+  },
+
+  async isOnWifi(): Promise<boolean> {
+    if (!nativeMod) return false;
+    return nativeMod.isOnWifi();
+  },
+
+  async startNsdDiscovery(): Promise<void> {
+    if (!nativeMod) return;
+    await nativeMod.startNsdDiscovery();
+  },
+
+  async stopNsdDiscovery(): Promise<void> {
+    if (!nativeMod) return;
+    await nativeMod.stopNsdDiscovery();
+  },
+
+  onDesktopDiscovered(cb: (ev: DesktopDiscoveredEvent) => void): () => void {
+    if (!nativeMod) return () => undefined;
+    const sub = nativeMod.addListener("onDesktopDiscovered", cb);
+    return () => sub.remove();
+  },
+
+  async randomHex(byteLen: number): Promise<string> {
+    if (nativeMod) return nativeMod.randomHex(byteLen);
+    const len = Math.max(1, Math.min(64, Math.floor(byteLen)));
+    const bytes = new Uint8Array(len);
+    if (globalThis.crypto?.getRandomValues) {
+      globalThis.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < len; i++) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    return bytesToHex(bytes);
+  },
+
+  async computeHmacSha256(keyB64: string, message: string): Promise<string> {
+    if (nativeMod) return nativeMod.computeHmacSha256(keyB64, message);
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) {
+      throw new Error("WebCrypto unavailable for computeHmacSha256");
+    }
+    const keyBytes = base64ToBytes(keyB64);
+    const key = await subtle.importKey(
+      "raw",
+      toArrayBuffer(keyBytes),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const sig = await subtle.sign("HMAC", key, new TextEncoder().encode(message));
+    return bytesToHex(new Uint8Array(sig));
+  },
+
+  async encryptSyncFrame(keyB64: string, plaintextUtf8: string): Promise<string> {
+    if (nativeMod) return nativeMod.encryptSyncFrame(keyB64, plaintextUtf8);
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle || !globalThis.crypto?.getRandomValues) {
+      throw new Error("WebCrypto unavailable for encryptSyncFrame");
+    }
+    const keyBytes = base64ToBytes(keyB64);
+    const iv = new Uint8Array(12);
+    globalThis.crypto.getRandomValues(iv);
+    const key = await subtle.importKey("raw", toArrayBuffer(keyBytes), "AES-GCM", false, [
+      "encrypt",
+    ]);
+    const ctBuf = await subtle.encrypt(
+      { name: "AES-GCM", iv: toArrayBuffer(iv), tagLength: 128 },
+      key,
+      new TextEncoder().encode(plaintextUtf8),
+    );
+    return JSON.stringify({
+      iv: bytesToBase64(iv),
+      ct: bytesToBase64(new Uint8Array(ctBuf)),
+    });
+  },
+
+  async decryptSyncFrame(keyB64: string, ivB64: string, ctB64: string): Promise<string> {
+    if (nativeMod) return nativeMod.decryptSyncFrame(keyB64, ivB64, ctB64);
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) {
+      throw new Error("WebCrypto unavailable for decryptSyncFrame");
+    }
+    const keyBytes = base64ToBytes(keyB64);
+    const iv = base64ToBytes(ivB64);
+    const ct = base64ToBytes(ctB64);
+    const key = await subtle.importKey("raw", toArrayBuffer(keyBytes), "AES-GCM", false, [
+      "decrypt",
+    ]);
+    const ptBuf = await subtle.decrypt(
+      { name: "AES-GCM", iv: toArrayBuffer(iv), tagLength: 128 },
+      key,
+      toArrayBuffer(ct),
+    );
+    return new TextDecoder().decode(ptBuf);
+  },
+
+  async unwrapPairingKey(
+    code: string,
+    clientNonce: string,
+    ivB64: string,
+    wrappedKeyB64: string,
+  ): Promise<string> {
+    if (nativeMod) {
+      return nativeMod.unwrapPairingKey(code, clientNonce, ivB64, wrappedKeyB64);
+    }
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) {
+      throw new Error("WebCrypto unavailable for unwrapPairingKey");
+    }
+    const wrapKeyBytes = await subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(`locus-pair:${code}:${clientNonce}`),
+    );
+    const iv = base64ToBytes(ivB64);
+    const wrapped = base64ToBytes(wrappedKeyB64);
+    const key = await subtle.importKey("raw", wrapKeyBytes, "AES-GCM", false, ["decrypt"]);
+    const rawKeyBuf = await subtle.decrypt(
+      { name: "AES-GCM", iv: toArrayBuffer(iv), tagLength: 128 },
+      key,
+      toArrayBuffer(wrapped),
+    );
+    return bytesToBase64(new Uint8Array(rawKeyBuf));
   },
 };

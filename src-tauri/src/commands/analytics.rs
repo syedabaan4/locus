@@ -133,6 +133,7 @@ pub fn remove_session(
         }
     }
     state.emit_snapshot(&app);
+    state.sync.notify_local_data_changed();
     let _ = app.emit("locus:tasks-changed", ());
     let _ = app.emit("locus:activity-changed", ());
     let _ = app.emit("locus:sessions-changed", ());

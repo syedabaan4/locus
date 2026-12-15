@@ -1,6 +1,7 @@
 use crate::db::Database;
 use crate::engine::timer::{TimerEngine, TimerSideEffect};
 use crate::models::{TimerPhase, TimerSnapshot, UpdateInfo};
+use crate::sync::SyncManager;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
@@ -13,6 +14,7 @@ use crate::platform::windows::{overlay, power};
 pub struct AppState {
     pub db: Database,
     pub timer: Arc<Mutex<TimerEngine>>,
+    pub sync: SyncManager,
     pub last_popover_hide_ms: Arc<AtomicU64>,
     pub pill_offset_x: Arc<AtomicI32>,
     pub pill_hit_width: Arc<AtomicI32>,
@@ -42,9 +44,11 @@ impl AppState {
         } else {
             (104.0 * initial_scale).round() as i32
         };
+        let sync = SyncManager::new(db.clone());
         Self {
             db,
             timer: Arc::new(Mutex::new(engine)),
+            sync,
             last_popover_hide_ms: Arc::new(AtomicU64::new(0)),
             pill_offset_x: Arc::new(AtomicI32::new(initial_offset)),
             pill_hit_width: Arc::new(AtomicI32::new(initial_hit_width)),
@@ -73,23 +77,50 @@ impl AppState {
         chrono::Utc::now().timestamp()
     }
 
-    pub fn emit_snapshot(&self, app: &AppHandle) {
-        if let Ok(guard) = self.timer.lock() {
-            let is_dormant = guard.phase == TimerPhase::Idle && !guard.break_complete;
-            let notch_active = guard.settings.idle_pill_style != "orb"
-                && (is_dormant || guard.settings.notch_while_active);
-            self.pill_notch_active.store(notch_active, Ordering::Relaxed);
+    fn build_snapshot(&self) -> Result<(TimerSnapshot, bool), String> {
+        let (mut snap, local_session_id, idle_pill_style, notch_while_active) = {
+            let guard = self
+                .timer
+                .lock()
+                .map_err(|_| "Timer state mutex poisoned".to_string())?;
             let snap = guard.snapshot(self.now_unbiased_ms(), self.now_utc());
+            (
+                snap,
+                guard.session_id.clone(),
+                guard.settings.idle_pill_style.clone(),
+                guard.settings.notch_while_active,
+            )
+        };
+
+        if matches!(
+            snap.phase,
+            TimerPhase::RunningFocus | TimerPhase::OvertimeFocus
+        ) {
+            let now_utc_ms = chrono::Utc::now().timestamp_millis();
+            if let Some(phone_app) = self
+                .sync
+                .active_phone_distraction(local_session_id.as_deref(), now_utc_ms)
+            {
+                snap.current_app_name = Some(phone_app);
+                snap.current_app_classification = Some("distracting".to_string());
+            }
+        }
+
+        let is_dormant = snap.phase == TimerPhase::Idle && !snap.break_complete;
+        let notch_active = idle_pill_style != "orb" && (is_dormant || notch_while_active);
+
+        Ok((snap, notch_active))
+    }
+
+    pub fn emit_snapshot(&self, app: &AppHandle) {
+        if let Ok((snap, notch_active)) = self.build_snapshot() {
+            self.pill_notch_active.store(notch_active, Ordering::Relaxed);
             let _ = app.emit("locus:timer-state", &snap);
         }
     }
 
     pub fn current_snapshot(&self) -> Result<TimerSnapshot, String> {
-        let guard = self
-            .timer
-            .lock()
-            .map_err(|_| "Timer state mutex poisoned".to_string())?;
-        Ok(guard.snapshot(self.now_unbiased_ms(), self.now_utc()))
+        self.build_snapshot().map(|(snap, _)| snap)
     }
 
     pub fn handle_side_effects(&self, app: &AppHandle, effects: Vec<TimerSideEffect>) {

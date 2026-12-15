@@ -34,9 +34,15 @@ class FocusTimerService : Service() {
     const val EXTRA_SHOW_START_BREAK = "show_start_break"
     const val EXTRA_SHOW_SKIP_BREAK = "show_skip_break"
     const val EXTRA_SHOW_STOP = "show_stop"
+    const val EXTRA_MONITOR_USAGE = "monitor_usage"
+    const val EXTRA_SEQ = "seq"
+    const val DISTRACTION_NOTIF_ID = 4060
 
     @Volatile
     var isRunning: Boolean = false
+
+    @Volatile
+    private var lastAppliedSeq: Long = 0L
 
     fun ensureChannels(context: Context) {
       if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -79,7 +85,16 @@ class FocusTimerService : Service() {
 
     when (intent?.action) {
       ACTION_STOP_SERVICE -> {
+        val seq = intent.getLongExtra(EXTRA_SEQ, 0L)
+        if (seq > 0L && seq < lastAppliedSeq) {
+          return START_NOT_STICKY
+        }
+        if (seq > 0L) {
+          lastAppliedSeq = seq
+        }
         isRunning = false
+        LocusNativeModule.stopUsageMonitoring()
+        cancelDistractionNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
           stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -99,6 +114,17 @@ class FocusTimerService : Service() {
       }
 
       ACTION_UPDATE -> {
+        val seq = intent.getLongExtra(EXTRA_SEQ, 0L)
+        if (seq > 0L && seq < lastAppliedSeq) {
+          return START_NOT_STICKY
+        }
+        if (seq > 0L) {
+          lastAppliedSeq = seq
+        }
+        val monitorUsage = intent.getBooleanExtra(EXTRA_MONITOR_USAGE, false)
+        if (!monitorUsage) {
+          cancelDistractionNotification()
+        }
         val notification = buildNotification(intent)
         try {
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -124,7 +150,17 @@ class FocusTimerService : Service() {
 
   override fun onDestroy() {
     isRunning = false
+    LocusNativeModule.setUsageMonitoring(applicationContext, false)
+    cancelDistractionNotification()
     super.onDestroy()
+  }
+
+  private fun cancelDistractionNotification() {
+    try {
+      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      nm.cancel(DISTRACTION_NOTIF_ID)
+    } catch (_: Exception) {
+    }
   }
 
   private fun buildNotification(intent: Intent): Notification {

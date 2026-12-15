@@ -26,6 +26,7 @@ pub fn add_task(
 ) -> Result<TaskItem, String> {
     let item = create_task(&state.db, &title, tag, estimated_sec, status)?;
     let _ = app.emit("locus:tasks-changed", ());
+    state.sync.notify_local_data_changed();
     Ok(item)
 }
 
@@ -48,6 +49,10 @@ pub fn edit_task(
     }
     state.emit_snapshot(&app);
     let _ = app.emit("locus:tasks-changed", ());
+    if item.status == "done" {
+        state.sync.notify_reminder_action(&id, "dismiss", None);
+    }
+    state.sync.notify_local_data_changed();
     Ok(item)
 }
 
@@ -76,6 +81,7 @@ pub fn set_task_deadline(
         now_utc,
     )?;
     let _ = app.emit("locus:tasks-changed", ());
+    state.sync.notify_local_data_changed();
     Ok(item)
 }
 
@@ -89,6 +95,11 @@ pub fn snooze_task_reminder(
     let now_utc = state.now_utc();
     db_snooze_task_reminder(&state.db, &id, snooze_sec, now_utc)?;
     let _ = app.emit("locus:tasks-changed", ());
+    state.sync.notify_reminder_action(
+        &id,
+        "snooze",
+        Some(now_utc + snooze_sec.clamp(60, 86_400)),
+    );
     Ok(())
 }
 
@@ -100,6 +111,7 @@ pub fn reorder_task_list(
 ) -> Result<(), String> {
     reorder_tasks(&state.db, &ordered_ids)?;
     let _ = app.emit("locus:tasks-changed", ());
+    state.sync.notify_local_data_changed();
     Ok(())
 }
 
@@ -118,5 +130,6 @@ pub fn remove_task(
     }
     state.emit_snapshot(&app);
     let _ = app.emit("locus:tasks-changed", ());
+    state.sync.notify_local_data_changed();
     Ok(())
 }

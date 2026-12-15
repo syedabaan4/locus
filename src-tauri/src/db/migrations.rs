@@ -1,6 +1,6 @@
 use rusqlite::{params, Connection};
 
-const LATEST_VERSION: i64 = 5;
+const LATEST_VERSION: i64 = 6;
 
 const OLD_AI_WORKSPACE_PATTERN_V1: &str = r"(?i)\b(claude|chatgpt|anthropic|openai)\b";
 const OLD_SOCIAL_FEED_PATTERN_V1: &str = r"(?i)(twitter|x\.com|reddit|instagram|facebook|threads)";
@@ -43,10 +43,69 @@ pub fn run_migrations(conn: &Connection) -> Result<(), String> {
 
     if current_version < 5 {
         migrate_v5(conn)?;
+        conn.execute("PRAGMA user_version = 5;", [])
+            .map_err(|e| format!("Failed updating user_version: {e}"))?;
+    }
+
+    if current_version < 6 {
+        migrate_v6(conn)?;
         conn.execute(&format!("PRAGMA user_version = {LATEST_VERSION};"), [])
             .map_err(|e| format!("Failed updating user_version: {e}"))?;
     }
 
+    Ok(())
+}
+
+fn migrate_v6(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "
+        ALTER TABLE presets ADD COLUMN updated_at_utc INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE tasks ADD COLUMN updated_at_utc INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE sessions ADD COLUMN updated_at_utc INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE sessions ADD COLUMN source_device_id TEXT;
+        ALTER TABLE sessions ADD COLUMN source_platform TEXT;
+        ALTER TABLE activity_events ADD COLUMN source_platform TEXT;
+
+        UPDATE presets SET updated_at_utc = strftime('%s', 'now') WHERE updated_at_utc = 0;
+        UPDATE tasks SET updated_at_utc = CASE WHEN created_at_utc > 0 THEN created_at_utc ELSE strftime('%s', 'now') END WHERE updated_at_utc = 0;
+        UPDATE sessions SET updated_at_utc = CASE WHEN ended_at_utc > 0 THEN ended_at_utc ELSE strftime('%s', 'now') END WHERE updated_at_utc = 0;
+
+        CREATE TABLE IF NOT EXISTS sync_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS paired_devices (
+            device_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            platform TEXT NOT NULL CHECK (platform IN ('windows', 'android')),
+            shared_key_b64 TEXT NOT NULL,
+            last_host TEXT,
+            last_port INTEGER,
+            last_synced_at_utc INTEGER NOT NULL DEFAULT 0,
+            created_at_utc INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_tombstones (
+            entity_type TEXT NOT NULL CHECK (entity_type IN ('task', 'preset', 'session')),
+            entity_id TEXT NOT NULL,
+            deleted_at_utc INTEGER NOT NULL,
+            device_id TEXT NOT NULL,
+            PRIMARY KEY (entity_type, entity_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_setting_timestamps (
+            key TEXT PRIMARY KEY,
+            updated_at_utc INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at_utc);
+        CREATE INDEX IF NOT EXISTS idx_presets_updated ON presets(updated_at_utc);
+        CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at_utc);
+        CREATE INDEX IF NOT EXISTS idx_tombstones_deleted ON sync_tombstones(deleted_at_utc);
+        ",
+    )
+    .map_err(|e| format!("Failed running v6 migration: {e}"))?;
     Ok(())
 }
 

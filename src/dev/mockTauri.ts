@@ -22,8 +22,11 @@ import type {
   AppSettings,
   DailyAnalytics,
   MonthlyAnalytics,
+  PairedDeviceInfo,
+  PairingSessionInfo,
   PatternAnalytics,
   Preset,
+  SyncStatus,
   TaskItem,
   TimerSnapshot,
   TodayActivitySummary,
@@ -206,6 +209,49 @@ function baseSnapshot(name: string = scenario): TimerSnapshot {
   }
 }
 
+const SAMPLE_QR_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29" shape-rendering="crispEdges"><rect width="29" height="29" fill="#ffffff"/><path fill="#111111" d="M2 2h7v1H2zm1 1h1v1H3zm4 0h1v1H7zm-4 1h3v3H3zm4 0h1v1H7zm-4 3h1v1H3zm4 0h1v1H7zM2 8h7v1H2zm18-6h7v1h-7zm1 1h1v1h-1zm4 0h1v1h-1zm-4 1h3v3h-3zm4 0h1v1h-1zm-4 3h1v1h-1zm4 0h1v1h-1zM20 8h7v1h-7zM11 2h2v1h-2zm3 1h2v2h-2zm-2 2h1v2h-1zm3 1h3v1h-3zm-4 2h2v1h-2zm4 1h2v2h-2zm-5 2h2v1h-2zm3 0h3v1h-3zm4 0h2v2h-2zM2 11h2v2H2zm3 1h3v1H5zm4 0h2v2H9zm4 1h2v2h-2zm3 0h2v1h-2zm3 1h3v2h-3zm4-2h3v2h-3zm-18 3h3v1H5zm5 0h2v3h-2zm4 1h2v2h-2zm4 0h2v1h-2zm4 1h3v2h-3zM2 20h7v1H2zm1 1h1v1H3zm4 0h1v1H7zm-4 1h3v3H3zm4 0h1v1H7zm-4 3h1v1H3zm4 0h1v1H7zM2 26h7v1H2zm9-6h2v2h-2zm3 1h3v1h-3zm4-1h2v3h-2zm4 1h4v1h-4zm-9 2h2v3h-2zm4 1h2v2h-2zm3 0h3v2h-3zm-9 2h3v1h-3zm6 0h2v1h-2z"/></svg>`;
+
+const syncMode = params.get("sync");
+const samplePairedDevice: PairedDeviceInfo = {
+  deviceId: "android-mock-1",
+  name: "Pixel 8",
+  platform: "android",
+  lastHost: "192.168.1.88",
+  lastPort: 49211,
+  lastSyncedAtUtc: now - 120,
+  createdAtUtc: now - 86400 * 3,
+};
+
+let syncStatus: SyncStatus = {
+  deviceId: "desktop-mock-1",
+  deviceName: "Workstation",
+  phoneDistractionGuard: true,
+  serverRunning: syncMode === "paired",
+  port: 49210,
+  pairedDevice: syncMode === "paired" ? samplePairedDevice : null,
+  connected: syncMode === "paired",
+  syncing: false,
+  lastSyncedAtUtc: syncMode === "paired" ? now - 120 : null,
+  lastError: null,
+  pairing: null,
+};
+
+let lastUnpairedDevice: PairedDeviceInfo | null = null;
+
+function makePairingSession(): PairingSessionInfo {
+  return {
+    qrSvg: SAMPLE_QR_SVG,
+    ips: ["192.168.1.42"],
+    port: 49210,
+    pairCode: "482915",
+    expiresAtUtc: Math.floor(Date.now() / 1000) + 300,
+  };
+}
+
+function pushSyncStatus() {
+  void emit("locus:sync-status", syncStatus);
+}
+
 let snapshot = baseSnapshot();
 let discardedSnapshot: TimerSnapshot | null = null;
 const deletedSessionIds = new Set<string>();
@@ -247,9 +293,9 @@ function daily(date: string): DailyAnalytics {
       ribbon: [], taskAllocations: [], appBreakdown: activity,
     };
   }
-  const block = (id: string, kind: string, start: number, len: number, outcome = "completed", overtime = 0, title: string | null = null, q: number | null = 82, ticks: number[] = []) => ({
+  const block = (id: string, kind: string, start: number, len: number, outcome = "completed", overtime = 0, title: string | null = null, q: number | null = 82, ticks: number[] = [], sourcePlatform: "windows" | "android" | null = null) => ({
     sessionId: id, kind, outcome, startMinute: start, endMinute: start + len + Math.round(overtime / 60), activeSec: len * 60, overtimeSec: overtime,
-    qualityScore: kind === "focus" ? q : null, taskTitle: title, segments: [], distractionTicks: ticks,
+    qualityScore: kind === "focus" ? q : null, taskTitle: title, segments: [], distractionTicks: ticks, sourcePlatform,
   });
   const allRibbon = [
     block("a", "focus", 545, 25, "completed", 0, "Write architecture spec", 88),
@@ -262,7 +308,7 @@ function daily(date: string): DailyAnalytics {
     block("h", "focus", 810, 50, "completed", 600, "Write architecture spec", 86),
     block("i", "short_break", 870, 10),
     block("j", "focus", 880, 50, "completed", 0, "Refactor timer engine", 83, [902]),
-    block("k", "focus", 960, 25, "completed", 0, "Draft Q1 roadmap", 79),
+    block("k", "focus", 960, 25, "completed", 0, "Draft Q1 roadmap", 79, [], "android"),
   ];
   const ribbon = allRibbon.filter((b) => !deletedSessionIds.has(b.sessionId));
   const focusBlocks = ribbon.filter((b) => b.kind === "focus");
@@ -785,6 +831,84 @@ mockIPC(
         };
       case "install_update":
         return null;
+      case "get_sync_status":
+        return syncStatus;
+      case "start_pairing": {
+        const pairing = makePairingSession();
+        syncStatus = {
+          ...syncStatus,
+          serverRunning: true,
+          lastError: null,
+          pairing,
+        };
+        pushSyncStatus();
+        return pairing;
+      }
+      case "cancel_pairing":
+        syncStatus = {
+          ...syncStatus,
+          serverRunning: Boolean(syncStatus.pairedDevice),
+          pairing: null,
+        };
+        pushSyncStatus();
+        return null;
+      case "unpair_device": {
+        const removed = syncStatus.pairedDevice;
+        lastUnpairedDevice = removed;
+        syncStatus = {
+          ...syncStatus,
+          pairedDevice: null,
+          connected: false,
+          syncing: false,
+          serverRunning: false,
+        };
+        pushSyncStatus();
+        return removed;
+      }
+      case "restore_unpaired_device": {
+        const dev = (a.device as PairedDeviceInfo | undefined) ?? lastUnpairedDevice;
+        if (dev) {
+          lastUnpairedDevice = null;
+          syncStatus = {
+            ...syncStatus,
+            pairedDevice: dev,
+            connected: true,
+            serverRunning: true,
+            lastSyncedAtUtc: dev.lastSyncedAtUtc,
+          };
+          pushSyncStatus();
+        }
+        return null;
+      }
+      case "trigger_sync_now": {
+        if (!syncStatus.pairedDevice) return null;
+        syncStatus = { ...syncStatus, syncing: true, lastError: null };
+        pushSyncStatus();
+        setTimeout(() => {
+          const ts = Math.floor(Date.now() / 1000);
+          syncStatus = {
+            ...syncStatus,
+            syncing: false,
+            connected: true,
+            lastSyncedAtUtc: ts,
+            pairedDevice: syncStatus.pairedDevice
+              ? { ...syncStatus.pairedDevice, lastSyncedAtUtc: ts }
+              : null,
+          };
+          pushSyncStatus();
+        }, 500);
+        return null;
+      }
+      case "set_sync_device_name": {
+        const nextName = String(a.name ?? "").trim() || "Desktop";
+        syncStatus = { ...syncStatus, deviceName: nextName };
+        pushSyncStatus();
+        return syncStatus;
+      }
+      case "set_phone_distraction_guard":
+        syncStatus = { ...syncStatus, phoneDistractionGuard: Boolean(a.enabled) };
+        pushSyncStatus();
+        return syncStatus;
       case "plugin:window|is_visible":
         return true;
       default:

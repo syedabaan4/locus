@@ -25,6 +25,7 @@ pub fn start_focus(
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
     state.current_snapshot()
 }
 
@@ -38,6 +39,7 @@ pub fn pause_timer(app: AppHandle, state: State<'_, AppState>) -> Result<TimerSn
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
     state.current_snapshot()
 }
 
@@ -51,6 +53,7 @@ pub fn resume_timer(app: AppHandle, state: State<'_, AppState>) -> Result<TimerS
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
     state.current_snapshot()
 }
 
@@ -71,6 +74,7 @@ pub fn toggle_pause(app: AppHandle, state: State<'_, AppState>) -> Result<TimerS
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
     state.current_snapshot()
 }
 
@@ -84,6 +88,8 @@ pub fn stop_timer(app: AppHandle, state: State<'_, AppState>) -> Result<TimerSna
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
+    state.sync.notify_local_data_changed();
     let _ = app.emit("locus:tasks-changed", ());
     let _ = app.emit("locus:activity-changed", ());
     let _ = app.emit("locus:sessions-changed", ());
@@ -100,6 +106,7 @@ pub fn discard_session(app: AppHandle, state: State<'_, AppState>) -> Result<Tim
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
     let _ = app.emit("locus:activity-changed", ());
     state.current_snapshot()
 }
@@ -117,6 +124,7 @@ pub fn restore_discarded_session(
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
     let _ = app.emit("locus:activity-changed", ());
     state.current_snapshot()
 }
@@ -131,6 +139,8 @@ pub fn start_break_now(app: AppHandle, state: State<'_, AppState>) -> Result<Tim
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
+    state.sync.notify_local_data_changed();
     let _ = app.emit("locus:tasks-changed", ());
     let _ = app.emit("locus:sessions-changed", ());
     state.current_snapshot()
@@ -146,6 +156,8 @@ pub fn skip_break(app: AppHandle, state: State<'_, AppState>) -> Result<TimerSna
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
+    state.sync.notify_local_data_changed();
     let _ = app.emit("locus:sessions-changed", ());
     state.current_snapshot()
 }
@@ -161,6 +173,7 @@ pub fn dismiss_break_complete(
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
     state.current_snapshot()
 }
 
@@ -178,6 +191,8 @@ pub fn resolve_away(
     };
     state.handle_side_effects(&app, fx);
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
+    state.sync.notify_local_data_changed();
     let _ = app.emit("locus:tasks-changed", ());
     let _ = app.emit("locus:activity-changed", ());
     let _ = app.emit("locus:sessions-changed", ());
@@ -195,6 +210,7 @@ pub fn select_preset(
         guard.select_preset(&state.db, &preset_id)?;
     }
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
     state.current_snapshot()
 }
 
@@ -210,6 +226,7 @@ pub fn set_rounds(
         guard.set_rounds(&state.db, rounds, now_u)?;
     }
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
     state.current_snapshot()
 }
 
@@ -225,6 +242,7 @@ pub fn set_active_task(
         guard.set_active_task(&state.db, task_id, now_utc)?;
     }
     state.emit_snapshot(&app);
+    state.sync.broadcast_local_timer_state(true);
     state.current_snapshot()
 }
 
@@ -240,6 +258,7 @@ pub fn submit_subjective_feel(
         guard.show_feel_prompt_until_utc = None;
     }
     state.emit_snapshot(&app);
+    state.sync.notify_local_data_changed();
     Ok(())
 }
 
@@ -261,6 +280,7 @@ pub fn save_preset(
         }
     }
     state.emit_snapshot(&app);
+    state.sync.notify_local_data_changed();
     Ok(saved)
 }
 
@@ -282,5 +302,6 @@ pub fn remove_preset(app: AppHandle, state: State<'_, AppState>, id: String) -> 
     if changed_active {
         state.emit_snapshot(&app);
     }
+    state.sync.notify_local_data_changed();
     Ok(())
 }

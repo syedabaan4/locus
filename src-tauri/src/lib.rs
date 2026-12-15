@@ -4,6 +4,7 @@ pub mod engine;
 pub mod models;
 pub mod platform;
 pub mod state;
+pub mod sync;
 
 #[cfg(test)]
 mod tests;
@@ -144,6 +145,7 @@ pub fn run() {
                         };
                         state.handle_side_effects(app, fx);
                         state.emit_snapshot(app);
+                        state.sync.broadcast_local_timer_state(true);
                     }
                 })
                 .build(),
@@ -200,8 +202,23 @@ pub fn run() {
             commands::updater::get_cached_update,
             commands::updater::check_for_update,
             commands::updater::install_update,
+            commands::sync::get_sync_status,
+            commands::sync::start_pairing,
+            commands::sync::cancel_pairing,
+            commands::sync::unpair_device,
+            commands::sync::restore_unpaired_device,
+            commands::sync::trigger_sync_now,
+            commands::sync::set_sync_device_name,
+            commands::sync::set_phone_distraction_guard,
         ])
         .setup(move |app| {
+            app_state.sync.attach_bridge(
+                app.handle().clone(),
+                app_state.db.clone(),
+                app_state.timer.clone(),
+            );
+            app_state.sync.start_if_paired();
+
             // Configure constant-stage floating pill & pre-warmed popover
             if let Some(pill) = app.get_webview_window("pill") {
                 let offset = app_state.pill_offset_x.load(Ordering::Relaxed);
@@ -346,6 +363,7 @@ pub fn run() {
                         };
                         state.handle_side_effects(app_handle, fx);
                         state.emit_snapshot(app_handle);
+                        state.sync.broadcast_local_timer_state(true);
                     }
                     "open_analytics" => {
                         let handle = app_handle.clone();
@@ -562,6 +580,7 @@ pub fn run() {
                             if changed {
                                 fg_state.emit_snapshot(&fg_app);
                                 let _ = fg_app.emit("locus:activity-changed", ());
+                                fg_state.sync.broadcast_live_activity(false);
                             }
                         }
                     })
@@ -746,26 +765,40 @@ pub fn run() {
                             }
                         }
 
-                        let (fx, should_emit, emit_activity) =
+                        tick_state
+                            .sync
+                            .check_sync_housekeeping_tick(chrono::Utc::now().timestamp_millis());
+
+                        let (fx, should_emit, emit_activity, phase_changed, session_committed) =
                             if let Ok(mut guard) = tick_state.timer.lock() {
                                 let prev_phase = guard.phase;
                                 let fx = guard
                                     .tick(&tick_state.db, now_u, now_utc, idle_ms)
                                     .unwrap_or_default();
+                                let phase_changed = prev_phase != guard.phase;
+                                let session_committed = phase_changed
+                                    && prev_phase != TimerPhase::Idle
+                                    && !matches!(
+                                        guard.phase,
+                                        TimerPhase::OvertimeFocus
+                                            | TimerPhase::Paused
+                                            | TimerPhase::AwayPrompt
+                                    );
                                 let active = guard.phase != TimerPhase::Idle
                                     || guard.show_feel_prompt_until_utc.is_some()
-                                    || prev_phase != guard.phase;
+                                    || phase_changed;
                                 let act_ping = tick_count % 3 == 0
                                     && matches!(
                                         guard.phase,
                                         TimerPhase::RunningFocus | TimerPhase::OvertimeFocus
                                     );
-                                (fx, active, act_ping)
+                                (fx, active, act_ping, phase_changed, session_committed)
                             } else {
-                                (Vec::new(), false, false)
+                                (Vec::new(), false, false, false, false)
                             };
 
-                        if !fx.is_empty() {
+                        let had_fx = !fx.is_empty();
+                        if had_fx {
                             tick_state.handle_side_effects(&tick_app, fx);
                         }
                         if should_emit {
@@ -773,6 +806,13 @@ pub fn run() {
                         }
                         if emit_activity {
                             let _ = tick_app.emit("locus:activity-changed", ());
+                            tick_state.sync.broadcast_live_activity(false);
+                        }
+                        if phase_changed || had_fx {
+                            tick_state.sync.broadcast_local_timer_state(false);
+                        }
+                        if session_committed {
+                            tick_state.sync.notify_local_data_changed();
                         }
 
                         // Poll task deadline reminders every 5 seconds

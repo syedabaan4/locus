@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AppWindow,
+  ChevronDown,
   Download,
   Keyboard,
   ListChecks,
@@ -11,6 +12,7 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Timer,
   Trash2,
   Volume2,
@@ -37,11 +39,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useUndoableDelete } from "@/hooks/use-undoable-delete";
-import { api, onUpdateAvailable, onUpdateProgress } from "@/lib/api";
+import { api, onSyncStatus, onUpdateAvailable, onUpdateProgress } from "@/lib/api";
 import { playChime } from "@/lib/audio";
 import { spacingToUnitParts, unitPartsToSec } from "@/lib/deadlines";
 import { applyTheme } from "@/lib/theme";
-import type { AppRule, AppSettings, ReminderMode, ThemeMode, UpdateInfo, UpdateProgressEvent } from "@/lib/types";
+import type { AppRule, AppSettings, ReminderMode, SyncStatus, ThemeMode, UpdateInfo, UpdateProgressEvent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const SHORTCUTS: Array<[string, string]> = [
@@ -53,13 +55,14 @@ const SHORTCUTS: Array<[string, string]> = [
   ["Ctrl+Z", "Undo a delete"],
 ];
 
-type SectionId = "general" | "focus" | "pill" | "tasks" | "rules" | "privacy" | "shortcuts";
+type SectionId = "general" | "focus" | "pill" | "tasks" | "sync" | "rules" | "privacy" | "shortcuts";
 
 const SECTIONS: Array<{ id: SectionId; label: string; icon: LucideIcon }> = [
   { id: "general", label: "General", icon: SlidersHorizontal },
   { id: "focus", label: "Focus", icon: Timer },
   { id: "pill", label: "Pill", icon: PanelTop },
   { id: "tasks", label: "Tasks", icon: ListChecks },
+  { id: "sync", label: "Sync", icon: Smartphone },
   { id: "rules", label: "App rules", icon: AppWindow },
   { id: "privacy", label: "Privacy & data", icon: ShieldCheck },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
@@ -522,6 +525,8 @@ export function SettingsView() {
           </Card>
         </SectionPanel>
 
+        <SyncPanel />
+
         <RulesPanel rules={rules} setRules={setRules} recentExes={recentExes} />
 
         <SectionPanel value="privacy" title="Privacy & data">
@@ -704,6 +709,331 @@ function SettingRow({ title, description, children }: { title: string; descripti
       </div>
       {children}
     </div>
+  );
+}
+
+function formatLastSynced(ts: number | null | undefined, nowSec: number): string {
+  if (!ts || ts <= 0) return "Never synced";
+  const diff = Math.max(0, nowSec - ts);
+  if (diff < 60) return "Synced just now";
+  if (diff < 3600) return `Synced ${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `Synced ${Math.floor(diff / 3600)}h ago`;
+  return `Synced ${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(new Date(ts * 1000))}`;
+}
+
+function SyncPanel() {
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [deviceNameDraft, setDeviceNameDraft] = useState("");
+  const editingNameRef = useRef(false);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [startingPair, setStartingPair] = useState(false);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+
+  const fetchStatus = useCallback(() => {
+    setLoadError(null);
+    void api
+      .getSyncStatus()
+      .then((s) => {
+        setSyncStatus(s);
+        if (!editingNameRef.current) {
+          setDeviceNameDraft(s.deviceName);
+        }
+      })
+      .catch((err: unknown) => setLoadError(err instanceof Error ? err.message : String(err)));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchStatus();
+    let unsub: (() => void) | undefined;
+    void onSyncStatus((s) => {
+      if (cancelled) return;
+      setSyncStatus(s);
+      if (!editingNameRef.current) {
+        setDeviceNameDraft(s.deviceName);
+      }
+      if (!s.pairing) {
+        setManualOpen(false);
+      }
+    }).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unsub = fn;
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [fetchStatus]);
+
+  const hasPairing = Boolean(syncStatus?.pairing);
+  useEffect(() => {
+    setNowSec(Math.floor(Date.now() / 1000));
+    const ms = hasPairing ? 1000 : 30000;
+    const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), ms);
+    return () => window.clearInterval(id);
+  }, [hasPairing]);
+
+  const commitDeviceName = async () => {
+    editingNameRef.current = false;
+    if (!syncStatus) return;
+    const trimmed = deviceNameDraft.trim();
+    if (!trimmed) {
+      setDeviceNameDraft(syncStatus.deviceName);
+      return;
+    }
+    if (trimmed === syncStatus.deviceName) return;
+    try {
+      const next = await api.setSyncDeviceName(trimmed);
+      setSyncStatus(next);
+      setDeviceNameDraft(next.deviceName);
+    } catch (err) {
+      setDeviceNameDraft(syncStatus.deviceName);
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleStartPairing = async () => {
+    setStartingPair(true);
+    try {
+      const pairing = await api.startPairing();
+      setNowSec(Math.floor(Date.now() / 1000));
+      setManualOpen(false);
+      setSyncStatus((prev) => (prev ? { ...prev, pairing, serverRunning: true, lastError: null } : prev));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStartingPair(false);
+    }
+  };
+
+  const handleCancelPairing = async () => {
+    try {
+      await api.cancelPairing();
+      setManualOpen(false);
+      setSyncStatus((prev) => (prev ? { ...prev, pairing: null } : prev));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSyncNow = async () => {
+    try {
+      await api.triggerSyncNow();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleUnpair = async () => {
+    const dev = syncStatus?.pairedDevice;
+    if (!dev) return;
+    try {
+      const removed = await api.unpairDevice(dev.deviceId);
+      setSyncStatus((prev) =>
+        prev ? { ...prev, pairedDevice: null, connected: false, syncing: false } : prev,
+      );
+      toast(`Unpaired ${dev.name}`, {
+        duration: 6000,
+        action: removed
+          ? {
+              label: "Undo",
+              onClick: () => {
+                void api.restoreUnpairedDevice(removed).catch((err: unknown) => {
+                  toast.error(err instanceof Error ? err.message : String(err));
+                });
+              },
+            }
+          : undefined,
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleToggleGuard = async (enabled: boolean) => {
+    try {
+      const next = await api.setPhoneDistractionGuard(enabled);
+      setSyncStatus(next);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const computerNameRow = (
+    <SettingRow title="This computer" description="Name shown on your paired phone.">
+      <Input
+        value={deviceNameDraft}
+        onFocus={() => {
+          editingNameRef.current = true;
+        }}
+        onChange={(e) => setDeviceNameDraft(e.target.value)}
+        onBlur={() => void commitDeviceName()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.currentTarget.blur();
+          } else if (e.key === "Escape" && syncStatus) {
+            setDeviceNameDraft(syncStatus.deviceName);
+            editingNameRef.current = false;
+            e.currentTarget.blur();
+          }
+        }}
+        maxLength={40}
+        className="h-8 w-48"
+        aria-label="This computer name"
+      />
+    </SettingRow>
+  );
+
+  return (
+    <SectionPanel value="sync" title="Sync">
+      {loadError ? (
+        <StateEmpty compact title="Couldn't load sync status" description={loadError}>
+          <Button variant="outline" size="sm" onClick={fetchStatus}>
+            Try again
+          </Button>
+        </StateEmpty>
+      ) : !syncStatus ? (
+        <Skeleton className="h-36 rounded-xl" />
+      ) : syncStatus.pairing ? (
+        (() => {
+          const pairing = syncStatus.pairing;
+          const remainingSec = Math.max(0, pairing.expiresAtUtc - nowSec);
+          const mins = Math.floor(remainingSec / 60);
+          const secs = String(remainingSec % 60).padStart(2, "0");
+          return (
+            <Card className="px-6 py-5">
+              <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
+                <img
+                  src={"data:image/svg+xml;utf8," + encodeURIComponent(pairing.qrSvg)}
+                  alt="Pairing QR code"
+                  className="size-40 shrink-0 rounded-lg bg-white p-1.5"
+                />
+                <div className="min-w-0 flex-1 space-y-2.5">
+                  <p className="text-sm">
+                    Open Locus on Android → Settings → Sync → Pair with desktop, then scan this code.
+                  </p>
+                  <p className="text-xs text-muted-foreground tabular">
+                    {remainingSec > 0 ? `Expires in ${mins}:${secs}` : "Code expired. Cancel and try again."}
+                  </p>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setManualOpen((o) => !o)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      Can&apos;t scan? Enter manually
+                      <ChevronDown className={cn("size-3.5 transition-transform", manualOpen && "rotate-180")} />
+                    </button>
+                    {manualOpen && (
+                      <div className="space-y-1 rounded-lg border bg-muted/30 px-3 py-2 text-xs">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-muted-foreground">Address</span>
+                          <span className="font-mono select-all">
+                            {pairing.ips[0] ?? "127.0.0.1"}:{pairing.port}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-muted-foreground">Pair code</span>
+                          <span className="font-mono tracking-wider select-all">{pairing.pairCode}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    If your phone can&apos;t connect, allow Locus through Windows Firewall for private networks.
+                  </p>
+                  <div className="pt-0.5">
+                    <Button size="sm" variant="outline" onClick={() => void handleCancelPairing()}>
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </Card>
+          );
+        })()
+      ) : syncStatus.pairedDevice ? (
+        <>
+          <Card className="gap-0 py-0">
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b px-6 py-3">
+              <div className="min-w-0 flex-[1_1_10rem] space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "size-2 shrink-0 rounded-full",
+                      syncStatus.connected ? "bg-focus" : "bg-muted-foreground/40",
+                    )}
+                  />
+                  <span className="truncate text-sm font-medium">{syncStatus.pairedDevice.name}</span>
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  {syncStatus.connected ? "Connected" : "Offline"} ·{" "}
+                  {formatLastSynced(
+                    syncStatus.lastSyncedAtUtc ?? syncStatus.pairedDevice.lastSyncedAtUtc,
+                    nowSec,
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={syncStatus.syncing || !syncStatus.connected}
+                  onClick={() => void handleSyncNow()}
+                >
+                  {syncStatus.syncing ? "Syncing…" : "Sync now"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-muted-foreground hover:text-destructive"
+                  onClick={() => void handleUnpair()}
+                >
+                  Unpair
+                </Button>
+              </div>
+            </div>
+            <SettingRow
+              title="Phone distraction guard"
+              description="Watch for distracting phone apps during PC focus sessions. Synced."
+            >
+              <Switch
+                checked={syncStatus.phoneDistractionGuard}
+                onCheckedChange={(v) => void handleToggleGuard(v)}
+                aria-label="Phone distraction guard"
+              />
+            </SettingRow>
+            {computerNameRow}
+          </Card>
+          <div className="space-y-1 px-1">
+            <p className="text-xs text-muted-foreground">Syncs over local Wi-Fi only.</p>
+            {syncStatus.lastError && <p className="text-xs text-destructive">{syncStatus.lastError}</p>}
+          </div>
+        </>
+      ) : (
+        <>
+          <Card className="gap-0 py-0">
+            {computerNameRow}
+            <SettingRow
+              title="Pair Android device"
+              description="Sync tasks, deadlines, sessions, and live timer over local Wi-Fi."
+            >
+              <Button size="sm" disabled={startingPair} onClick={() => void handleStartPairing()}>
+                {startingPair ? "Starting…" : "Pair device"}
+              </Button>
+            </SettingRow>
+          </Card>
+          <p className="px-1 text-xs text-muted-foreground">
+            Zero cloud. Traffic is encrypted and only starts when you pair a device.
+          </p>
+        </>
+      )}
+    </SectionPanel>
   );
 }
 

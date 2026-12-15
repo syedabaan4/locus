@@ -94,6 +94,7 @@ pub fn update_settings(
     }
     state.emit_snapshot(&app);
     let _ = app.emit("locus:settings-changed", &settings);
+    state.sync.notify_local_data_changed();
     Ok(settings)
 }
 
@@ -155,6 +156,7 @@ pub fn reclassify_app(
     }
     state.emit_snapshot(&app);
     let _ = app.emit("locus:activity-changed", ());
+    state.sync.broadcast_live_activity(true);
     Ok(())
 }
 

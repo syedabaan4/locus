@@ -8,11 +8,11 @@ import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { api, onActivityChanged, onPopoverVisibility, onReminderFired, onSessionsChanged, onSettingsChanged, onTasksChanged, onUpdateAvailable } from "@/lib/api";
+import { api, onActivityChanged, onPopoverVisibility, onPresetsChanged, onReminderFired, onSessionsChanged, onSettingsChanged, onSyncStatus, onSyncToast, onTasksChanged, onUpdateAvailable } from "@/lib/api";
 import { defaultDeadlineDraft, taskToDeadlineDraft, type DeadlineDraft } from "@/lib/deadlines";
 import { formatClock, formatDuration } from "@/lib/format";
 import { isTypingTarget } from "@/lib/keyboard";
-import type { AppSettings, Preset, TaskItem, TodayActivitySummary } from "@/lib/types";
+import type { AppSettings, Preset, SyncStatus, TaskItem, TodayActivitySummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useTimerStore } from "@/stores/useTimerStore";
 import { CadenceMenu } from "./CadenceMenu";
@@ -34,6 +34,7 @@ export function PopoverApp() {
   const [activity, setActivity] = useState<TodayActivitySummary | null>(null);
   const [sessionActivity, setSessionActivity] = useState<TodayActivitySummary | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [visible, setVisible] = useState(false);
   const [instant, setInstant] = useState(false);
   const [menusOpenKey, setMenusOpenKey] = useState(0);
@@ -54,18 +55,20 @@ export function PopoverApp() {
   }, []);
 
   const reloadAll = useCallback(async () => {
-    const [p, t, a, sa, s] = await Promise.all([
+    const [p, t, a, sa, s, st] = await Promise.all([
       api.listPresets(),
       api.getTasks(),
       api.getTodayActivity(),
       api.getSessionActivity(),
       api.fetchSettings(),
+      api.getSyncStatus().catch(() => null),
     ]);
     setPresets(p);
     setTasks(t);
     setActivity(a);
     setSessionActivity(sa);
     setSettings(s);
+    if (st) setSyncStatus(st);
   }, []);
 
   const phase = snapshot?.phase ?? "idle";
@@ -127,9 +130,12 @@ export function PopoverApp() {
     track(init());
     void reloadAll();
     track(onTasksChanged(() => void api.getTasks().then(setTasks)));
+    track(onPresetsChanged(() => void api.listPresets().then(setPresets)));
     track(onActivityChanged(() => void refreshActivity()));
     track(onSessionsChanged(() => void reloadAll()));
     track(onSettingsChanged(setSettings));
+    track(onSyncStatus(setSyncStatus));
+    track(onSyncToast((msg) => toast(msg, { duration: 4000 })));
     void api
       .getCachedUpdate()
       .then((info) => {
@@ -491,6 +497,34 @@ export function PopoverApp() {
                   </button>
                   <span className="shrink-0 tabular">{meta}</span>
                 </div>
+                {!isAway &&
+                  (phase === "runningFocus" || phase === "overtimeFocus") &&
+                  syncStatus?.pairedDevice && (() => {
+                    const guardOn = syncStatus.phoneDistractionGuard;
+                    if (!guardOn) {
+                      return (
+                        <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                          <span className="truncate">Phone guard off</span>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => void api.setPhoneDistractionGuard(true).then(setSyncStatus)}
+                          >
+                            Turn on
+                          </Button>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <span className="truncate">
+                          {syncStatus.connected
+                            ? `Guarding ${syncStatus.pairedDevice.name}`
+                            : `${syncStatus.pairedDevice.name} offline · Phone not guarded`}
+                        </span>
+                      </div>
+                    );
+                  })()}
               </section>
 
               {/* Contextual prompts */}

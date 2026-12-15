@@ -68,8 +68,8 @@ export function InsightsScreen() {
 }
 
 function DailyView() {
-  const { rules, sessionOverrides, sessionsRevision, removeSession } = useLocusStore(
-    useShallow((s) => ({ rules: s.rules, sessionOverrides: s.sessionOverrides, sessionsRevision: s.sessionsRevision, removeSession: s.removeSession })),
+  const { activities, rules, sessionOverrides, sessionsRevision, removeSession } = useLocusStore(
+    useShallow((s) => ({ activities: s.activities, rules: s.rules, sessionOverrides: s.sessionOverrides, sessionsRevision: s.sessionsRevision, removeSession: s.removeSession })),
   );
   const [date, setDate] = useState(() => localDateStr());
   const [hidden, setHidden] = useState<string[]>([]);
@@ -77,9 +77,9 @@ function DailyView() {
   const isToday = date === today;
 
   const daily = useMemo(
-    () => getDailyAnalytics(date, [], rules, sessionOverrides),
+    () => getDailyAnalytics(date, isToday ? activities : [], rules, sessionOverrides),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-query when sessions change
-    [date, rules, sessionOverrides, sessionsRevision],
+    [date, isToday, activities, rules, sessionOverrides, sessionsRevision],
   );
   const sessions = daily.sessions.filter((s) => !hidden.includes(s.id));
   const focusCount = sessions.filter((s) => s.kind === "focus").length;
@@ -199,6 +199,7 @@ function sessionMeta(s: SessionSummaryRow) {
   } else if (s.outcome === "skipped") {
     parts.push("Skipped");
   }
+  if (s.sourcePlatform === "windows") parts.push("Desktop");
   return parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
 }
 

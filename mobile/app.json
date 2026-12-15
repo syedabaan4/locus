@@ -26,6 +26,13 @@
       "@react-native-community/datetimepicker",
       "./plugins/withShortCmakePaths",
       [
+        "expo-camera",
+        {
+          "cameraPermission": "Scan the desktop pairing QR code.",
+          "recordAudioAndroid": false
+        }
+      ],
+      [
         "expo-font",
         {
           "android": {

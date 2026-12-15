@@ -6,9 +6,12 @@ import type {
   DailyAnalytics,
   FiredReminderEvent,
   MonthlyAnalytics,
+  PairedDeviceInfo,
+  PairingSessionInfo,
   PatternAnalytics,
   Preset,
   ReminderMode,
+  SyncStatus,
   TaskItem,
   TimerSnapshot,
   TodayActivitySummary,
@@ -113,6 +116,18 @@ export const api = {
   getCachedUpdate: () => invoke<UpdateInfo | null>("get_cached_update"),
   checkForUpdate: () => invoke<UpdateInfo>("check_for_update"),
   installUpdate: () => invoke<void>("install_update"),
+
+  getSyncStatus: () => invoke<SyncStatus>("get_sync_status"),
+  startPairing: () => invoke<PairingSessionInfo>("start_pairing"),
+  cancelPairing: () => invoke<void>("cancel_pairing"),
+  unpairDevice: (deviceId?: string | null) =>
+    invoke<PairedDeviceInfo | null>("unpair_device", { deviceId: deviceId ?? null }),
+  restoreUnpairedDevice: (device: PairedDeviceInfo) =>
+    invoke<void>("restore_unpaired_device", { device }),
+  triggerSyncNow: () => invoke<void>("trigger_sync_now"),
+  setSyncDeviceName: (name: string) => invoke<SyncStatus>("set_sync_device_name", { name }),
+  setPhoneDistractionGuard: (enabled: boolean) =>
+    invoke<SyncStatus>("set_phone_distraction_guard", { enabled }),
 };
 
 export function onTimerState(cb: (snap: TimerSnapshot) => void): Promise<UnlistenFn> {
@@ -174,4 +189,16 @@ export function onUpdateAvailable(cb: (info: UpdateInfo) => void): Promise<Unlis
 
 export function onUpdateProgress(cb: (ev: UpdateProgressEvent) => void): Promise<UnlistenFn> {
   return listen<UpdateProgressEvent>("locus:update-progress", (e) => cb(e.payload));
+}
+
+export function onPresetsChanged(cb: () => void): Promise<UnlistenFn> {
+  return listen("locus:presets-changed", () => cb());
+}
+
+export function onSyncStatus(cb: (status: SyncStatus) => void): Promise<UnlistenFn> {
+  return listen<SyncStatus>("locus:sync-status", (e) => cb(e.payload));
+}
+
+export function onSyncToast(cb: (msg: string) => void): Promise<UnlistenFn> {
+  return listen<string>("locus:sync-toast", (e) => cb(e.payload));
 }

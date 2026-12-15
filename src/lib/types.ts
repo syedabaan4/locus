@@ -153,6 +153,38 @@ export interface TimerSnapshot {
   breakComplete: boolean;
 }
 
+export interface PairedDeviceInfo {
+  deviceId: string;
+  name: string;
+  platform: string;
+  lastHost: string | null;
+  lastPort: number | null;
+  lastSyncedAtUtc: number;
+  createdAtUtc: number;
+}
+
+export interface PairingSessionInfo {
+  qrSvg: string;
+  ips: string[];
+  port: number;
+  pairCode: string;
+  expiresAtUtc: number;
+}
+
+export interface SyncStatus {
+  deviceId: string;
+  deviceName: string;
+  phoneDistractionGuard: boolean;
+  serverRunning: boolean;
+  port: number | null;
+  pairedDevice: PairedDeviceInfo | null;
+  connected: boolean;
+  syncing: boolean;
+  lastSyncedAtUtc: number | null;
+  lastError: string | null;
+  pairing: PairingSessionInfo | null;
+}
+
 export interface QualityBreakdown {
   score: number;
   completionScore: number;
@@ -181,6 +213,7 @@ export interface RibbonBlock {
   taskTitle: string | null;
   segments: RibbonSegment[];
   distractionTicks: number[];
+  sourcePlatform?: "windows" | "android" | null;
 }
 
 export interface DailyTaskAllocation {

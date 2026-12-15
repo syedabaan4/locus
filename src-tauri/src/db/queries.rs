@@ -1,13 +1,27 @@
 use crate::db::Database;
 use crate::models::{
-    ActivityEventRecord, AppRule, AppSettings, FiredReminderEvent, Preset, SessionRecord,
-    SessionSegmentRecord, TaskItem, TodayActivitySummary, TodayAppBreakdown,
+    ActivityEventRecord, AppRule, AppSettings, ApplyDeltaResult, FiredReminderEvent,
+    PairedDeviceInfo, Preset, SessionRecord, SessionSegmentRecord, SyncDeltaBatch, SyncPresetRow,
+    SyncSessionBundle, SyncSettingEntry, SyncTaskRow, SyncTombstone, TaskItem,
+    TodayActivitySummary, TodayAppBreakdown,
 };
 use chrono::{Datelike, Local, TimeZone};
 use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+
+pub const SHARED_SETTING_KEYS: &[&str] = &[
+    "gentle_overtime",
+    "auto_sort_by_deadline",
+    "hold_reminders_during_focus",
+    "default_reminder_mode",
+    "default_reminder_count",
+    "default_reminder_spacing_sec",
+    "default_remind_at_due",
+    "default_reminder_offsets_sec",
+    "phone_distraction_guard",
+];
 
 pub fn get_presets(db: &Database) -> Result<Vec<Preset>, String> {
     db.with_conn(|conn| {
@@ -87,6 +101,7 @@ pub fn get_default_preset(db: &Database) -> Result<Preset, String> {
 
 pub fn upsert_preset(db: &Database, mut preset: Preset) -> Result<Preset, String> {
     preset.rounds_before_long = preset.rounds_before_long.clamp(2, 12);
+    let now = chrono::Utc::now().timestamp();
     db.with_conn(|conn| {
         let id = if preset.id.trim().is_empty() {
             format!("preset_{}", Uuid::new_v4().simple())
@@ -95,15 +110,18 @@ pub fn upsert_preset(db: &Database, mut preset: Preset) -> Result<Preset, String
         };
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         if preset.is_default {
-            tx.execute("UPDATE presets SET is_default = 0", [])
-                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE presets SET is_default = 0, updated_at_utc = ?1 WHERE is_default = 1",
+                params![now],
+            )
+            .map_err(|e| e.to_string())?;
         }
         tx.execute(
             "
             INSERT INTO presets (
                 id, name, mode, focus_sec, short_break_sec, long_break_sec,
-                rounds_before_long, allow_overtime, is_default, sort_order
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                rounds_before_long, allow_overtime, is_default, sort_order, updated_at_utc
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 mode = excluded.mode,
@@ -113,7 +131,8 @@ pub fn upsert_preset(db: &Database, mut preset: Preset) -> Result<Preset, String
                 rounds_before_long = excluded.rounds_before_long,
                 allow_overtime = excluded.allow_overtime,
                 is_default = excluded.is_default,
-                sort_order = excluded.sort_order
+                sort_order = excluded.sort_order,
+                updated_at_utc = excluded.updated_at_utc
             ",
             params![
                 id,
@@ -126,7 +145,13 @@ pub fn upsert_preset(db: &Database, mut preset: Preset) -> Result<Preset, String
                 if preset.allow_overtime { 1 } else { 0 },
                 if preset.is_default { 1 } else { 0 },
                 preset.sort_order,
+                now,
             ],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM sync_tombstones WHERE entity_type = 'preset' AND entity_id = ?1",
+            params![&id],
         )
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -145,8 +170,10 @@ pub fn delete_preset(db: &Database, id: &str) -> Result<(), String> {
     if BUILTIN_PRESET_IDS.contains(&id) {
         return Err("Built-in cadences cannot be deleted".to_string());
     }
+    let now = chrono::Utc::now().timestamp();
     db.with_conn(|conn| {
-        let is_default: Option<i64> = conn
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let is_default: Option<i64> = tx
             .query_row(
                 "SELECT is_default FROM presets WHERE id = ?1",
                 params![id],
@@ -157,8 +184,21 @@ pub fn delete_preset(db: &Database, id: &str) -> Result<(), String> {
         if is_default == Some(1) {
             return Err("Default cadence cannot be deleted".to_string());
         }
-        conn.execute("DELETE FROM presets WHERE id = ?1", params![id])
+        let deleted = tx
+            .execute("DELETE FROM presets WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
+        if deleted > 0 {
+            let device_id = get_or_create_device_id_conn(&tx)?;
+            tx.execute(
+                "
+                INSERT OR REPLACE INTO sync_tombstones (entity_type, entity_id, deleted_at_utc, device_id)
+                VALUES ('preset', ?1, ?2, ?3)
+                ",
+                params![id, now, device_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     })
 }
@@ -397,17 +437,25 @@ pub fn create_task(
             )
             .unwrap_or(-1);
         let next_order = max_order + 1;
-        conn.execute(
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
             "
             INSERT INTO tasks (
                 id, title, notes, tag, estimated_sec, status, sort_order, created_at_utc, completed_at_utc,
-                due_at_utc, reminder_mode, reminder_count, reminder_spacing_sec, remind_at_due, reminder_offsets_json
+                due_at_utc, reminder_mode, reminder_count, reminder_spacing_sec, remind_at_due, reminder_offsets_json,
+                updated_at_utc
             )
-            VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, NULL, NULL, 'none', 0, 1800, 1, '[]')
+            VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, NULL, NULL, 'none', 0, 1800, 1, '[]', ?7)
             ",
             params![&id, &clean_title, &tag, est, &st, next_order, now],
         )
         .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM sync_tombstones WHERE entity_type = 'task' AND entity_id = ?1",
+            params![&id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
 
         Ok(TaskItem {
             id,
@@ -464,6 +512,7 @@ pub fn set_task_deadline(
         compute_reminder_offsets(&mode, count, spacing, remind_at_due, &clean_custom)
     };
     let offsets_json = serde_json::to_string(&stored_offsets).unwrap_or_else(|_| "[]".to_string());
+    let updated_now = chrono::Utc::now().timestamp();
 
     db.with_conn(|conn| {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -475,7 +524,8 @@ pub fn set_task_deadline(
                 reminder_count = ?4,
                 reminder_spacing_sec = ?5,
                 remind_at_due = ?6,
-                reminder_offsets_json = ?7
+                reminder_offsets_json = ?7,
+                updated_at_utc = ?8
             WHERE id = ?1
             ",
             params![
@@ -486,6 +536,7 @@ pub fn set_task_deadline(
                 spacing,
                 if remind_at_due { 1 } else { 0 },
                 &offsets_json,
+                updated_now,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -655,10 +706,10 @@ pub fn update_task(
         tx.execute(
             "
             UPDATE tasks
-            SET title = ?2, notes = ?3, tag = ?4, estimated_sec = ?5, status = ?6, completed_at_utc = ?7
+            SET title = ?2, notes = ?3, tag = ?4, estimated_sec = ?5, status = ?6, completed_at_utc = ?7, updated_at_utc = ?8
             WHERE id = ?1
             ",
-            params![id, new_title, new_notes, new_tag, new_est, new_status, completed_at],
+            params![id, new_title, new_notes, new_tag, new_est, new_status, completed_at, now],
         )
         .map_err(|e| e.to_string())?;
 
@@ -692,12 +743,13 @@ pub fn update_task(
 }
 
 pub fn reorder_tasks(db: &Database, ordered_ids: &[String]) -> Result<(), String> {
+    let now = chrono::Utc::now().timestamp();
     db.with_conn(|conn| {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         for (idx, id) in ordered_ids.iter().enumerate() {
             tx.execute(
-                "UPDATE tasks SET sort_order = ?2 WHERE id = ?1",
-                params![id, idx as i64],
+                "UPDATE tasks SET sort_order = ?2, updated_at_utc = ?3 WHERE id = ?1",
+                params![id, idx as i64, now],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -707,9 +759,24 @@ pub fn reorder_tasks(db: &Database, ordered_ids: &[String]) -> Result<(), String
 }
 
 pub fn delete_task(db: &Database, id: &str) -> Result<(), String> {
+    let now = chrono::Utc::now().timestamp();
     db.with_conn(|conn| {
-        conn.execute("DELETE FROM tasks WHERE id = ?1", params![id])
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let deleted = tx
+            .execute("DELETE FROM tasks WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
+        if deleted > 0 {
+            let device_id = get_or_create_device_id_conn(&tx)?;
+            tx.execute(
+                "
+                INSERT OR REPLACE INTO sync_tombstones (entity_type, entity_id, deleted_at_utc, device_id)
+                VALUES ('task', ?1, ?2, ?3)
+                ",
+                params![id, now, device_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     })
 }
@@ -937,9 +1004,31 @@ pub fn save_settings(db: &Database, s: &AppSettings) -> Result<(), String> {
             serde_json::to_string(&normalize_theme(&s.theme)).unwrap(),
         ),
     ];
+    let now = chrono::Utc::now().timestamp();
     db.with_conn(|conn| {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         for (k, v) in &pairs {
+            if SHARED_SETTING_KEYS.contains(k) {
+                let existing: Option<String> = tx
+                    .query_row(
+                        "SELECT value FROM settings WHERE key = ?1",
+                        params![k],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if existing.as_deref() != Some(v.as_str()) {
+                    tx.execute(
+                        "
+                        INSERT INTO sync_setting_timestamps (key, updated_at_utc)
+                        VALUES (?1, ?2)
+                        ON CONFLICT(key) DO UPDATE SET updated_at_utc = excluded.updated_at_utc
+                        ",
+                        params![k, now],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 params![k, v],
@@ -1152,10 +1241,18 @@ pub fn commit_session_tx(
     segments: &[SessionSegmentRecord],
     activities: &[ActivityEventRecord],
 ) -> Result<(), String> {
+    let now = chrono::Utc::now().timestamp();
     db.with_conn(|conn| {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+
+        let local_device_id = get_or_create_device_id_conn(&tx)?;
+        let source_device_id = session
+            .source_device_id
+            .as_deref()
+            .unwrap_or(&local_device_id);
+        let source_platform = session.source_platform.as_deref().unwrap_or("windows");
 
         tx.execute(
             "
@@ -1163,8 +1260,9 @@ pub fn commit_session_tx(
                 id, kind, mode, preset_id, cycle_group_id, round_index, planned_sec,
                 active_sec, overtime_sec, paused_sec, pause_count, idle_trimmed_sec,
                 outcome, subjective_feel, quality_score, deep_sec, longest_span_sec,
-                context_switches, started_at_utc, ended_at_utc, local_date, local_hour, local_dow
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+                context_switches, started_at_utc, ended_at_utc, local_date, local_hour, local_dow,
+                source_device_id, source_platform, updated_at_utc
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
             ",
             params![
                 session.id,
@@ -1190,9 +1288,18 @@ pub fn commit_session_tx(
                 session.local_date,
                 session.local_hour,
                 session.local_dow,
+                source_device_id,
+                source_platform,
+                now,
             ],
         )
         .map_err(|e| format!("Failed inserting session: {e}"))?;
+
+        tx.execute(
+            "DELETE FROM sync_tombstones WHERE entity_type = 'session' AND entity_id = ?1",
+            params![session.id],
+        )
+        .map_err(|e| e.to_string())?;
 
         for seg in segments {
             tx.execute(
@@ -1213,10 +1320,11 @@ pub fn commit_session_tx(
         }
 
         for act in activities {
+            let act_platform = act.source_platform.as_deref().unwrap_or("windows");
             tx.execute(
                 "
-                INSERT INTO activity_events (session_id, app_exe, app_name, title_hint, classification, started_at_utc, duration_sec)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                INSERT INTO activity_events (session_id, app_exe, app_name, title_hint, classification, started_at_utc, duration_sec, source_platform)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                 ",
                 params![
                     session.id,
@@ -1226,6 +1334,7 @@ pub fn commit_session_tx(
                     act.classification,
                     act.started_at_utc,
                     act.duration_sec,
+                    act_platform,
                 ],
             )
             .map_err(|e| format!("Failed inserting activity event: {e}"))?;
@@ -1241,6 +1350,7 @@ pub fn commit_session_tx(
 }
 
 pub fn delete_session(db: &Database, session_id: &str) -> Result<Option<String>, String> {
+    let now = chrono::Utc::now().timestamp();
     db.with_conn(|conn| {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -1261,6 +1371,16 @@ pub fn delete_session(db: &Database, session_id: &str) -> Result<Option<String>,
 
         tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
             .map_err(|e| format!("Failed deleting session: {e}"))?;
+
+        let device_id = get_or_create_device_id_conn(&tx)?;
+        tx.execute(
+            "
+            INSERT OR REPLACE INTO sync_tombstones (entity_type, entity_id, deleted_at_utc, device_id)
+            VALUES ('session', ?1, ?2, ?3)
+            ",
+            params![session_id, now, device_id],
+        )
+        .map_err(|e| e.to_string())?;
 
         recompute_daily_rollup_tx(&tx, &date)?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -1286,7 +1406,7 @@ pub fn recompute_daily_rollup_tx(conn: &Connection, local_date: &str) -> Result<
         return Ok(());
     }
 
-    let (focus_sec, deep_sec, break_sec, completed, abandoned, avg_quality, min_start_utc): (
+    let (sum_work_sec, sum_deep_sec, break_sec, completed, abandoned, avg_quality, min_start_utc): (
         i64,
         i64,
         i64,
@@ -1322,6 +1442,83 @@ pub fn recompute_daily_rollup_tx(conn: &Connection, local_date: &str) -> Result<
             },
         )
         .map_err(|e| e.to_string())?;
+
+    // Merge overlapping focus intervals (e.g. concurrent PC + phone offline sessions)
+    let mut focus_stmt = conn
+        .prepare(
+            "
+            SELECT id, started_at_utc, active_sec, overtime_sec
+            FROM sessions
+            WHERE local_date = ?1 AND kind = 'focus'
+            ",
+        )
+        .map_err(|e| e.to_string())?;
+    let focus_sessions: Vec<(String, i64, i64, i64)> = focus_stmt
+        .query_map(params![local_date], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let mut seg_stmt = conn
+        .prepare(
+            "
+            SELECT started_at_utc, ended_at_utc
+            FROM session_segments
+            WHERE session_id = ?1 AND segment_type IN ('active', 'overtime')
+            ",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mut intervals: Vec<(i64, i64)> = Vec::new();
+    for (sid, s_start, active_sec, overtime_sec) in &focus_sessions {
+        let mut seg_intervals: Vec<(i64, i64)> = Vec::new();
+        let seg_rows = seg_stmt
+            .query_map(params![sid], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        for r in seg_rows {
+            let (st, en) = r.map_err(|e| e.to_string())?;
+            if en > st {
+                seg_intervals.push((st, en));
+            }
+        }
+        if seg_intervals.is_empty() {
+            let work = active_sec + overtime_sec;
+            if work > 0 {
+                intervals.push((*s_start, s_start + work));
+            }
+        } else {
+            intervals.extend(seg_intervals);
+        }
+    }
+
+    let union_work_sec = if intervals.is_empty() {
+        0
+    } else {
+        intervals.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let mut total = 0i64;
+        let mut cur_start = intervals[0].0;
+        let mut cur_end = intervals[0].1;
+        for &(st, en) in &intervals[1..] {
+            if st <= cur_end {
+                if en > cur_end {
+                    cur_end = en;
+                }
+            } else {
+                total += cur_end - cur_start;
+                cur_start = st;
+                cur_end = en;
+            }
+        }
+        total += cur_end - cur_start;
+        total
+    };
+
+    let focus_sec = sum_work_sec.min(union_work_sec);
+    let deep_sec = sum_deep_sec.min(focus_sec);
 
     let distracted_sec: i64 = conn
         .query_row(
@@ -1382,10 +1579,11 @@ pub fn set_session_subjective_feel(
     session_id: &str,
     feel: i64,
 ) -> Result<(), String> {
+    let now = chrono::Utc::now().timestamp();
     db.with_conn(|conn| {
         conn.execute(
-            "UPDATE sessions SET subjective_feel = ?2 WHERE id = ?1",
-            params![session_id, feel],
+            "UPDATE sessions SET subjective_feel = ?2, updated_at_utc = ?3 WHERE id = ?1",
+            params![session_id, feel, now],
         )
         .map_err(|e| e.to_string())?;
         Ok(())
@@ -1667,7 +1865,8 @@ pub fn export_all_json(db: &Database) -> Result<String, String> {
                 SELECT id, kind, mode, preset_id, cycle_group_id, round_index, planned_sec,
                        active_sec, overtime_sec, paused_sec, pause_count, idle_trimmed_sec,
                        outcome, subjective_feel, quality_score, deep_sec, longest_span_sec,
-                       context_switches, started_at_utc, ended_at_utc, local_date, local_hour, local_dow
+                       context_switches, started_at_utc, ended_at_utc, local_date, local_hour, local_dow,
+                       source_device_id, source_platform
                 FROM sessions
                 ORDER BY started_at_utc DESC
                 ",
@@ -1699,6 +1898,8 @@ pub fn export_all_json(db: &Database) -> Result<String, String> {
                     local_date: row.get(20)?,
                     local_hour: row.get(21)?,
                     local_dow: row.get(22)?,
+                    source_device_id: row.get(23)?,
+                    source_platform: row.get(24)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -1781,4 +1982,1185 @@ pub fn local_date_parts(utc_ts: i64) -> (String, i64, i64) {
     let hour = dt.hour() as i64;
     let dow = dt.weekday().num_days_from_monday() as i64; // 0=Mon..6=Sun
     (date, hour, dow)
+}
+
+fn get_or_create_device_id_conn(conn: &Connection) -> Result<String, String> {
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT value FROM sync_meta WHERE key = 'device_id'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some(id) = existing {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    let id = format!("dev_{}", Uuid::new_v4().simple());
+    conn.execute(
+        "
+        INSERT INTO sync_meta (key, value)
+        VALUES ('device_id', ?1)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        ",
+        params![&id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+pub fn get_or_create_device_id(db: &Database) -> Result<String, String> {
+    db.with_conn(|conn| get_or_create_device_id_conn(conn))
+}
+
+fn default_device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Desktop".to_string())
+}
+
+pub fn get_device_name(db: &Database) -> Result<String, String> {
+    db.with_conn(|conn| {
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = 'device_name'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(name) = existing {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                return Ok(trimmed.to_string());
+            }
+        }
+        Ok(default_device_name())
+    })
+}
+
+pub fn set_device_name(db: &Database, name: &str) -> Result<String, String> {
+    let clean = name.trim();
+    let final_name = if clean.is_empty() {
+        default_device_name()
+    } else {
+        clean.to_string()
+    };
+    db.with_conn(|conn| {
+        conn.execute(
+            "
+            INSERT INTO sync_meta (key, value)
+            VALUES ('device_name', ?1)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            ",
+            params![&final_name],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(final_name)
+    })
+}
+
+pub fn get_phone_distraction_guard(db: &Database) -> Result<bool, String> {
+    db.with_conn(|conn| {
+        let from_settings: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'phone_distraction_guard'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(val) = from_settings {
+            return Ok(!matches!(
+                val.trim().to_ascii_lowercase().as_str(),
+                "false" | "0"
+            ));
+        }
+
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = 'phone_distraction_guard'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(match existing.as_deref() {
+            Some("0") | Some("false") => false,
+            _ => true,
+        })
+    })
+}
+
+pub fn set_phone_distraction_guard(db: &Database, enabled: bool) -> Result<bool, String> {
+    let val_meta = if enabled { "1" } else { "0" };
+    let val_setting = if enabled { "true" } else { "false" };
+    let now_utc = chrono::Utc::now().timestamp();
+    db.with_conn(|conn| {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let prev_ts: i64 = tx
+            .query_row(
+                "SELECT updated_at_utc FROM sync_setting_timestamps WHERE key = 'phone_distraction_guard'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .unwrap_or(0);
+        let ts = now_utc.max(prev_ts + 1);
+
+        tx.execute(
+            "
+            INSERT INTO settings (key, value)
+            VALUES ('phone_distraction_guard', ?1)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            ",
+            params![val_setting],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "
+            INSERT INTO sync_setting_timestamps (key, updated_at_utc)
+            VALUES ('phone_distraction_guard', ?1)
+            ON CONFLICT(key) DO UPDATE SET updated_at_utc = excluded.updated_at_utc
+            ",
+            params![ts],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "
+            INSERT INTO sync_meta (key, value)
+            VALUES ('phone_distraction_guard', ?1)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            ",
+            params![val_meta],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(enabled)
+    })
+}
+
+fn map_paired_device_row(row: &rusqlite::Row) -> rusqlite::Result<PairedDeviceInfo> {
+    Ok(PairedDeviceInfo {
+        device_id: row.get(0)?,
+        name: row.get(1)?,
+        platform: row.get(2)?,
+        shared_key_b64: row.get(3)?,
+        last_host: row.get(4)?,
+        last_port: row.get(5)?,
+        last_synced_at_utc: row.get(6)?,
+        created_at_utc: row.get(7)?,
+    })
+}
+
+pub fn list_paired_devices(db: &Database) -> Result<Vec<PairedDeviceInfo>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "
+                SELECT device_id, name, platform, shared_key_b64, last_host, last_port,
+                       last_synced_at_utc, created_at_utc
+                FROM paired_devices
+                ORDER BY created_at_utc DESC
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], map_paired_device_row)
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    })
+}
+
+pub fn get_paired_device(db: &Database, device_id: &str) -> Result<Option<PairedDeviceInfo>, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "
+            SELECT device_id, name, platform, shared_key_b64, last_host, last_port,
+                   last_synced_at_utc, created_at_utc
+            FROM paired_devices
+            WHERE device_id = ?1
+            ",
+            params![device_id],
+            map_paired_device_row,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    })
+}
+
+pub fn upsert_paired_device(db: &Database, device: &PairedDeviceInfo) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "
+            INSERT INTO paired_devices (
+                device_id, name, platform, shared_key_b64, last_host, last_port,
+                last_synced_at_utc, created_at_utc
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(device_id) DO UPDATE SET
+                name = excluded.name,
+                platform = excluded.platform,
+                shared_key_b64 = excluded.shared_key_b64,
+                last_host = excluded.last_host,
+                last_port = excluded.last_port,
+                last_synced_at_utc = excluded.last_synced_at_utc,
+                created_at_utc = excluded.created_at_utc
+            ",
+            params![
+                device.device_id,
+                device.name,
+                device.platform,
+                device.shared_key_b64,
+                device.last_host,
+                device.last_port,
+                device.last_synced_at_utc,
+                device.created_at_utc,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn update_paired_device_sync(
+    db: &Database,
+    device_id: &str,
+    host: Option<&str>,
+    port: Option<i64>,
+    synced_at_utc: i64,
+) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "
+            UPDATE paired_devices
+            SET last_host = COALESCE(?2, last_host),
+                last_port = COALESCE(?3, last_port),
+                last_synced_at_utc = ?4
+            WHERE device_id = ?1
+            ",
+            params![device_id, host, port, synced_at_utc],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn delete_paired_device(
+    db: &Database,
+    device_id: &str,
+) -> Result<Option<PairedDeviceInfo>, String> {
+    db.with_conn(|conn| {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let existing = tx
+            .query_row(
+                "
+                SELECT device_id, name, platform, shared_key_b64, last_host, last_port,
+                       last_synced_at_utc, created_at_utc
+                FROM paired_devices
+                WHERE device_id = ?1
+                ",
+                params![device_id],
+                map_paired_device_row,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if existing.is_some() {
+            tx.execute(
+                "DELETE FROM paired_devices WHERE device_id = ?1",
+                params![device_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(existing)
+    })
+}
+
+pub fn prune_old_tombstones(db: &Database, cutoff_utc: i64) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "DELETE FROM sync_tombstones WHERE deleted_at_utc < ?1",
+            params![cutoff_utc],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn collect_delta_since(db: &Database, since_utc: i64) -> Result<SyncDeltaBatch, String> {
+    let server_now_utc = chrono::Utc::now().timestamp();
+    let effective_since = if since_utc <= 0 {
+        0
+    } else {
+        (since_utc - 120).max(1)
+    };
+    db.with_conn(|conn| {
+        let mut tasks_stmt = conn
+            .prepare(
+                "
+                SELECT id, title, notes, tag, estimated_sec, status, sort_order,
+                       created_at_utc, completed_at_utc, due_at_utc, reminder_mode,
+                       reminder_count, reminder_spacing_sec, remind_at_due,
+                       reminder_offsets_json, updated_at_utc
+                FROM tasks
+                WHERE (?1 <= 0 OR updated_at_utc >= ?1)
+                ORDER BY updated_at_utc ASC, id ASC
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+        let tasks = tasks_stmt
+            .query_map(params![effective_since], |row| {
+                let offsets_raw: String = row.get(14)?;
+                Ok(SyncTaskRow {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    notes: row.get(2)?,
+                    tag: row.get(3)?,
+                    estimated_sec: row.get(4)?,
+                    status: row.get(5)?,
+                    sort_order: row.get(6)?,
+                    created_at_utc: row.get(7)?,
+                    completed_at_utc: row.get(8)?,
+                    due_at_utc: row.get(9)?,
+                    reminder_mode: row.get(10)?,
+                    reminder_count: row.get(11)?,
+                    reminder_spacing_sec: row.get(12)?,
+                    remind_at_due: row.get::<_, i64>(13)? != 0,
+                    reminder_offsets_sec: parse_offsets_json(&offsets_raw),
+                    updated_at_utc: row.get(15)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut presets_stmt = conn
+            .prepare(
+                "
+                SELECT id, name, mode, focus_sec, short_break_sec, long_break_sec,
+                       rounds_before_long, allow_overtime, is_default, sort_order, updated_at_utc
+                FROM presets
+                WHERE (?1 <= 0 OR updated_at_utc >= ?1)
+                ORDER BY sort_order ASC, name ASC
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+        let presets = presets_stmt
+            .query_map(params![effective_since], |row| {
+                Ok(SyncPresetRow {
+                    preset: Preset {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        mode: row.get(2)?,
+                        focus_sec: row.get(3)?,
+                        short_break_sec: row.get(4)?,
+                        long_break_sec: row.get(5)?,
+                        rounds_before_long: row.get(6)?,
+                        allow_overtime: row.get::<_, i64>(7)? != 0,
+                        is_default: row.get::<_, i64>(8)? != 0,
+                        sort_order: row.get(9)?,
+                    },
+                    updated_at_utc: row.get(10)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut sess_stmt = conn
+            .prepare(
+                "
+                SELECT id, kind, mode, preset_id, cycle_group_id, round_index, planned_sec,
+                       active_sec, overtime_sec, paused_sec, pause_count, idle_trimmed_sec,
+                       outcome, subjective_feel, quality_score, deep_sec, longest_span_sec,
+                       context_switches, started_at_utc, ended_at_utc, local_date, local_hour,
+                       local_dow, source_device_id, source_platform, updated_at_utc
+                FROM sessions
+                WHERE (?1 <= 0 OR updated_at_utc >= ?1)
+                ORDER BY started_at_utc ASC, id ASC
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+        let sess_rows: Vec<(SessionRecord, i64)> = sess_stmt
+            .query_map(params![effective_since], |row| {
+                Ok((
+                    SessionRecord {
+                        id: row.get(0)?,
+                        kind: row.get(1)?,
+                        mode: row.get(2)?,
+                        preset_id: row.get(3)?,
+                        cycle_group_id: row.get(4)?,
+                        round_index: row.get(5)?,
+                        planned_sec: row.get(6)?,
+                        active_sec: row.get(7)?,
+                        overtime_sec: row.get(8)?,
+                        paused_sec: row.get(9)?,
+                        pause_count: row.get(10)?,
+                        idle_trimmed_sec: row.get(11)?,
+                        outcome: row.get(12)?,
+                        subjective_feel: row.get(13)?,
+                        quality_score: row.get(14)?,
+                        deep_sec: row.get(15)?,
+                        longest_span_sec: row.get(16)?,
+                        context_switches: row.get(17)?,
+                        started_at_utc: row.get(18)?,
+                        ended_at_utc: row.get(19)?,
+                        local_date: row.get(20)?,
+                        local_hour: row.get(21)?,
+                        local_dow: row.get(22)?,
+                        source_device_id: row.get(23)?,
+                        source_platform: row.get(24)?,
+                    },
+                    row.get(25)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut seg_stmt = conn
+            .prepare(
+                "
+                SELECT id, session_id, task_id, segment_type, started_at_utc, ended_at_utc, duration_sec
+                FROM session_segments
+                WHERE session_id = ?1
+                ORDER BY started_at_utc ASC, id ASC
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut act_stmt = conn
+            .prepare(
+                "
+                SELECT id, session_id, app_exe, app_name, title_hint, classification,
+                       started_at_utc, duration_sec, source_platform
+                FROM activity_events
+                WHERE session_id = ?1
+                ORDER BY started_at_utc ASC, id ASC
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let mut sessions = Vec::with_capacity(sess_rows.len());
+        for (session, updated_at_utc) in sess_rows {
+            let segments = seg_stmt
+                .query_map(params![&session.id], |row| {
+                    Ok(SessionSegmentRecord {
+                        id: row.get(0)?,
+                        session_id: row.get(1)?,
+                        task_id: row.get(2)?,
+                        segment_type: row.get(3)?,
+                        started_at_utc: row.get(4)?,
+                        ended_at_utc: row.get(5)?,
+                        duration_sec: row.get(6)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+
+            let activities = act_stmt
+                .query_map(params![&session.id], |row| {
+                    Ok(ActivityEventRecord {
+                        id: row.get(0)?,
+                        session_id: row.get(1)?,
+                        app_exe: row.get(2)?,
+                        app_name: row.get(3)?,
+                        title_hint: row.get(4)?,
+                        classification: row.get(5)?,
+                        started_at_utc: row.get(6)?,
+                        duration_sec: row.get(7)?,
+                        source_platform: row.get(8)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+
+            sessions.push(SyncSessionBundle {
+                session,
+                updated_at_utc,
+                segments,
+                activities,
+            });
+        }
+
+        let mut settings_stmt = conn
+            .prepare(
+                "
+                SELECT s.key, s.value, COALESCE(t.updated_at_utc, 0)
+                FROM settings s
+                LEFT JOIN sync_setting_timestamps t ON t.key = s.key
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut shared_settings = Vec::new();
+        let settings_rows = settings_stmt
+            .query_map([], |row| {
+                Ok(SyncSettingEntry {
+                    key: row.get(0)?,
+                    value: row.get(1)?,
+                    updated_at_utc: row.get(2)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        for r in settings_rows {
+            let entry = r.map_err(|e| e.to_string())?;
+            if SHARED_SETTING_KEYS.contains(&entry.key.as_str())
+                && (effective_since <= 0 || entry.updated_at_utc >= effective_since)
+            {
+                shared_settings.push(entry);
+            }
+        }
+
+        let mut tomb_stmt = conn
+            .prepare(
+                "
+                SELECT entity_type, entity_id, deleted_at_utc, device_id
+                FROM sync_tombstones
+                WHERE (?1 <= 0 OR deleted_at_utc >= ?1)
+                ORDER BY deleted_at_utc ASC
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+        let tombstones = tomb_stmt
+            .query_map(params![effective_since], |row| {
+                Ok(SyncTombstone {
+                    entity_type: row.get(0)?,
+                    entity_id: row.get(1)?,
+                    deleted_at_utc: row.get(2)?,
+                    device_id: row.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        Ok(SyncDeltaBatch {
+            server_now_utc,
+            tasks,
+            presets,
+            sessions,
+            shared_settings,
+            tombstones,
+        })
+    })
+}
+
+pub fn apply_delta_batch(
+    db: &Database,
+    batch: &SyncDeltaBatch,
+    now_utc: i64,
+) -> Result<ApplyDeltaResult, String> {
+    db.with_conn(|conn| {
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+
+        let mut result = ApplyDeltaResult::default();
+        let mut touched_dates: HashSet<String> = HashSet::new();
+
+        // 1. Tombstones
+        for t in &batch.tombstones {
+            if t.entity_type != "task" && t.entity_type != "preset" && t.entity_type != "session" {
+                continue;
+            }
+            if t.entity_type == "preset" && BUILTIN_PRESET_IDS.contains(&t.entity_id.as_str()) {
+                continue;
+            }
+            tx.execute(
+                "
+                INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at_utc, device_id)
+                VALUES (?1, ?2, ?3, ?4)
+                ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+                    deleted_at_utc = excluded.deleted_at_utc,
+                    device_id = excluded.device_id
+                WHERE excluded.deleted_at_utc > sync_tombstones.deleted_at_utc
+                ",
+                params![t.entity_type, t.entity_id, t.deleted_at_utc, t.device_id],
+            )
+            .map_err(|e| e.to_string())?;
+
+            match t.entity_type.as_str() {
+                "task" => {
+                    let local_ts: Option<i64> = tx
+                        .query_row(
+                            "SELECT updated_at_utc FROM tasks WHERE id = ?1",
+                            params![&t.entity_id],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| e.to_string())?;
+                    if let Some(ts) = local_ts {
+                        if ts <= t.deleted_at_utc {
+                            tx.execute("DELETE FROM tasks WHERE id = ?1", params![&t.entity_id])
+                                .map_err(|e| e.to_string())?;
+                            result.tasks_changed = true;
+                        }
+                    }
+                }
+                "preset" => {
+                    let local_row: Option<(i64, i64)> = tx
+                        .query_row(
+                            "SELECT updated_at_utc, is_default FROM presets WHERE id = ?1",
+                            params![&t.entity_id],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()
+                        .map_err(|e| e.to_string())?;
+                    if let Some((ts, is_def)) = local_row {
+                        if ts <= t.deleted_at_utc {
+                            tx.execute("DELETE FROM presets WHERE id = ?1", params![&t.entity_id])
+                                .map_err(|e| e.to_string())?;
+                            if is_def != 0 {
+                                tx.execute(
+                                    "UPDATE presets SET is_default = 1 WHERE id = 'preset_25_5'",
+                                    [],
+                                )
+                                .map_err(|e| e.to_string())?;
+                            }
+                            result.presets_changed = true;
+                        }
+                    }
+                }
+                "session" => {
+                    let local_row: Option<(i64, String)> = tx
+                        .query_row(
+                            "SELECT updated_at_utc, local_date FROM sessions WHERE id = ?1",
+                            params![&t.entity_id],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()
+                        .map_err(|e| e.to_string())?;
+                    if let Some((ts, local_date)) = local_row {
+                        if ts <= t.deleted_at_utc {
+                            tx.execute(
+                                "DELETE FROM sessions WHERE id = ?1",
+                                params![&t.entity_id],
+                            )
+                            .map_err(|e| e.to_string())?;
+                            touched_dates.insert(local_date);
+                            result.sessions_changed = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 2. Presets
+        for row in &batch.presets {
+            let tomb_ts: Option<i64> = tx
+                .query_row(
+                    "SELECT deleted_at_utc FROM sync_tombstones WHERE entity_type = 'preset' AND entity_id = ?1",
+                    params![&row.preset.id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(del_ts) = tomb_ts {
+                if del_ts >= row.updated_at_utc {
+                    continue;
+                }
+                tx.execute(
+                    "DELETE FROM sync_tombstones WHERE entity_type = 'preset' AND entity_id = ?1",
+                    params![&row.preset.id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+
+            let local_ts: Option<i64> = tx
+                .query_row(
+                    "SELECT updated_at_utc FROM presets WHERE id = ?1",
+                    params![&row.preset.id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(ts) = local_ts {
+                if row.updated_at_utc <= ts {
+                    continue;
+                }
+            }
+
+            let effective_is_default = if row.preset.is_default {
+                let newer_local_default: bool = tx
+                    .query_row(
+                        "SELECT 1 FROM presets WHERE is_default = 1 AND id != ?1 AND updated_at_utc > ?2 LIMIT 1",
+                        params![&row.preset.id, row.updated_at_utc],
+                        |_| Ok(true),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or(false);
+                if newer_local_default {
+                    false
+                } else {
+                    tx.execute("UPDATE presets SET is_default = 0 WHERE id != ?1", params![&row.preset.id])
+                        .map_err(|e| e.to_string())?;
+                    true
+                }
+            } else {
+                false
+            };
+
+            let rounds = row.preset.rounds_before_long.clamp(2, 12);
+            tx.execute(
+                "
+                INSERT INTO presets (
+                    id, name, mode, focus_sec, short_break_sec, long_break_sec,
+                    rounds_before_long, allow_overtime, is_default, sort_order, updated_at_utc
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    mode = excluded.mode,
+                    focus_sec = excluded.focus_sec,
+                    short_break_sec = excluded.short_break_sec,
+                    long_break_sec = excluded.long_break_sec,
+                    rounds_before_long = excluded.rounds_before_long,
+                    allow_overtime = excluded.allow_overtime,
+                    is_default = excluded.is_default,
+                    sort_order = excluded.sort_order,
+                    updated_at_utc = excluded.updated_at_utc
+                ",
+                params![
+                    row.preset.id,
+                    row.preset.name,
+                    row.preset.mode,
+                    row.preset.focus_sec,
+                    row.preset.short_break_sec,
+                    row.preset.long_break_sec,
+                    rounds,
+                    if row.preset.allow_overtime { 1 } else { 0 },
+                    if effective_is_default { 1 } else { 0 },
+                    row.preset.sort_order,
+                    row.updated_at_utc,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            result.presets_changed = true;
+        }
+
+        // 3. Tasks
+        for t in &batch.tasks {
+            let tomb_ts: Option<i64> = tx
+                .query_row(
+                    "SELECT deleted_at_utc FROM sync_tombstones WHERE entity_type = 'task' AND entity_id = ?1",
+                    params![&t.id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(del_ts) = tomb_ts {
+                if del_ts >= t.updated_at_utc {
+                    continue;
+                }
+                tx.execute(
+                    "DELETE FROM sync_tombstones WHERE entity_type = 'task' AND entity_id = ?1",
+                    params![&t.id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+
+            let local_ts: Option<i64> = tx
+                .query_row(
+                    "SELECT updated_at_utc FROM tasks WHERE id = ?1",
+                    params![&t.id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(ts) = local_ts {
+                if t.updated_at_utc <= ts {
+                    continue;
+                }
+            }
+
+            let mode = normalize_reminder_mode(&t.reminder_mode);
+            let count = t.reminder_count.clamp(0, 10);
+            let spacing = t.reminder_spacing_sec.clamp(60, 604_800);
+            let mut clean_offsets: Vec<i64> = t
+                .reminder_offsets_sec
+                .iter()
+                .copied()
+                .filter(|&v| (0..=2_592_000).contains(&v))
+                .collect();
+            clean_offsets.sort_unstable_by(|a, b| b.cmp(a));
+            clean_offsets.dedup();
+            let offsets_json =
+                serde_json::to_string(&clean_offsets).unwrap_or_else(|_| "[]".to_string());
+
+            tx.execute(
+                "
+                INSERT INTO tasks (
+                    id, title, notes, tag, estimated_sec, status, sort_order,
+                    created_at_utc, completed_at_utc, due_at_utc, reminder_mode,
+                    reminder_count, reminder_spacing_sec, remind_at_due,
+                    reminder_offsets_json, updated_at_utc
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title,
+                    notes = excluded.notes,
+                    tag = excluded.tag,
+                    estimated_sec = excluded.estimated_sec,
+                    status = excluded.status,
+                    sort_order = excluded.sort_order,
+                    created_at_utc = excluded.created_at_utc,
+                    completed_at_utc = excluded.completed_at_utc,
+                    due_at_utc = excluded.due_at_utc,
+                    reminder_mode = excluded.reminder_mode,
+                    reminder_count = excluded.reminder_count,
+                    reminder_spacing_sec = excluded.reminder_spacing_sec,
+                    remind_at_due = excluded.remind_at_due,
+                    reminder_offsets_json = excluded.reminder_offsets_json,
+                    updated_at_utc = excluded.updated_at_utc
+                ",
+                params![
+                    t.id,
+                    t.title,
+                    t.notes,
+                    t.tag,
+                    t.estimated_sec,
+                    t.status,
+                    t.sort_order,
+                    t.created_at_utc,
+                    t.completed_at_utc,
+                    t.due_at_utc,
+                    &mode,
+                    count,
+                    spacing,
+                    if t.remind_at_due { 1 } else { 0 },
+                    &offsets_json,
+                    t.updated_at_utc,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+
+            let custom_only: Vec<i64> = clean_offsets.into_iter().filter(|&v| v >= 60).collect();
+            sync_task_reminders_conn(
+                &tx,
+                &t.id,
+                &t.status,
+                t.due_at_utc,
+                &mode,
+                count,
+                spacing,
+                t.remind_at_due,
+                &custom_only,
+                now_utc,
+            )?;
+            result.tasks_changed = true;
+        }
+
+        // 4. Sessions
+        for bundle in &batch.sessions {
+            let s = &bundle.session;
+            let tomb_ts: Option<i64> = tx
+                .query_row(
+                    "SELECT deleted_at_utc FROM sync_tombstones WHERE entity_type = 'session' AND entity_id = ?1",
+                    params![&s.id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(del_ts) = tomb_ts {
+                if del_ts >= bundle.updated_at_utc {
+                    continue;
+                }
+                tx.execute(
+                    "DELETE FROM sync_tombstones WHERE entity_type = 'session' AND entity_id = ?1",
+                    params![&s.id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+
+            let local_row: Option<(i64, String)> = tx
+                .query_row(
+                    "SELECT updated_at_utc, local_date FROM sessions WHERE id = ?1",
+                    params![&s.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some((ts, old_date)) = local_row {
+                if bundle.updated_at_utc <= ts {
+                    continue;
+                }
+                touched_dates.insert(old_date);
+            }
+
+            let safe_preset_id: Option<&str> = match s.preset_id.as_deref() {
+                Some(pid) => {
+                    let exists: bool = tx
+                        .query_row("SELECT 1 FROM presets WHERE id = ?1", params![pid], |_| Ok(true))
+                        .optional()
+                        .map_err(|e| e.to_string())?
+                        .unwrap_or(false);
+                    if exists {
+                        Some(pid)
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
+
+            tx.execute(
+                "
+                INSERT INTO sessions (
+                    id, kind, mode, preset_id, cycle_group_id, round_index, planned_sec,
+                    active_sec, overtime_sec, paused_sec, pause_count, idle_trimmed_sec,
+                    outcome, subjective_feel, quality_score, deep_sec, longest_span_sec,
+                    context_switches, started_at_utc, ended_at_utc, local_date, local_hour,
+                    local_dow, source_device_id, source_platform, updated_at_utc
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+                ON CONFLICT(id) DO UPDATE SET
+                    kind = excluded.kind,
+                    mode = excluded.mode,
+                    preset_id = excluded.preset_id,
+                    cycle_group_id = excluded.cycle_group_id,
+                    round_index = excluded.round_index,
+                    planned_sec = excluded.planned_sec,
+                    active_sec = excluded.active_sec,
+                    overtime_sec = excluded.overtime_sec,
+                    paused_sec = excluded.paused_sec,
+                    pause_count = excluded.pause_count,
+                    idle_trimmed_sec = excluded.idle_trimmed_sec,
+                    outcome = excluded.outcome,
+                    subjective_feel = excluded.subjective_feel,
+                    quality_score = excluded.quality_score,
+                    deep_sec = excluded.deep_sec,
+                    longest_span_sec = excluded.longest_span_sec,
+                    context_switches = excluded.context_switches,
+                    started_at_utc = excluded.started_at_utc,
+                    ended_at_utc = excluded.ended_at_utc,
+                    local_date = excluded.local_date,
+                    local_hour = excluded.local_hour,
+                    local_dow = excluded.local_dow,
+                    source_device_id = excluded.source_device_id,
+                    source_platform = excluded.source_platform,
+                    updated_at_utc = excluded.updated_at_utc
+                ",
+                params![
+                    s.id,
+                    s.kind,
+                    s.mode,
+                    safe_preset_id,
+                    s.cycle_group_id,
+                    s.round_index,
+                    s.planned_sec,
+                    s.active_sec,
+                    s.overtime_sec,
+                    s.paused_sec,
+                    s.pause_count,
+                    s.idle_trimmed_sec,
+                    s.outcome,
+                    s.subjective_feel,
+                    s.quality_score,
+                    s.deep_sec,
+                    s.longest_span_sec,
+                    s.context_switches,
+                    s.started_at_utc,
+                    s.ended_at_utc,
+                    s.local_date,
+                    s.local_hour,
+                    s.local_dow,
+                    s.source_device_id,
+                    s.source_platform,
+                    bundle.updated_at_utc,
+                ],
+            )
+            .map_err(|e| format!("Failed applying synced session: {e}"))?;
+
+            tx.execute(
+                "DELETE FROM session_segments WHERE session_id = ?1",
+                params![&s.id],
+            )
+            .map_err(|e| e.to_string())?;
+            for seg in &bundle.segments {
+                let safe_task_id: Option<&str> = match seg.task_id.as_deref() {
+                    Some(tid) => {
+                        let exists: bool = tx
+                            .query_row("SELECT 1 FROM tasks WHERE id = ?1", params![tid], |_| Ok(true))
+                            .optional()
+                            .map_err(|e| e.to_string())?
+                            .unwrap_or(false);
+                        if exists {
+                            Some(tid)
+                        } else {
+                            None
+                        }
+                    }
+                    None => None,
+                };
+                tx.execute(
+                    "
+                    INSERT INTO session_segments (session_id, task_id, segment_type, started_at_utc, ended_at_utc, duration_sec)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    ",
+                    params![
+                        &s.id,
+                        safe_task_id,
+                        seg.segment_type,
+                        seg.started_at_utc,
+                        seg.ended_at_utc,
+                        seg.duration_sec,
+                    ],
+                )
+                .map_err(|e| format!("Failed applying synced segment: {e}"))?;
+            }
+
+            tx.execute(
+                "DELETE FROM activity_events WHERE session_id = ?1",
+                params![&s.id],
+            )
+            .map_err(|e| e.to_string())?;
+            for act in &bundle.activities {
+                if act.duration_sec <= 0 {
+                    continue;
+                }
+                let act_platform = act
+                    .source_platform
+                    .as_deref()
+                    .or(s.source_platform.as_deref())
+                    .unwrap_or("windows");
+                tx.execute(
+                    "
+                    INSERT INTO activity_events (session_id, app_exe, app_name, title_hint, classification, started_at_utc, duration_sec, source_platform)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    ",
+                    params![
+                        &s.id,
+                        act.app_exe,
+                        act.app_name,
+                        act.title_hint,
+                        act.classification,
+                        act.started_at_utc,
+                        act.duration_sec,
+                        act_platform,
+                    ],
+                )
+                .map_err(|e| format!("Failed applying synced activity event: {e}"))?;
+            }
+
+            touched_dates.insert(s.local_date.clone());
+            result.sessions_changed = true;
+        }
+
+        // 5. Shared settings
+        for entry in &batch.shared_settings {
+            if !SHARED_SETTING_KEYS.contains(&entry.key.as_str()) {
+                continue;
+            }
+            let local_ts: i64 = tx
+                .query_row(
+                    "SELECT updated_at_utc FROM sync_setting_timestamps WHERE key = ?1",
+                    params![&entry.key],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .unwrap_or(0);
+            if entry.updated_at_utc > local_ts {
+                tx.execute(
+                    "
+                    INSERT INTO settings (key, value)
+                    VALUES (?1, ?2)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    ",
+                    params![&entry.key, &entry.value],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "
+                    INSERT INTO sync_setting_timestamps (key, updated_at_utc)
+                    VALUES (?1, ?2)
+                    ON CONFLICT(key) DO UPDATE SET updated_at_utc = excluded.updated_at_utc
+                    ",
+                    params![&entry.key, entry.updated_at_utc],
+                )
+                .map_err(|e| e.to_string())?;
+                if entry.key == "phone_distraction_guard" {
+                    let meta_val = if matches!(
+                        entry.value.trim().to_ascii_lowercase().as_str(),
+                        "false" | "0"
+                    ) {
+                        "0"
+                    } else {
+                        "1"
+                    };
+                    tx.execute(
+                        "
+                        INSERT INTO sync_meta (key, value)
+                        VALUES ('phone_distraction_guard', ?1)
+                        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                        ",
+                        params![meta_val],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                result.settings_changed = true;
+            }
+        }
+
+        // 6. Recompute affected daily rollups
+        for date in &touched_dates {
+            recompute_daily_rollup_tx(&tx, date)?;
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(result)
+    })
+}
+
+pub fn apply_remote_reminder_action(
+    db: &Database,
+    task_id: &str,
+    action: &str,
+    snooze_until_utc: Option<i64>,
+    now_utc: i64,
+) -> Result<bool, String> {
+    match action {
+        "dismiss" => db.with_conn(|conn| {
+            let updated = conn
+                .execute(
+                    "UPDATE task_reminders SET fired_at_utc = ?2 WHERE task_id = ?1 AND fired_at_utc IS NULL",
+                    params![task_id, now_utc],
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(updated > 0)
+        }),
+        "snooze" => db.with_conn(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let updated = tx
+                .execute(
+                    "UPDATE task_reminders SET fired_at_utc = ?2 WHERE task_id = ?1 AND fired_at_utc IS NULL",
+                    params![task_id, now_utc],
+                )
+                .map_err(|e| e.to_string())?;
+            let mut inserted = false;
+            if let Some(fire_at) = snooze_until_utc {
+                if fire_at > now_utc - 30 {
+                    tx.execute(
+                        "INSERT INTO task_reminders (task_id, fire_at_utc, offset_sec, fired_at_utc) VALUES (?1, ?2, 0, NULL)",
+                        params![task_id, fire_at],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    inserted = true;
+                }
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(updated > 0 || inserted)
+        }),
+        _ => Ok(false),
+    }
 }
