@@ -1,16 +1,18 @@
 <div align="center">
   <img src="src-tauri/icons/128x128.png" width="84" height="84" alt="Locus app icon" />
   <h1>Locus</h1>
-  <p>A local-first focus timer, task list, and analytics app for Windows 11.</p>
+  <p>A local-first focus timer, task list, and analytics app for Windows 11 and Android.</p>
   <p>
     <a href="https://github.com/syedabaan4/locus/releases"><img src="https://img.shields.io/github/v/release/syedabaan4/locus?style=flat-square&color=18181b&labelColor=27272a" alt="Latest release" /></a>
     <a href="https://github.com/syedabaan4/locus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/syedabaan4/locus/ci.yml?style=flat-square&label=CI&labelColor=27272a" alt="CI status" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/syedabaan4/locus?style=flat-square&color=18181b&labelColor=27272a" alt="MIT license" /></a>
-    <img src="https://img.shields.io/badge/platform-Windows%2011-18181b?style=flat-square&labelColor=27272a" alt="Windows 11" />
+    <img src="https://img.shields.io/badge/platform-Windows%2011%20%7C%20Android-18181b?style=flat-square&labelColor=27272a" alt="Windows 11 and Android" />
   </p>
 </div>
 
-Locus runs as a small notch or pill at the top of your screen, with a drop-down panel for timer controls and tasks plus a separate window for session analytics. All data lives locally in SQLite with no accounts or telemetry. The app is built with Tauri 2, Rust, and React 19.
+Locus runs as a small notch or pill at the top of your screen, with a drop-down panel for timer controls and tasks plus a separate window for session analytics. All data lives locally in SQLite with no accounts or telemetry. The desktop app is built with Tauri 2, Rust, and React 19.
+
+The Android app works on its own as a phone focus timer, or pairs with your computer over local Wi-Fi: it shows the computer's timer, keeps tasks and sessions in sync, and can count distracting phone apps against focus on the computer. It's built with Expo and React Native in [`mobile/`](mobile/).
 
 <p align="center">
   <img src="docs/demo.gif" width="1000" alt="Locus demo: the top-edge notch expands on hover, starts a focus session, turns red on a distracting app, counts into overtime, takes a break, opens the drop-down panel with Today, Tasks and Insights tabs, then the analytics window with Daily, Weekly, Patterns and Settings views" />
@@ -24,10 +26,15 @@ Locus runs as a small notch or pill at the top of your screen, with a drop-down 
 - Full-screen detection automatically hides or dims the pill when a game or video goes full screen.
 - The drop-down panel holds Today, Tasks, and Insights tabs, supports task deadlines with custom-spaced reminders, and uses undoable deletes (`Ctrl+Z`).
 - The analytics window breaks down Daily, Weekly, Monthly, and Patterns views, tracks foreground app distractions with custom rules, and exports to JSON or CSV.
+- On Android: a live timer notification, phone app tracking with its own rules, deadline reminders, and pairing with the desktop by QR code for sync and phone distraction counting.
+- Both apps check GitHub Releases for signed updates and install them in place. You can turn this off.
 
 ## Install
 
-Download the Windows 11 (x64) installer (`Locus_*_x64-setup.exe`) from the [Releases](https://github.com/syedabaan4/locus/releases) page.
+Download from the [Releases](https://github.com/syedabaan4/locus/releases) page:
+
+- **Windows 11 (x64):** `Locus_*_x64-setup.exe`
+- **Android 7.0 or newer (64-bit ARM):** `Locus_*_android_arm64.apk`. Open it on your phone and allow your browser or file manager to install apps when Android asks. To pair, choose Pair phone in the desktop app under Settings, then Sync. Then tap Pair in the phone app's Settings and scan the code.
 
 ### Windows SmartScreen notice
 
@@ -49,9 +56,9 @@ Release installers are currently unsigned, so Windows Defender SmartScreen will 
 
 ## Privacy and local storage
 
-Locus stores everything on your machine at `%LOCALAPPDATA%\Locus\locus.db` and sends no analytics, telemetry, or crash reports. The only optional outbound request is checking GitHub Releases for signed app updates, which can be turned off in Settings to run completely offline.
+Locus stores everything on your devices, at `%LOCALAPPDATA%\Locus\locus.db` on Windows and in the app's private storage on Android, and sends no analytics, telemetry, or crash reports. The only optional outbound request is checking GitHub Releases for signed app updates, which can be turned off in Settings to run completely offline. Phone and desktop sync runs directly between the two devices over your local Wi-Fi, encrypted, and never goes through a server.
 
-Active window tracking uses local Win32 APIs and runs only during focus sessions. Turning on Privacy mode in Settings saves only executable names and categories and drops window and browser tab titles, or you can turn off app tracking completely. Export your data as JSON or CSV from Settings at any time.
+Active window tracking uses local Win32 APIs (Android's usage access on the phone) and runs only during focus sessions. Turning on Privacy mode in Settings saves only executable names and categories and drops window and browser tab titles, or you can turn off app tracking completely. Export your data as JSON or CSV from Settings at any time.
 
 ## Build from source
 
@@ -90,6 +97,18 @@ pnpm tauri build
 ```
 
 The build writes the NSIS installer to `src-tauri/target/release/bundle/nsis/`.
+
+### Build the Android app
+
+The Android app lives in `mobile/` and uses npm. With Android Studio installed and a phone connected over USB:
+
+```bash
+cd mobile
+npm install
+npx expo run:android
+```
+
+See [`mobile/AGENTS.md`](mobile/AGENTS.md) for the development loop, release builds, signing, and Windows-specific build notes.
 
 ### Re-record the demo
 
