@@ -5,7 +5,7 @@ import { Icon } from "@/components/ui/icon";
 import { Text } from "@/components/ui/text";
 import { cn } from "@/lib/utils";
 import { useLocusStore } from "@/store/useLocusStore";
-import { COLORS } from "@/theme";
+import { useThemeColors } from "@/theme";
 
 export const TAB_BAR_HEIGHT = 60;
 
@@ -18,6 +18,7 @@ const ICONS: Record<string, LucideIcon> = {
 
 /** Bottom navigation, styled like the desktop sidebar. */
 export function TabBar({ state, descriptors, emitter, navigateToTab, insets }: BottomTabBarProps) {
+  const colors = useThemeColors();
   const running = useLocusStore((s) => s.phase !== "idle");
   const todayCount = useLocusStore((s) => s.tasks.filter((t) => t.status === "today").length);
 
@@ -46,7 +47,7 @@ export function TabBar({ state, descriptors, emitter, navigateToTab, insets }: B
                 {active && (
                   <View
                     pointerEvents="none"
-                    style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, borderRadius: 16, backgroundColor: COLORS.accent }}
+                    style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, borderRadius: 16, backgroundColor: colors.accent }}
                   />
                 )}
                 <Icon as={ICONS[route.name] ?? Timer} className={cn("size-5", active ? "text-foreground" : "text-muted-foreground")} />

@@ -3,6 +3,7 @@ import { create } from "zustand";
 import {
   cacheAppIcon,
   classifyApp,
+  clearCheckpoint,
   commitSession,
   createTask as dbCreateTask,
   deleteAppRule as dbDeleteAppRule,
@@ -17,8 +18,10 @@ import {
   listPresets,
   listTasks,
   listUpcomingPendingReminders,
+  loadCheckpoint,
   markDueRemindersFired,
   saveAppRule as dbSaveAppRule,
+  saveCheckpoint,
   savePreset as dbSavePreset,
   saveSettings,
   setDefaultAppClassification,
@@ -40,8 +43,10 @@ import {
   type DeadlineDraft,
   type Preset,
   type SessionKind,
+  type SessionSegmentRecord,
   type TaskItem,
   type TaskStatus,
+  type TimerMode,
   type TimerPhase,
 } from "../types";
 import { useToastStore } from "./useToastStore";
@@ -52,6 +57,26 @@ interface LiveActivity {
   classification: Classification;
   startedAtMs: number;
   startedAtUtc: number;
+}
+
+interface CheckpointData {
+  sessionId: string;
+  kind: SessionKind;
+  presetId: string;
+  cycleGroupId: string | null;
+  roundIndex: number;
+  roundsBeforeLong: number;
+  activeTaskId: string | null;
+  plannedSec: number | null;
+  accumulatedActiveSec: number;
+  accumulatedOvertimeSec: number;
+  accumulatedPausedSec: number;
+  pauseCount: number;
+  sessionStartedUtc: number;
+  segments: SessionSegmentRecord[];
+  activities: ActivityEventRecord[];
+  wasOvertime: boolean;
+  sessionOverrides: [string, Classification][];
 }
 
 interface DiscardedBackup {
@@ -69,6 +94,7 @@ interface DiscardedBackup {
   accumulatedPausedSec: number;
   pauseCount: number;
   sessionStartedUtc: number;
+  segments: SessionSegmentRecord[];
   activities: ActivityEventRecord[];
   sessionOverrides: [string, Classification][];
 }
@@ -101,8 +127,13 @@ interface LocusState {
   todayFocusSecCached: number;
   lastFinishedSessionId: string | null;
   feelPromptUntilUtc: number | null;
+  breakComplete: boolean;
 
-  // Live activity tracking
+  // Live segment & activity tracking
+  segments: SessionSegmentRecord[];
+  currentSegmentStartUtc: number;
+  currentSegmentType: "active" | "paused" | "overtime";
+  currentSegmentTaskId: string | null;
   activities: ActivityEventRecord[];
   currentActivity: LiveActivity | null;
   sessionOverrides: Map<string, Classification>;
@@ -132,6 +163,7 @@ interface LocusState {
   restoreDiscardedSession: () => void;
   startBreakNow: () => void;
   skipBreak: () => void;
+  dismissBreakComplete: () => void;
   selectPreset: (presetId: string) => void;
   setRounds: (rounds: number) => void;
   setActiveTask: (taskId: string | null) => void;
@@ -163,6 +195,7 @@ let tickerHandle: ReturnType<typeof setInterval> | null = null;
 let tickCounter = 0;
 let lastNotifKey = "";
 let discardedBackup: DiscardedBackup | null = null;
+let pendingFeel: { sessionId: string; feel: 1 | 2 | 3 } | null = null;
 let notifPermRequested = false;
 
 function stableTaskNotifId(taskId: string): number {
@@ -211,6 +244,37 @@ function buildLiveActivities(
   return out;
 }
 
+function closeSegmentToList(s: LocusState, nowUtc: number): SessionSegmentRecord[] {
+  if (!s.sessionId || s.currentSegmentStartUtc <= 0) return [...s.segments];
+  const dur = Math.max(0, nowUtc - s.currentSegmentStartUtc);
+  if (dur <= 0) return [...s.segments];
+  return [
+    ...s.segments,
+    {
+      taskId:
+        s.currentSegmentType === "paused" || s.kind !== "focus" ? null : s.currentSegmentTaskId,
+      segmentType: s.currentSegmentType,
+      startedAtUtc: s.currentSegmentStartUtc,
+      endedAtUtc: nowUtc,
+      durationSec: dur,
+    },
+  ];
+}
+
+function computeSessionOutcome(
+  activeSec: number,
+  overtimeSec: number,
+  plannedSec: number | null,
+  skipped = false,
+): "completed" | "extended" | "abandoned" | "skipped" {
+  if (skipped) return "skipped";
+  if (overtimeSec > 0) return "extended";
+  if (plannedSec != null) {
+    return activeSec + 2 >= plannedSec ? "completed" : "abandoned";
+  }
+  return activeSec >= 300 ? "completed" : "abandoned";
+}
+
 function computeDisplayCounters(s: LocusState, nowMs: number) {
   const runDelta =
     s.phase === "runningFocus" || s.phase === "runningBreak"
@@ -225,16 +289,154 @@ function computeDisplayCounters(s: LocusState, nowMs: number) {
   const overtimeSec = s.accumulatedOvertimeSec + otDelta;
   const preset = s.presets.find((p) => p.id === s.presetId) ?? s.presets[0];
 
-  const elapsedSec = s.phase === "overtimeFocus" ? overtimeSec : activeSec;
+  const elapsedSec = activeSec;
   let remainingSec: number | null = null;
   if (s.phase === "idle") {
     remainingSec = preset && preset.mode === "pomodoro" ? preset.focusSec : null;
-  } else if (s.phase === "overtimeFocus") {
+  } else if (
+    s.phase === "overtimeFocus" ||
+    (s.phase === "paused" && s.prePausePhase === "overtimeFocus")
+  ) {
     remainingSec = 0;
   } else if (s.plannedSec != null) {
     remainingSec = Math.max(0, s.plannedSec - activeSec);
   }
   return { activeSec, overtimeSec, elapsedSec, remainingSec };
+}
+
+function persistCheckpointFromState(s: LocusState, nowMs: number): void {
+  if (s.phase === "idle" || !s.sessionId) return;
+  const nowUtc = Math.floor(nowMs / 1000);
+  const { activeSec, overtimeSec } = computeDisplayCounters(s, nowMs);
+  const pausedDelta =
+    s.phase === "paused" && s.pauseStartMs
+      ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
+      : 0;
+  const cp: CheckpointData = {
+    sessionId: s.sessionId,
+    kind: s.kind,
+    presetId: s.presetId,
+    cycleGroupId: s.cycleGroupId,
+    roundIndex: s.roundIndex,
+    roundsBeforeLong: s.roundsBeforeLong,
+    activeTaskId: s.activeTaskId,
+    plannedSec: s.plannedSec,
+    accumulatedActiveSec: activeSec,
+    accumulatedOvertimeSec: overtimeSec,
+    accumulatedPausedSec: s.accumulatedPausedSec + pausedDelta,
+    pauseCount: s.pauseCount,
+    sessionStartedUtc: s.sessionStartedUtc,
+    segments: closeSegmentToList(s, nowUtc),
+    activities: buildLiveActivities(s.activities, s.currentActivity, nowMs),
+    wasOvertime:
+      s.phase === "overtimeFocus" ||
+      (s.phase === "paused" && s.prePausePhase === "overtimeFocus"),
+    sessionOverrides: Array.from(s.sessionOverrides.entries()),
+  };
+  try {
+    saveCheckpoint(JSON.stringify(cp));
+  } catch {
+    // ignore checkpoint persistence error
+  }
+}
+
+async function fetchFinalUsageActivities(
+  trackingEnabled: boolean,
+  kind: SessionKind,
+  startedUtc: number,
+  nowMs: number,
+  rules: AppRule[],
+  overrides: Map<string, Classification>,
+  fallback: ActivityEventRecord[],
+): Promise<ActivityEventRecord[]> {
+  if (!trackingEnabled || kind !== "focus" || startedUtc <= 0) {
+    return fallback;
+  }
+  try {
+    const cachedPkgs = Array.from(getCachedIconMap().keys());
+    const intervals = await locusNative.queryUsageIntervals(
+      startedUtc * 1000,
+      nowMs,
+      cachedPkgs,
+    );
+    if (intervals.length === 0) return fallback;
+    return intervals.map((item) => {
+      const pkg = item.packageName.toLowerCase();
+      if (item.iconBase64) {
+        cacheAppIcon(pkg, `data:image/png;base64,${item.iconBase64}`);
+      }
+      const classified = classifyApp(rules, pkg, item.appName);
+      const ovKey = `${pkg}::${classified.appName}`;
+      return {
+        appExe: pkg,
+        appName: classified.appName,
+        classification: overrides.get(ovKey) ?? classified.classification,
+        startedAtUtc: item.startedAtUtc,
+        durationSec: item.durationSec,
+      };
+    });
+  } catch {
+    return fallback;
+  }
+}
+
+async function commitSessionAsync(params: {
+  id: string;
+  kind: SessionKind;
+  mode: TimerMode;
+  presetId: string | null;
+  cycleGroupId: string | null;
+  roundIndex: number | null;
+  plannedSec: number | null;
+  activeSec: number;
+  overtimeSec: number;
+  pausedSec: number;
+  pauseCount: number;
+  outcome: "completed" | "extended" | "abandoned" | "skipped";
+  startedAtUtc: number;
+  endedAtUtc: number;
+  nowMs: number;
+  taskId: string | null;
+  segments: SessionSegmentRecord[];
+  fallbackActivities: ActivityEventRecord[];
+  rules: AppRule[];
+  overrides: Map<string, Classification>;
+  trackingEnabled: boolean;
+  onDone: () => void;
+}) {
+  const finalActivities = await fetchFinalUsageActivities(
+    params.trackingEnabled,
+    params.kind,
+    params.startedAtUtc,
+    params.nowMs,
+    params.rules,
+    params.overrides,
+    params.fallbackActivities,
+  );
+  commitSession({
+    id: params.id,
+    kind: params.kind,
+    mode: params.mode,
+    presetId: params.presetId,
+    cycleGroupId: params.cycleGroupId,
+    roundIndex: params.roundIndex,
+    plannedSec: params.plannedSec,
+    activeSec: params.activeSec,
+    overtimeSec: params.overtimeSec,
+    pausedSec: params.pausedSec,
+    pauseCount: params.pauseCount,
+    outcome: params.outcome,
+    startedAtUtc: params.startedAtUtc,
+    endedAtUtc: params.endedAtUtc,
+    taskId: params.taskId,
+    activities: finalActivities,
+    segments: params.segments,
+  });
+  if (pendingFeel && pendingFeel.sessionId === params.id) {
+    setSessionSubjectiveFeel(params.id, pendingFeel.feel);
+    pendingFeel = null;
+  }
+  params.onDone();
 }
 
 function pushTimerNotification(s: LocusState, nowMs: number) {
@@ -300,7 +502,8 @@ function pushTimerNotification(s: LocusState, nowMs: number) {
       showStop: true,
     };
   } else {
-    const shown = remainingSec ?? elapsedSec;
+    const shown =
+      s.prePausePhase === "overtimeFocus" ? overtimeSec : (remainingSec ?? elapsedSec);
     payload = {
       active: true,
       title: `${s.kind === "focus" ? "Paused" : "Break paused"} · ${formatClock(shown).text}`,
@@ -358,7 +561,12 @@ export const useLocusStore = create<LocusState>((set, get) => ({
   todayFocusSecCached: 0,
   lastFinishedSessionId: null,
   feelPromptUntilUtc: null,
+  breakComplete: false,
 
+  segments: [],
+  currentSegmentStartUtc: 0,
+  currentSegmentType: "active",
+  currentSegmentTaskId: null,
   activities: [],
   currentActivity: null,
   sessionOverrides: new Map(),
@@ -391,6 +599,82 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       remainingSec: defPreset && defPreset.mode === "pomodoro" ? defPreset.focusSec : null,
       todayFocusSecCached,
     });
+
+    const cp = loadCheckpoint();
+    if (cp) {
+      const nowMs = Date.now();
+      const nowUtc = Math.floor(nowMs / 1000);
+      let restored = false;
+      if (nowUtc - cp.updatedAtUtc <= 86400) {
+        try {
+          const parsed = JSON.parse(cp.stateJson) as Partial<CheckpointData>;
+          if (
+            parsed &&
+            typeof parsed.sessionId === "string" &&
+            (parsed.kind === "focus" ||
+              parsed.kind === "short_break" ||
+              parsed.kind === "long_break") &&
+            typeof parsed.presetId === "string"
+          ) {
+            const matchedPreset = presets.find((p) => p.id === parsed.presetId) ?? defPreset;
+            const validTaskId =
+              parsed.activeTaskId && tasks.some((t) => t.id === parsed.activeTaskId)
+                ? parsed.activeTaskId
+                : null;
+            const prePausePhase: TimerPhase = parsed.wasOvertime
+              ? "overtimeFocus"
+              : parsed.kind === "focus"
+                ? "runningFocus"
+                : "runningBreak";
+            set({
+              phase: "paused",
+              prePausePhase,
+              sessionId: parsed.sessionId,
+              kind: parsed.kind,
+              presetId: matchedPreset?.id ?? parsed.presetId,
+              cycleGroupId: parsed.cycleGroupId ?? null,
+              roundIndex: typeof parsed.roundIndex === "number" ? parsed.roundIndex : 1,
+              roundsBeforeLong:
+                typeof parsed.roundsBeforeLong === "number"
+                  ? Math.max(2, Math.min(12, parsed.roundsBeforeLong))
+                  : (matchedPreset?.roundsBeforeLong ?? 4),
+              activeTaskId: validTaskId,
+              plannedSec: parsed.plannedSec ?? null,
+              accumulatedActiveSec: Math.max(0, parsed.accumulatedActiveSec ?? 0),
+              accumulatedOvertimeSec: Math.max(0, parsed.accumulatedOvertimeSec ?? 0),
+              accumulatedPausedSec: Math.max(0, parsed.accumulatedPausedSec ?? 0),
+              pauseCount: Math.max(0, parsed.pauseCount ?? 0),
+              pauseStartMs: nowMs,
+              runStartMs: nowMs,
+              sessionStartedUtc: parsed.sessionStartedUtc ?? nowUtc,
+              segments: Array.isArray(parsed.segments) ? parsed.segments : [],
+              currentSegmentStartUtc: nowUtc,
+              currentSegmentType: "paused",
+              currentSegmentTaskId: null,
+              activities: Array.isArray(parsed.activities) ? parsed.activities : [],
+              currentActivity: null,
+              sessionOverrides: new Map(
+                Array.isArray(parsed.sessionOverrides) ? parsed.sessionOverrides : [],
+              ),
+              breakComplete: false,
+            });
+            const counters = computeDisplayCounters(get(), nowMs);
+            set({
+              elapsedSec: counters.elapsedSec,
+              remainingSec: counters.remainingSec,
+              overtimeSec: counters.overtimeSec,
+            });
+            pushTimerNotification(get(), nowMs);
+            restored = true;
+          }
+        } catch {
+          restored = false;
+        }
+      }
+      if (!restored) {
+        clearCheckpoint();
+      }
+    }
 
     get().refreshActivity();
     syncAlarmsFromDb();
@@ -494,46 +778,123 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
       if (s.phase === "runningFocus" && s.plannedSec != null && activeSec >= s.plannedSec) {
         const preset = s.presets.find((p) => p.id === s.presetId);
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        if (s.settings.soundEnabled) {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        }
         if (s.settings.gentleOvertime && (preset?.allowOvertime ?? true)) {
+          const otSec = Math.max(0, activeSec - s.plannedSec);
+          const closedSegs = closeSegmentToList(s, nowUtc);
           set({
             phase: "overtimeFocus",
             accumulatedActiveSec: s.plannedSec,
-            accumulatedOvertimeSec: Math.max(0, activeSec - s.plannedSec),
+            accumulatedOvertimeSec: otSec,
             runStartMs: nowMs,
-            elapsedSec: Math.max(0, activeSec - s.plannedSec),
+            elapsedSec: s.plannedSec,
             remainingSec: 0,
-            overtimeSec: Math.max(0, activeSec - s.plannedSec),
+            overtimeSec: otSec,
+            segments: closedSegs,
+            currentSegmentStartUtc: nowUtc,
+            currentSegmentType: "overtime",
+            currentSegmentTaskId: s.activeTaskId,
           });
-          void locusNative.notifyAlert({
-            id: 4050,
-            title: "Focus block complete",
-            body: "Counting gentle overtime. Tap Start break when ready.",
-            vibrate: true,
-          });
+          if (s.settings.soundEnabled) {
+            void locusNative.notifyAlert({
+              id: 4050,
+              title: "Focus block complete",
+              body: "Counting gentle overtime. Tap Start break when ready.",
+              vibrate: true,
+            });
+          }
           pushTimerNotification(get(), nowMs);
+          persistCheckpointFromState(get(), nowMs);
         } else {
-          // Auto-transition to break
-          void locusNative.notifyAlert({
-            id: 4050,
-            title: "Focus block complete",
-            body: "Time for a break.",
-            vibrate: true,
-          });
+          if (s.settings.soundEnabled) {
+            void locusNative.notifyAlert({
+              id: 4050,
+              title: "Focus block complete",
+              body: "Time for a break.",
+              vibrate: true,
+            });
+          }
           get().startBreakNow();
         }
         return;
       }
 
       if (s.phase === "runningBreak" && s.plannedSec != null && activeSec >= s.plannedSec) {
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        void locusNative.notifyAlert({
-          id: 4051,
-          title: "Break finished",
-          body: "Ready for the next round.",
-          vibrate: true,
+        const preset = s.presets.find((p) => p.id === s.presetId);
+        const idlePlanned = preset && preset.mode === "pomodoro" ? preset.focusSec : null;
+        const closedSegs = closeSegmentToList(s, nowUtc);
+        if (s.sessionId) {
+          commitSession({
+            id: s.sessionId,
+            kind: s.kind,
+            mode: preset?.mode ?? "pomodoro",
+            presetId: s.presetId,
+            cycleGroupId: s.cycleGroupId,
+            roundIndex: preset?.mode === "pomodoro" ? s.roundIndex : null,
+            plannedSec: s.plannedSec,
+            activeSec: s.plannedSec,
+            overtimeSec: 0,
+            pausedSec: s.accumulatedPausedSec,
+            pauseCount: s.pauseCount,
+            outcome: "completed",
+            startedAtUtc: s.sessionStartedUtc,
+            endedAtUtc: nowUtc,
+            taskId: null,
+            activities: [],
+            segments: closedSegs,
+          });
+        } else {
+          clearCheckpoint();
+        }
+
+        const cycleDone = s.roundIndex >= s.roundsBeforeLong;
+        const nextRound = cycleDone ? 1 : s.roundIndex + 1;
+        const nextCycleGroupId = cycleDone ? null : s.cycleGroupId;
+        const nextOverrides = cycleDone ? new Map<string, Classification>() : s.sessionOverrides;
+        discardedBackup = null;
+
+        set({
+          phase: "idle",
+          prePausePhase: null,
+          breakComplete: true,
+          kind: "focus",
+          sessionId: null,
+          roundIndex: nextRound,
+          cycleGroupId: nextCycleGroupId,
+          sessionOverrides: nextOverrides,
+          plannedSec: idlePlanned,
+          remainingSec: idlePlanned,
+          elapsedSec: 0,
+          overtimeSec: 0,
+          accumulatedActiveSec: 0,
+          accumulatedOvertimeSec: 0,
+          accumulatedPausedSec: 0,
+          pauseCount: 0,
+          pauseStartMs: null,
+          segments: [],
+          currentSegmentStartUtc: 0,
+          currentSegmentType: "active",
+          currentSegmentTaskId: null,
+          activities: [],
+          currentActivity: null,
         });
-        get().skipBreak();
+        pushTimerNotification(get(), nowMs);
+        get().refreshData();
+
+        if (s.settings.soundEnabled) {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          void locusNative.notifyAlert({
+            id: 4051,
+            title: "Break complete",
+            body:
+              nextRound > 1
+                ? `Ready for Round ${nextRound} of ${s.roundsBeforeLong}.`
+                : "Ready for your next focus round.",
+            vibrate: true,
+          });
+        }
         return;
       }
 
@@ -550,13 +911,22 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       }
     }
 
+    // Periodic crash checkpoint every 10 ticks while active
+    if (tickCounter % 10 === 0 && get().phase !== "idle") {
+      persistCheckpointFromState(get(), nowMs);
+    }
+
     // Poll due task reminders every 5 seconds while running
     if (tickCounter % 5 === 1) {
       const inFocus = s.phase === "runningFocus" || s.phase === "overtimeFocus";
       const fired = markDueRemindersFired(nowUtc, inFocus, s.settings.holdRemindersDuringFocus);
       if (fired.length > 0) {
         for (const ev of fired) {
-          const title = ev.isAtDue ? `Due now: ${ev.taskTitle}` : `Upcoming: ${ev.taskTitle}`;
+          const title = ev.isOverdueCatchup
+            ? `Missed deadline: ${ev.taskTitle}`
+            : ev.isAtDue
+              ? `Due now: ${ev.taskTitle}`
+              : `Upcoming: ${ev.taskTitle}`;
           useToastStore.getState().show(title, {
             durationMs: 7000,
             actionLabel: "Snooze 15m",
@@ -564,7 +934,11 @@ export const useLocusStore = create<LocusState>((set, get) => ({
           });
           void locusNative.notifyAlert({
             id: stableTaskNotifId(ev.taskId),
-            title: ev.isAtDue ? "Task due now" : "Upcoming deadline",
+            title: ev.isOverdueCatchup
+              ? "Missed deadline"
+              : ev.isAtDue
+                ? "Task due now"
+                : "Upcoming deadline",
             body: ev.taskTitle,
             taskId: ev.taskId,
             vibrate: true,
@@ -578,8 +952,56 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
   startFocus: (presetId, taskId) => {
     const s = get();
+    const nowMs = Date.now();
+    const nowUtc = Math.floor(nowMs / 1000);
+
+    // Cleanly settle an existing active session before starting a new one (without resetting cycle)
+    let pendingCommit: Parameters<typeof commitSessionAsync>[0] | null = null;
+    if (s.phase !== "idle" && s.sessionId) {
+      const { activeSec, overtimeSec } = computeDisplayCounters(s, nowMs);
+      const totalWork = activeSec + overtimeSec;
+      const shouldPersist = s.kind === "focus" ? totalWork >= 15 : activeSec >= 5;
+      if (shouldPersist) {
+        const curPreset = s.presets.find((p) => p.id === s.presetId);
+        const pausedDelta =
+          s.phase === "paused" && s.pauseStartMs
+            ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
+            : 0;
+        pendingCommit = {
+          id: s.sessionId,
+          kind: s.kind,
+          mode: curPreset?.mode ?? "pomodoro",
+          presetId: s.presetId,
+          cycleGroupId: s.cycleGroupId,
+          roundIndex: curPreset?.mode === "pomodoro" ? s.roundIndex : null,
+          plannedSec: s.plannedSec,
+          activeSec,
+          overtimeSec,
+          pausedSec: s.accumulatedPausedSec + pausedDelta,
+          pauseCount: s.pauseCount,
+          outcome: computeSessionOutcome(activeSec, overtimeSec, s.plannedSec),
+          startedAtUtc: s.sessionStartedUtc,
+          endedAtUtc: nowUtc,
+          nowMs,
+          taskId: s.kind === "focus" ? s.activeTaskId : null,
+          segments: closeSegmentToList(s, nowUtc),
+          fallbackActivities: buildLiveActivities(s.activities, s.currentActivity, nowMs),
+          rules: s.rules,
+          overrides: new Map(s.sessionOverrides),
+          trackingEnabled: s.settings.appTrackingEnabled,
+          onDone: () => {
+            if (get().phase !== "idle") {
+              persistCheckpointFromState(get(), Date.now());
+            }
+            get().refreshData();
+          },
+        };
+      }
+    }
+
+    const presetChanged = presetId != null && presetId !== s.presetId;
     const targetPreset =
-      s.presets.find((p) => p.id === (presetId ?? s.presetId)) ?? s.presets[0];
+      s.presets.find((p) => p.id === (presetChanged ? presetId : s.presetId)) ?? s.presets[0];
     if (!targetPreset) return;
 
     if (!notifPermRequested) {
@@ -591,10 +1013,31 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     }
 
     discardedBackup = null;
-    const nowMs = Date.now();
-    const nowUtc = Math.floor(nowMs / 1000);
-    const plannedSec = targetPreset.mode === "pomodoro" ? targetPreset.focusSec : null;
+    pendingFeel = null;
+
+    let nextRoundIndex = presetChanged ? 1 : s.roundIndex;
+    let nextCycleGroupId = presetChanged ? null : s.cycleGroupId;
+    const nextRoundsBeforeLong = presetChanged ? targetPreset.roundsBeforeLong : s.roundsBeforeLong;
     const nextTaskId = taskId !== undefined ? taskId : s.activeTaskId;
+    const taskChanged = nextTaskId !== s.activeTaskId;
+    let nextOverrides =
+      presetChanged || taskChanged
+        ? new Map<string, Classification>()
+        : new Map(s.sessionOverrides);
+
+    if (targetPreset.mode === "pomodoro") {
+      if (!nextCycleGroupId) {
+        nextCycleGroupId = generateId();
+        nextRoundIndex = 1;
+        nextOverrides = new Map();
+      }
+    } else {
+      nextCycleGroupId = null;
+      nextRoundIndex = 1;
+      nextOverrides = new Map();
+    }
+
+    const plannedSec = targetPreset.mode === "pomodoro" ? targetPreset.focusSec : null;
 
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     set({
@@ -603,9 +1046,9 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       sessionId: generateId(),
       kind: "focus",
       presetId: targetPreset.id,
-      cycleGroupId: targetPreset.mode === "pomodoro" ? generateId() : null,
-      roundIndex: 1,
-      roundsBeforeLong: targetPreset.roundsBeforeLong,
+      cycleGroupId: nextCycleGroupId,
+      roundIndex: nextRoundIndex,
+      roundsBeforeLong: nextRoundsBeforeLong,
       activeTaskId: nextTaskId,
       plannedSec,
       accumulatedActiveSec: 0,
@@ -615,16 +1058,27 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       runStartMs: nowMs,
       pauseStartMs: null,
       sessionStartedUtc: nowUtc,
+      segments: [],
+      currentSegmentStartUtc: nowUtc,
+      currentSegmentType: "active",
+      currentSegmentTaskId: nextTaskId,
       activities: [],
       currentActivity: null,
-      sessionOverrides: new Map(),
+      sessionOverrides: nextOverrides,
       elapsedSec: 0,
       remainingSec: plannedSec,
       overtimeSec: 0,
       feelPromptUntilUtc: null,
+      lastFinishedSessionId: null,
+      breakComplete: false,
     });
+    persistCheckpointFromState(get(), nowMs);
     pushTimerNotification(get(), nowMs);
     get().refreshActivity();
+
+    if (pendingCommit) {
+      void commitSessionAsync(pendingCommit);
+    }
   },
 
   pauseTimer: () => {
@@ -633,8 +1087,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       return;
     }
     const nowMs = Date.now();
+    const nowUtc = Math.floor(nowMs / 1000);
     const { activeSec, overtimeSec, elapsedSec, remainingSec } = computeDisplayCounters(s, nowMs);
     const nextActivities = buildLiveActivities(s.activities, s.currentActivity, nowMs);
+    const closedSegs = closeSegmentToList(s, nowUtc);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     set({
       prePausePhase: s.phase,
@@ -643,12 +1099,17 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       accumulatedOvertimeSec: overtimeSec,
       pauseCount: s.pauseCount + 1,
       pauseStartMs: nowMs,
+      segments: closedSegs,
+      currentSegmentStartUtc: nowUtc,
+      currentSegmentType: "paused",
+      currentSegmentTaskId: null,
       activities: nextActivities,
       currentActivity: null,
       elapsedSec,
       remainingSec,
       overtimeSec,
     });
+    persistCheckpointFromState(get(), nowMs);
     pushTimerNotification(get(), nowMs);
   },
 
@@ -656,10 +1117,12 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     const s = get();
     if (s.phase !== "paused") return;
     const nowMs = Date.now();
+    const nowUtc = Math.floor(nowMs / 1000);
     const pausedDelta = s.pauseStartMs
       ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
       : 0;
     const resumePhase = s.prePausePhase ?? "runningFocus";
+    const closedSegs = closeSegmentToList(s, nowUtc);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     set({
       phase: resumePhase,
@@ -667,7 +1130,12 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       accumulatedPausedSec: s.accumulatedPausedSec + pausedDelta,
       pauseStartMs: null,
       runStartMs: nowMs,
+      segments: closedSegs,
+      currentSegmentStartUtc: nowUtc,
+      currentSegmentType: resumePhase === "overtimeFocus" ? "overtime" : "active",
+      currentSegmentTaskId: s.kind === "focus" ? s.activeTaskId : null,
     });
+    persistCheckpointFromState(get(), nowMs);
     pushTimerNotification(get(), nowMs);
   },
 
@@ -692,20 +1160,26 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     const snapCycleGroupId = s.cycleGroupId;
     const snapRoundIndex = s.roundIndex;
     const snapPlannedSec = s.plannedSec;
-    const snapPausedSec = s.accumulatedPausedSec;
+    const pausedDelta =
+      s.phase === "paused" && s.pauseStartMs
+        ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
+        : 0;
+    const snapPausedSec = s.accumulatedPausedSec + pausedDelta;
     const snapPauseCount = s.pauseCount;
     const snapStartedUtc = s.sessionStartedUtc;
     const snapTaskId = s.activeTaskId;
     const snapRules = s.rules;
     const snapOverrides = new Map(s.sessionOverrides);
     const snapTracking = s.settings.appTrackingEnabled;
+    const snapSegments = closeSegmentToList(s, nowUtc);
     const fallbackActivities = buildLiveActivities(s.activities, s.currentActivity, nowMs);
 
     discardedBackup = null;
     const idlePlanned = preset && preset.mode === "pomodoro" ? preset.focusSec : null;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
-    const finishedId = snapKind === "focus" && totalWork >= 60 ? snapSessionId : null;
+    const shouldPersist = snapKind === "focus" ? totalWork >= 15 : activeSec >= 5;
+    const finishedId = snapKind === "focus" && totalWork >= 120 ? snapSessionId : null;
 
     set({
       phase: "idle",
@@ -720,6 +1194,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       accumulatedPausedSec: 0,
       pauseCount: 0,
       pauseStartMs: null,
+      segments: [],
+      currentSegmentStartUtc: 0,
+      currentSegmentType: "active",
+      currentSegmentTaskId: null,
       activities: [],
       currentActivity: null,
       sessionOverrides: new Map(),
@@ -727,82 +1205,53 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       remainingSec: idlePlanned,
       overtimeSec: 0,
       lastFinishedSessionId: finishedId,
-      feelPromptUntilUtc: finishedId ? nowUtc + 12 : null,
+      feelPromptUntilUtc: finishedId ? nowUtc + 10 : null,
+      breakComplete: false,
     });
     pushTimerNotification(get(), nowMs);
 
-    const finalizeCommit = async () => {
-      if (totalWork < 10) {
-        get().refreshData();
-        return;
-      }
-      let finalActivities = fallbackActivities;
-      if (snapTracking && snapKind === "focus" && snapStartedUtc > 0) {
-        try {
-          const cachedPkgs = Array.from(getCachedIconMap().keys());
-          const intervals = await locusNative.queryUsageIntervals(
-            snapStartedUtc * 1000,
-            nowMs,
-            cachedPkgs,
-          );
-          if (intervals.length > 0) {
-            finalActivities = intervals.map((item) => {
-              const pkg = item.packageName.toLowerCase();
-              if (item.iconBase64) {
-                cacheAppIcon(pkg, `data:image/png;base64,${item.iconBase64}`);
-              }
-              const classified = classifyApp(snapRules, pkg, item.appName);
-              const ovKey = `${pkg}::${classified.appName}`;
-              return {
-                appExe: pkg,
-                appName: classified.appName,
-                classification: snapOverrides.get(ovKey) ?? classified.classification,
-                startedAtUtc: item.startedAtUtc,
-                durationSec: item.durationSec,
-              };
-            });
-          }
-        } catch {
-          // keep fallbackActivities
-        }
-      }
-      const outcome =
-        overtimeSec > 0
-          ? "extended"
-          : snapPlannedSec != null && activeSec >= snapPlannedSec
-            ? "completed"
-            : snapPlannedSec == null
-              ? "completed"
-              : "abandoned";
-      commitSession({
-        id: snapSessionId,
-        kind: snapKind,
-        mode: preset?.mode ?? "pomodoro",
-        presetId: snapPresetId,
-        cycleGroupId: snapCycleGroupId,
-        roundIndex: preset?.mode === "pomodoro" ? snapRoundIndex : null,
-        plannedSec: snapPlannedSec,
-        activeSec,
-        overtimeSec,
-        pausedSec: snapPausedSec,
-        pauseCount: snapPauseCount,
-        outcome,
-        startedAtUtc: snapStartedUtc,
-        endedAtUtc: nowUtc,
-        taskId: snapKind === "focus" ? snapTaskId : null,
-        activities: finalActivities,
-      });
+    if (!shouldPersist) {
+      clearCheckpoint();
       get().refreshData();
-    };
+      return;
+    }
 
-    void finalizeCommit();
+    void commitSessionAsync({
+      id: snapSessionId,
+      kind: snapKind,
+      mode: preset?.mode ?? "pomodoro",
+      presetId: snapPresetId,
+      cycleGroupId: snapCycleGroupId,
+      roundIndex: preset?.mode === "pomodoro" ? snapRoundIndex : null,
+      plannedSec: snapPlannedSec,
+      activeSec,
+      overtimeSec,
+      pausedSec: snapPausedSec,
+      pauseCount: snapPauseCount,
+      outcome: computeSessionOutcome(activeSec, overtimeSec, snapPlannedSec),
+      startedAtUtc: snapStartedUtc,
+      endedAtUtc: nowUtc,
+      nowMs,
+      taskId: snapKind === "focus" ? snapTaskId : null,
+      segments: snapSegments,
+      fallbackActivities,
+      rules: snapRules,
+      overrides: snapOverrides,
+      trackingEnabled: snapTracking,
+      onDone: () => get().refreshData(),
+    });
   },
 
   discardSession: () => {
     const s = get();
     if (s.phase === "idle" || !s.sessionId) return;
     const nowMs = Date.now();
+    const nowUtc = Math.floor(nowMs / 1000);
     const { activeSec, overtimeSec } = computeDisplayCounters(s, nowMs);
+    const pausedDelta =
+      s.phase === "paused" && s.pauseStartMs
+        ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
+        : 0;
     const label = s.kind === "focus" ? "focus session" : "break";
 
     discardedBackup = {
@@ -817,12 +1266,15 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       plannedSec: s.plannedSec,
       accumulatedActiveSec: activeSec,
       accumulatedOvertimeSec: overtimeSec,
-      accumulatedPausedSec: s.accumulatedPausedSec,
+      accumulatedPausedSec: s.accumulatedPausedSec + pausedDelta,
       pauseCount: s.pauseCount,
       sessionStartedUtc: s.sessionStartedUtc,
+      segments: closeSegmentToList(s, nowUtc),
       activities: buildLiveActivities(s.activities, s.currentActivity, nowMs),
       sessionOverrides: Array.from(s.sessionOverrides.entries()),
     };
+
+    clearCheckpoint();
 
     const preset = s.presets.find((p) => p.id === s.presetId);
     const idlePlanned = preset && preset.mode === "pomodoro" ? preset.focusSec : null;
@@ -838,6 +1290,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       accumulatedPausedSec: 0,
       pauseCount: 0,
       pauseStartMs: null,
+      segments: [],
+      currentSegmentStartUtc: 0,
+      currentSegmentType: "active",
+      currentSegmentTaskId: null,
       activities: [],
       currentActivity: null,
       sessionOverrides: new Map(),
@@ -845,6 +1301,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       remainingSec: idlePlanned,
       overtimeSec: 0,
       feelPromptUntilUtc: null,
+      lastFinishedSessionId: null,
+      breakComplete: false,
     });
     pushTimerNotification(get(), nowMs);
     get().refreshActivity();
@@ -861,6 +1319,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     if (!b || get().phase !== "idle") return;
     discardedBackup = null;
     const nowMs = Date.now();
+    const nowUtc = Math.floor(nowMs / 1000);
     set({
       phase: b.phase,
       prePausePhase: b.prePausePhase,
@@ -878,9 +1337,20 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       sessionStartedUtc: b.sessionStartedUtc,
       runStartMs: nowMs,
       pauseStartMs: b.phase === "paused" ? nowMs : null,
+      segments: b.segments,
+      currentSegmentStartUtc: nowUtc,
+      currentSegmentType:
+        b.phase === "paused"
+          ? "paused"
+          : b.phase === "overtimeFocus"
+            ? "overtime"
+            : "active",
+      currentSegmentTaskId:
+        b.phase === "paused" || b.kind !== "focus" ? null : b.activeTaskId,
       activities: b.activities,
       currentActivity: null,
       sessionOverrides: new Map(b.sessionOverrides),
+      breakComplete: false,
     });
     const counters = computeDisplayCounters(get(), nowMs);
     set({
@@ -888,6 +1358,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       remainingSec: counters.remainingSec,
       overtimeSec: counters.overtimeSec,
     });
+    persistCheckpointFromState(get(), nowMs);
     pushTimerNotification(get(), nowMs);
     get().refreshActivity();
     useToastStore.getState().show("Restored session", { durationMs: 2000 });
@@ -899,35 +1370,40 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     const nowMs = Date.now();
     const nowUtc = Math.floor(nowMs / 1000);
     const { activeSec, overtimeSec } = computeDisplayCounters(s, nowMs);
+    const totalWork = activeSec + overtimeSec;
     const preset = s.presets.find((p) => p.id === s.presetId);
-    const finalActivities = buildLiveActivities(s.activities, s.currentActivity, nowMs);
+    const pausedDelta =
+      s.phase === "paused" && s.pauseStartMs
+        ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
+        : 0;
+    const snapSessionId = s.sessionId;
+    const snapKind = s.kind;
+    const snapPresetId = s.presetId;
+    const snapCycleGroupId = s.cycleGroupId;
+    const snapRoundIndex = s.roundIndex;
+    const snapPlannedSec = s.plannedSec;
+    const snapPausedSec = s.accumulatedPausedSec + pausedDelta;
+    const snapPauseCount = s.pauseCount;
+    const snapStartedUtc = s.sessionStartedUtc;
+    const snapTaskId = s.activeTaskId;
+    const snapRules = s.rules;
+    const snapOverrides = new Map(s.sessionOverrides);
+    const snapTracking = s.settings.appTrackingEnabled;
+    const snapSegments = closeSegmentToList(s, nowUtc);
+    const fallbackActivities = buildLiveActivities(s.activities, s.currentActivity, nowMs);
 
-    if (activeSec + overtimeSec >= 10) {
-      commitSession({
-        id: s.sessionId,
-        kind: "focus",
-        mode: preset?.mode ?? "pomodoro",
-        presetId: s.presetId,
-        cycleGroupId: s.cycleGroupId,
-        roundIndex: s.roundIndex,
-        plannedSec: s.plannedSec,
-        activeSec,
-        overtimeSec,
-        pausedSec: s.accumulatedPausedSec,
-        pauseCount: s.pauseCount,
-        outcome: overtimeSec > 0 ? "extended" : "completed",
-        startedAtUtc: s.sessionStartedUtc,
-        endedAtUtc: nowUtc,
-        taskId: s.activeTaskId,
-        activities: finalActivities,
-      });
-    }
+    discardedBackup = null;
+    pendingFeel = null;
+
+    const shouldPersist = totalWork >= 15;
+    const finishedId = snapKind === "focus" && totalWork >= 120 ? snapSessionId : null;
 
     const isLong = s.roundIndex >= s.roundsBeforeLong;
     const breakKind: SessionKind = isLong ? "long_break" : "short_break";
-    const breakSec = isLong
-      ? (preset?.longBreakSec ?? 900)
-      : (preset?.shortBreakSec ?? 300);
+    const breakSec = Math.max(
+      60,
+      isLong ? (preset?.longBreakSec ?? 900) : (preset?.shortBreakSec ?? 300),
+    );
 
     set({
       phase: "runningBreak",
@@ -942,14 +1418,55 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       runStartMs: nowMs,
       pauseStartMs: null,
       sessionStartedUtc: nowUtc,
+      segments: [],
+      currentSegmentStartUtc: nowUtc,
+      currentSegmentType: "active",
+      currentSegmentTaskId: null,
       activities: [],
       currentActivity: null,
       elapsedSec: 0,
       remainingSec: breakSec,
       overtimeSec: 0,
+      breakComplete: false,
+      lastFinishedSessionId: finishedId,
+      feelPromptUntilUtc: finishedId ? nowUtc + 10 : null,
     });
+    persistCheckpointFromState(get(), nowMs);
     pushTimerNotification(get(), nowMs);
-    get().refreshData();
+
+    if (shouldPersist) {
+      void commitSessionAsync({
+        id: snapSessionId,
+        kind: snapKind,
+        mode: preset?.mode ?? "pomodoro",
+        presetId: snapPresetId,
+        cycleGroupId: snapCycleGroupId,
+        roundIndex: preset?.mode === "pomodoro" ? snapRoundIndex : null,
+        plannedSec: snapPlannedSec,
+        activeSec,
+        overtimeSec,
+        pausedSec: snapPausedSec,
+        pauseCount: snapPauseCount,
+        outcome: computeSessionOutcome(activeSec, overtimeSec, snapPlannedSec),
+        startedAtUtc: snapStartedUtc,
+        endedAtUtc: nowUtc,
+        nowMs,
+        taskId: snapKind === "focus" ? snapTaskId : null,
+        segments: snapSegments,
+        fallbackActivities,
+        rules: snapRules,
+        overrides: snapOverrides,
+        trackingEnabled: snapTracking,
+        onDone: () => {
+          if (get().phase !== "idle") {
+            persistCheckpointFromState(get(), Date.now());
+          }
+          get().refreshData();
+        },
+      });
+    } else {
+      get().refreshData();
+    }
   },
 
   skipBreak: () => {
@@ -957,15 +1474,53 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     const nowMs = Date.now();
     const nowUtc = Math.floor(nowMs / 1000);
     const preset = s.presets.find((p) => p.id === s.presetId);
+
+    if (s.kind !== "focus" && s.phase !== "idle" && s.sessionId) {
+      const { activeSec } = computeDisplayCounters(s, nowMs);
+      const pausedDelta =
+        s.phase === "paused" && s.pauseStartMs
+          ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
+          : 0;
+      commitSession({
+        id: s.sessionId,
+        kind: s.kind,
+        mode: preset?.mode ?? "pomodoro",
+        presetId: s.presetId,
+        cycleGroupId: s.cycleGroupId,
+        roundIndex: preset?.mode === "pomodoro" ? s.roundIndex : null,
+        plannedSec: s.plannedSec,
+        activeSec,
+        overtimeSec: 0,
+        pausedSec: s.accumulatedPausedSec + pausedDelta,
+        pauseCount: s.pauseCount,
+        outcome: "skipped",
+        startedAtUtc: s.sessionStartedUtc,
+        endedAtUtc: nowUtc,
+        taskId: null,
+        activities: [],
+        segments: closeSegmentToList(s, nowUtc),
+      });
+    }
+
+    discardedBackup = null;
+    pendingFeel = null;
+
     const nextRound = s.roundIndex >= s.roundsBeforeLong ? 1 : s.roundIndex + 1;
-    const focusSec = preset?.focusSec ?? 1500;
+    const isPomodoro = (preset?.mode ?? "pomodoro") === "pomodoro";
+    const nextCycleGroupId = isPomodoro
+      ? nextRound === 1 || !s.cycleGroupId
+        ? generateId()
+        : s.cycleGroupId
+      : null;
+    const focusSec = isPomodoro ? (preset?.focusSec ?? 1500) : null;
 
     set({
       phase: "runningFocus",
       prePausePhase: null,
       sessionId: generateId(),
       kind: "focus",
-      roundIndex: nextRound,
+      cycleGroupId: nextCycleGroupId,
+      roundIndex: isPomodoro ? nextRound : 1,
       plannedSec: focusSec,
       accumulatedActiveSec: 0,
       accumulatedOvertimeSec: 0,
@@ -974,19 +1529,34 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       runStartMs: nowMs,
       pauseStartMs: null,
       sessionStartedUtc: nowUtc,
+      segments: [],
+      currentSegmentStartUtc: nowUtc,
+      currentSegmentType: "active",
+      currentSegmentTaskId: s.activeTaskId,
       activities: [],
       currentActivity: null,
       sessionOverrides: nextRound === 1 ? new Map() : s.sessionOverrides,
       elapsedSec: 0,
       remainingSec: focusSec,
       overtimeSec: 0,
+      breakComplete: false,
+      feelPromptUntilUtc: null,
+      lastFinishedSessionId: null,
     });
+    persistCheckpointFromState(get(), nowMs);
     pushTimerNotification(get(), nowMs);
     get().refreshData();
   },
 
+  dismissBreakComplete: () => {
+    if (get().breakComplete) {
+      set({ breakComplete: false });
+    }
+  },
+
   selectPreset: (presetId) => {
     const s = get();
+    if (presetId === s.presetId) return;
     const p = s.presets.find((x) => x.id === presetId);
     if (!p) return;
     if (s.phase !== "idle") return;
@@ -995,26 +1565,69 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       presetId: p.id,
       roundsBeforeLong: p.roundsBeforeLong,
       roundIndex: 1,
+      cycleGroupId: null,
+      sessionOverrides: new Map(),
+      breakComplete: false,
       plannedSec,
       remainingSec: plannedSec,
       elapsedSec: 0,
+      overtimeSec: 0,
     });
   },
 
   setRounds: (rounds) => {
     const clamped = Math.max(2, Math.min(12, Math.floor(rounds)));
-    set({ roundsBeforeLong: clamped });
-    pushTimerNotification(get(), Date.now());
+    const s = get();
+    const nextRoundIndex = s.roundIndex > clamped ? clamped : s.roundIndex;
+    set({ roundsBeforeLong: clamped, roundIndex: nextRoundIndex });
+    const next = get();
+    const nowMs = Date.now();
+    if (next.phase !== "idle") {
+      persistCheckpointFromState(next, nowMs);
+    }
+    pushTimerNotification(next, nowMs);
   },
 
   setActiveTask: (taskId) => {
-    set({ activeTaskId: taskId });
-    pushTimerNotification(get(), Date.now());
+    const s = get();
+    const nowMs = Date.now();
+    const nowUtc = Math.floor(nowMs / 1000);
+    const changed = taskId !== s.activeTaskId;
+
+    let nextSegments = s.segments;
+    let nextSegStart = s.currentSegmentStartUtc;
+    let nextSegType = s.currentSegmentType;
+    let nextSegTaskId = s.currentSegmentTaskId;
+
+    if (changed && (s.phase === "runningFocus" || s.phase === "overtimeFocus")) {
+      nextSegments = closeSegmentToList(s, nowUtc);
+      nextSegStart = nowUtc;
+      nextSegType = s.phase === "overtimeFocus" ? "overtime" : "active";
+      nextSegTaskId = taskId;
+    }
+
+    set({
+      activeTaskId: taskId,
+      sessionOverrides: changed ? new Map() : s.sessionOverrides,
+      segments: nextSegments,
+      currentSegmentStartUtc: nextSegStart,
+      currentSegmentType: nextSegType,
+      currentSegmentTaskId: nextSegTaskId,
+    });
+    const next = get();
+    if (changed && next.phase !== "idle") {
+      persistCheckpointFromState(next, nowMs);
+    }
+    if (changed) {
+      next.refreshActivity();
+    }
+    pushTimerNotification(next, nowMs);
   },
 
   submitFeel: (feel) => {
     const sid = get().lastFinishedSessionId;
     if (!sid) return;
+    pendingFeel = { sessionId: sid, feel };
     setSessionSubjectiveFeel(sid, feel);
     set({ feelPromptUntilUtc: null });
     get().refreshData();
@@ -1133,6 +1746,9 @@ export const useLocusStore = create<LocusState>((set, get) => ({
             : s.currentActivity;
         return { sessionOverrides: nextOverrides, activities, currentActivity };
       });
+    }
+    if (get().phase !== "idle") {
+      persistCheckpointFromState(get(), Date.now());
     }
     get().refreshActivity();
   },

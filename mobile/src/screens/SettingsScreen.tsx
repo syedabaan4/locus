@@ -15,9 +15,10 @@ import { spacingToUnitParts, unitPartsToSec } from "@/format";
 import { cn } from "@/lib/utils";
 import { locusNative } from "@/native/locusNative";
 import { useShallow } from "zustand/react/shallow";
+import { Uniwind } from "uniwind";
 import { useLocusStore } from "@/store/useLocusStore";
 import { useToastStore } from "@/store/useToastStore";
-import type { AndroidPermissionsStatus, AppRule, ReminderMode } from "@/types";
+import type { AndroidPermissionsStatus, AppRule, ReminderMode, ThemeMode } from "@/types";
 
 const RULES_PAGE = 25;
 
@@ -101,6 +102,48 @@ export function SettingsScreen() {
           </List>
         </View>
       )}
+
+      <View>
+        <SectionLabel>General</SectionLabel>
+        <List>
+          <View className="gap-3 px-4 py-3.5">
+            <View className="gap-0.5">
+              <Text className="text-[15px]">Appearance</Text>
+              <Text className="text-[13px] leading-5 text-muted-foreground">Theme for the app.</Text>
+            </View>
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              value={settings.theme}
+              onValueChange={(v) => {
+                if (v === "system" || v === "dark" || v === "light") {
+                  Uniwind.setTheme(v);
+                  updateSettings({ theme: v as ThemeMode });
+                }
+              }}
+            >
+              {(
+                [
+                  ["system", "System"],
+                  ["dark", "Dark"],
+                  ["light", "Light"],
+                ] as const
+              ).map(([m, label], i) => (
+                <ToggleGroupItem
+                  key={m}
+                  value={m}
+                  isFirst={i === 0}
+                  isLast={i === 2}
+                  className={cn("flex-1 shrink", i > 0 && "border-l-0")}
+                >
+                  <Text>{label}</Text>
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </View>
+        </List>
+      </View>
 
       <View>
         <SectionLabel>Focus</SectionLabel>
@@ -284,7 +327,7 @@ export function SettingsScreen() {
         <SectionLabel>About</SectionLabel>
         <List>
           <SettingRow title="Locus for Android" description="All data stays on this device.">
-            <Text className="text-[13px] text-muted-foreground tabular-nums">v0.2.0</Text>
+            <Text className="text-[13px] text-muted-foreground tabular-nums">v0.2.1</Text>
           </SettingRow>
         </List>
       </View>

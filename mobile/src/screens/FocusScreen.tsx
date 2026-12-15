@@ -61,6 +61,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
     todayFocusSecCached,
     lastFinishedSessionId,
     feelPromptUntilUtc,
+    breakComplete,
     todayActivity,
     sessionActivity,
     startFocus,
@@ -69,6 +70,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
     discardSession,
     startBreakNow,
     skipBreak,
+    dismissBreakComplete,
     selectPreset,
     setRounds,
     setActiveTask,
@@ -78,7 +80,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
     reclassifyApp,
     updateSettings,
   } = useLocusStore(
-    useShallow((s) => ({ presets: s.presets, tasks: s.tasks, settings: s.settings, phase: s.phase, kind: s.kind, presetId: s.presetId, roundIndex: s.roundIndex, roundsBeforeLong: s.roundsBeforeLong, activeTaskId: s.activeTaskId, plannedSec: s.plannedSec, elapsedSec: s.elapsedSec, remainingSec: s.remainingSec, overtimeSec: s.overtimeSec, todayFocusSecCached: s.todayFocusSecCached, lastFinishedSessionId: s.lastFinishedSessionId, feelPromptUntilUtc: s.feelPromptUntilUtc, todayActivity: s.todayActivity, sessionActivity: s.sessionActivity, startFocus: s.startFocus, togglePause: s.togglePause, stopTimer: s.stopTimer, discardSession: s.discardSession, startBreakNow: s.startBreakNow, skipBreak: s.skipBreak, selectPreset: s.selectPreset, setRounds: s.setRounds, setActiveTask: s.setActiveTask, submitFeel: s.submitFeel, saveCustomPreset: s.saveCustomPreset, removeCustomPreset: s.removeCustomPreset, reclassifyApp: s.reclassifyApp, updateSettings: s.updateSettings })),
+    useShallow((s) => ({ presets: s.presets, tasks: s.tasks, settings: s.settings, phase: s.phase, kind: s.kind, presetId: s.presetId, roundIndex: s.roundIndex, roundsBeforeLong: s.roundsBeforeLong, activeTaskId: s.activeTaskId, plannedSec: s.plannedSec, elapsedSec: s.elapsedSec, remainingSec: s.remainingSec, overtimeSec: s.overtimeSec, todayFocusSecCached: s.todayFocusSecCached, lastFinishedSessionId: s.lastFinishedSessionId, feelPromptUntilUtc: s.feelPromptUntilUtc, breakComplete: s.breakComplete, todayActivity: s.todayActivity, sessionActivity: s.sessionActivity, startFocus: s.startFocus, togglePause: s.togglePause, stopTimer: s.stopTimer, discardSession: s.discardSession, startBreakNow: s.startBreakNow, skipBreak: s.skipBreak, dismissBreakComplete: s.dismissBreakComplete, selectPreset: s.selectPreset, setRounds: s.setRounds, setActiveTask: s.setActiveTask, submitFeel: s.submitFeel, saveCustomPreset: s.saveCustomPreset, removeCustomPreset: s.removeCustomPreset, reclassifyApp: s.reclassifyApp, updateSettings: s.updateSettings })),
   );
   const { width } = useWindowDimensions();
 
@@ -96,6 +98,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
   const openTasks = useMemo(() => tasks.filter((t) => t.status === "today" || t.status === "backlog"), [tasks]);
 
   const isIdle = phase === "idle";
+  const isBreakDone = isIdle && breakComplete;
   const isOvertime = phase === "overtimeFocus";
   const isPaused = phase === "paused";
   const isBreak = phase === "runningBreak" || (kind !== "focus" && isPaused);
@@ -125,14 +128,20 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
         : "Short break"
       : isPaused
         ? "Paused"
-        : liveTodayFocus > 0
-          ? `${formatDuration(liveTodayFocus)} today`
-          : "";
+        : isBreakDone
+          ? "Break complete"
+          : liveTodayFocus > 0
+            ? `${formatDuration(liveTodayFocus)} today`
+            : "";
 
-  const roundProgress = isIdle || isBreak || !plannedSec ? 0 : Math.min(1, elapsedSec / Math.max(1, plannedSec));
+  const roundProgress = isBreak
+    ? 1
+    : isIdle || !plannedSec
+      ? 0
+      : Math.min(1, elapsedSec / Math.max(1, plannedSec));
   const nowUtc = useNowSec(5_000);
   const showFeel =
-    feelPromptUntilUtc != null && nowUtc <= feelPromptUntilUtc && lastFinishedSessionId != null;
+    !isBreakDone && feelPromptUntilUtc != null && nowUtc <= feelPromptUntilUtc && lastFinishedSessionId != null;
 
   const showingSession = isFocusSession && activityScope === "session";
   const shownActivity = showingSession ? sessionActivity : todayActivity;
@@ -176,7 +185,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           <Text className="text-[15px] font-medium">{preset?.mode === "free" ? "Flow" : (preset?.name ?? "Classic 25 / 5")}</Text>
           {isIdle && <Icon as={ChevronDown} className="size-4 text-muted-foreground" />}
         </Button>
-        {preset?.mode === "pomodoro" && !isIdle && (
+        {preset?.mode === "pomodoro" && (!isIdle || roundIndex > 1) && (
           <Text className="text-[13px] text-muted-foreground tabular-nums">
             Round {Math.min(roundIndex, roundsBeforeLong)} of {roundsBeforeLong}
           </Text>
@@ -217,8 +226,8 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
               <>
                 {isOvertime ? (
                   <Button className="rounded-full bg-overtime px-3.5 active:bg-overtime/85" onPress={startBreakNow}>
-                    <Icon as={Coffee} className="size-4 text-black" />
-                    <Text className="text-black">Start break</Text>
+                    <Icon as={Coffee} className="size-4 text-white dark:text-black" />
+                    <Text className="text-white dark:text-black">Start break</Text>
                   </Button>
                 ) : isBreak && !isPaused ? (
                   <Button variant="secondary" className="rounded-full px-3.5" onPress={skipBreak}>
@@ -244,7 +253,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
                   size={compactControls ? "icon" : "icon-lg"}
                   variant="secondary"
                   className="rounded-full"
-                  accessibilityLabel="Stop and save session"
+                  accessibilityLabel={isFree ? "Stop and save session" : isBreak ? "End cycle" : "End cycle and save session"}
                   onPress={stopTimer}
                 >
                   <Icon as={Square} className="size-3.5" fill="currentColor" />
@@ -276,7 +285,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
                         "h-full rounded-full",
                         n === roundIndex && isOvertime
                           ? "bg-overtime"
-                          : n === roundIndex && !isIdle
+                          : n === roundIndex && !isIdle && !isBreak
                             ? "bg-focus"
                             : "bg-foreground/70",
                       )}
@@ -324,6 +333,35 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           {meta ? <Text className="text-[13px] text-muted-foreground tabular-nums">{meta}</Text> : null}
         </View>
       </View>
+
+      {/* Break complete */}
+      {isBreakDone && (
+        <Animated.View
+          entering={FadeIn.duration(200)}
+          exiting={FadeOut.duration(140)}
+          className="mb-5 gap-3 rounded-xl border border-border bg-card p-4"
+        >
+          <View className="flex-row items-center gap-2.5">
+            <View className="size-2 shrink-0 rounded-full bg-break" />
+            <View className="min-w-0 flex-1">
+              <Text className="text-sm font-medium">Break complete</Text>
+              <Text className="text-xs text-muted-foreground">
+                {preset?.mode === "pomodoro" && roundIndex > 1
+                  ? `Ready for Round ${roundIndex} of ${roundsBeforeLong}.`
+                  : "Ready for your next focus round."}
+              </Text>
+            </View>
+          </View>
+          <View className="flex-row justify-end gap-2">
+            <Button size="sm" variant="ghost" onPress={dismissBreakComplete}>
+              <Text className="text-muted-foreground">Dismiss</Text>
+            </Button>
+            <Button size="sm" onPress={() => startFocus()}>
+              <Text>{preset?.mode === "pomodoro" && roundIndex > 1 ? `Round ${roundIndex}` : "Start"}</Text>
+            </Button>
+          </View>
+        </Animated.View>
+      )}
 
       {/* Feel prompt */}
       {showFeel && (

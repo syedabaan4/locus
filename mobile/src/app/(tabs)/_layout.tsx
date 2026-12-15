@@ -1,15 +1,16 @@
 import { Tabs } from "expo-router/js-tabs";
 import { TabBar } from "@/components/locus/tab-bar";
-import { COLORS } from "@/theme";
+import { useThemeColors } from "@/theme";
 
 export default function TabsLayout() {
+  const colors = useThemeColors();
   return (
     <Tabs
       tabBar={(props) => <TabBar {...props} />}
       screenOptions={{
         headerShown: false,
         animation: "fade",
-        sceneStyle: { backgroundColor: COLORS.background },
+        sceneStyle: { backgroundColor: colors.background },
       }}
     >
       <Tabs.Screen name="index" options={{ title: "Focus" }} />

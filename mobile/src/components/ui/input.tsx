@@ -1,11 +1,12 @@
 import { cn } from "@/lib/utils";
 import { useState } from "react";
 import { TextInput } from "react-native";
-import { COLORS } from "@/theme";
+import { useThemeColors } from "@/theme";
 
 // React Native Reusables input with the desktop focus treatment (border-ring on focus).
 function Input({ className, onFocus, onBlur, ...props }: React.ComponentProps<typeof TextInput> & React.RefAttributes<TextInput>) {
   const [focused, setFocused] = useState(false);
+  const colors = useThemeColors();
   return (
     <TextInput
       className={cn(
@@ -15,9 +16,9 @@ function Input({ className, onFocus, onBlur, ...props }: React.ComponentProps<ty
         className,
       )}
       textAlignVertical="center"
-      placeholderTextColor={COLORS.mutedForeground}
-      selectionColor={COLORS.foreground}
-      cursorColor={COLORS.foreground}
+      placeholderTextColor={colors.mutedForeground}
+      selectionColor={colors.foreground}
+      cursorColor={colors.foreground}
       onFocus={(e) => {
         setFocused(true);
         onFocus?.(e);

@@ -24,7 +24,7 @@ function Switch({ className, ...props }: React.ComponentProps<typeof SwitchPrimi
     >
       <Animated.View style={thumb}>
         <SwitchPrimitives.Thumb
-          className={cn("size-[21px] rounded-full", props.checked ? "bg-primary-foreground" : "bg-foreground")}
+          className={cn("size-[21px] rounded-full", props.checked ? "bg-primary-foreground" : "bg-card dark:bg-foreground")}
         />
       </Animated.View>
     </SwitchPrimitives.Root>

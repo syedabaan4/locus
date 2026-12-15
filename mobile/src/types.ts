@@ -10,6 +10,7 @@ export type TimerMode = "pomodoro" | "free";
 export type TaskStatus = "today" | "backlog" | "done" | "archived";
 export type ReminderMode = "none" | "spaced" | "custom";
 export type Classification = "focused" | "neutral" | "distracting";
+export type ThemeMode = "system" | "dark" | "light";
 
 export interface Preset {
   id: string;
@@ -65,6 +66,7 @@ export interface AppSettings {
   defaultReminderOffsetsSec: number[];
   autoSortByDeadline: boolean;
   holdRemindersDuringFocus: boolean;
+  theme: ThemeMode;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -80,7 +82,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultReminderOffsetsSec: [3600, 900],
   autoSortByDeadline: false,
   holdRemindersDuringFocus: true,
+  theme: "dark",
 };
+
+export interface SessionSegmentRecord {
+  taskId: string | null;
+  segmentType: "active" | "paused" | "idle" | "overtime";
+  startedAtUtc: number;
+  endedAtUtc: number;
+  durationSec: number;
+}
 
 export interface ActivityEventRecord {
   appExe: string;

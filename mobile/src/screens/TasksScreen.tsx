@@ -40,6 +40,7 @@ import { useNowSec } from "@/lib/use-now";
 import { useShallow } from "zustand/react/shallow";
 import { useLocusStore } from "@/store/useLocusStore";
 import { useToastStore } from "@/store/useToastStore";
+import { useResolvedTheme } from "@/theme";
 import type { DeadlineDraft, ReminderMode, TaskItem } from "@/types";
 
 type Filter = "today" | "backlog" | "done";
@@ -412,6 +413,7 @@ function DeadlineSheet({
   onSave: (draft: DeadlineDraft) => void;
 }) {
   const [open, setOpen] = useState(true);
+  const resolvedTheme = useResolvedTheme();
   const [dueDate, setDueDate] = useState<Date>(() => {
     if (initial.dueAtUtc) return new Date(initial.dueAtUtc * 1000);
     const d = new Date(Date.now() + 3600_000);
@@ -519,7 +521,7 @@ function DeadlineSheet({
           <DateTimePicker
             value={dueDate}
             mode={pickerMode}
-            themeVariant="dark"
+            themeVariant={resolvedTheme}
             onChange={(_, selected) => {
               setPickerMode(null);
               if (!selected) return;

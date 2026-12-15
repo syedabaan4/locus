@@ -400,7 +400,7 @@ function Calendar({ ym, days }: { ym: string; days: MonthlyDayPoint[] }) {
                 <Text
                   className={cn(
                     "text-[11px] tabular-nums",
-                    ratio > 0.55 ? "font-medium text-black/80" : d.focusSec > 0 ? "text-foreground" : "text-muted-foreground",
+                    ratio > 0.55 ? "font-medium text-white dark:text-black/80" : d.focusSec > 0 ? "text-foreground" : "text-muted-foreground",
                   )}
                 >
                   {d.dayNum}

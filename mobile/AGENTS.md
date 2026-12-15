@@ -31,10 +31,10 @@ Run lint and typecheck before declaring any task done.
 
 ## Locus specifics
 
-Locus mobile mirrors the desktop app in the repo root (see `../AGENTS.md` for its UI conventions: dark-only, colour only for meaning, no glows, gradients, pulsing dots or decorative icons, sentence-case copy).
+Locus mobile mirrors the desktop app in the repo root (see `../AGENTS.md` for its UI conventions: colour only for meaning, no glows, gradients, pulsing dots or decorative icons, sentence-case copy). Unlike the desktop note, mobile supports system, dark, and light themes (dark by default).
 
 - **UI stack.** [React Native Reusables](https://reactnativereusables.com) (the shadcn port, built on `@rn-primitives`) styled with [Uniwind](https://uniwind.dev) (Tailwind v4). Add components from the Uniwind registry, `https://reactnativereusables.com/r/uniwind/<name>.json`, then move them into `src/components/ui/` and fix imports to `@/`.
-- **Tokens.** `global.css` holds the desktop's oklch tokens (`focus`, `break`, `overtime`, `distract`, …). `src/theme.ts` has hex copies for props that can't take a class (placeholder colours, native UI). Keep the two in step.
+- **Tokens & themes.** `global.css` defines the dark and light oklch tokens under `@layer theme { :root { @variant dark { ... } @variant light { ... } } }` (`focus`, `break`, `overtime`, `distract`, …) — both variants must define the exact same variable set for Uniwind. `src/theme.ts` provides `DARK_COLORS`, `LIGHT_COLORS`, `useThemeColors()`, and `useResolvedTheme()` for props that cannot take a `className` (placeholder colours, SVG fills, native UI). Keep the two in step.
 - **Shared pieces.** `src/components/locus/` (Screen, Sheet, StatGrid, List, Toaster, TabBar, RollingDigits, …). Bottom sheets stand in for the desktop's menus and dialogs; deletes show an Undo toast, never a confirm dialog.
 - **Routes.** `src/app/_layout.tsx` (startup, theme, toaster) and `src/app/(tabs)/` (Focus, Tasks, Insights, Settings). Screens live in `src/screens/`.
 - **Fonts.** Geist and Geist Mono are embedded by the `expo-font` plugin (families `Geist` and `GeistMono`, so `fontWeight` works). Changing them needs a native rebuild.

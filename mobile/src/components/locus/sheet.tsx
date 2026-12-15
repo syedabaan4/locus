@@ -52,7 +52,7 @@ export function Sheet({
   return (
     <Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
       <KeyboardAvoidingView behavior="padding" className="flex-1 justify-end">
-        <Animated.View style={backdrop} className="absolute inset-0 bg-black/60">
+        <Animated.View style={backdrop} className="absolute inset-0 bg-black/40 dark:bg-black/60">
           <Pressable className="flex-1" onPress={onClose} accessibilityLabel="Close" />
         </Animated.View>
         <Animated.View

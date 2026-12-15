@@ -1,42 +1,33 @@
 import "../../global.css";
 
 import { PortalHost } from "@rn-primitives/portal";
-import { DarkTheme, Stack, ThemeProvider } from "expo-router";
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from "expo-router";
 import * as NavigationBar from "expo-navigation-bar";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { AppState, Platform } from "react-native";
 import { Uniwind } from "uniwind";
 import { Toaster } from "@/components/locus/toaster";
 import { useLocusStore } from "@/store/useLocusStore";
-import { COLORS } from "@/theme";
+import { DARK_COLORS, useResolvedTheme, useThemeColors } from "@/theme";
 
-// The app is dark-only, like the desktop app
 Uniwind.setTheme("dark");
-void SystemUI.setBackgroundColorAsync(COLORS.background);
+void SystemUI.setBackgroundColorAsync(DARK_COLORS.background);
 if (Platform.OS === "android") void NavigationBar.setStyle?.("dark");
 SplashScreen.setOptions({ duration: 200, fade: true });
-
-const NAV_THEME = {
-  ...DarkTheme,
-  colors: {
-    ...DarkTheme.colors,
-    background: COLORS.background,
-    card: COLORS.sidebar,
-    border: COLORS.border,
-    text: COLORS.foreground,
-    primary: COLORS.primary,
-    notification: COLORS.focus,
-  },
-};
 
 export default function RootLayout() {
   const init = useLocusStore((s) => s.init);
   const tick = useLocusStore((s) => s.tick);
   const refreshActivity = useLocusStore((s) => s.refreshActivity);
   const syncUsageFromOs = useLocusStore((s) => s.syncUsageFromOs);
+  const ready = useLocusStore((s) => s.ready);
+  const themeMode = useLocusStore((s) => s.settings.theme);
+
+  const resolvedTheme = useResolvedTheme();
+  const colors = useThemeColors();
 
   useEffect(() => {
     init();
@@ -49,10 +40,37 @@ export default function RootLayout() {
     return () => sub.remove();
   }, [init, tick, refreshActivity, syncUsageFromOs]);
 
+  useEffect(() => {
+    if (ready) {
+      Uniwind.setTheme(themeMode);
+    }
+  }, [ready, themeMode]);
+
+  useEffect(() => {
+    void SystemUI.setBackgroundColorAsync(colors.background);
+    if (Platform.OS === "android") void NavigationBar.setStyle?.(resolvedTheme);
+  }, [resolvedTheme, colors.background]);
+
+  const navTheme = useMemo(() => {
+    const base = resolvedTheme === "light" ? DefaultTheme : DarkTheme;
+    return {
+      ...base,
+      colors: {
+        ...base.colors,
+        background: colors.background,
+        card: colors.sidebar,
+        border: colors.border,
+        text: colors.foreground,
+        primary: colors.primary,
+        notification: colors.focus,
+      },
+    };
+  }, [resolvedTheme, colors]);
+
   return (
-    <ThemeProvider value={NAV_THEME}>
-      <StatusBar style="light" />
-      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: COLORS.background } }} />
+    <ThemeProvider value={navTheme}>
+      <StatusBar style={resolvedTheme === "light" ? "dark" : "light"} />
+      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }} />
       <Toaster />
       <PortalHost />
     </ThemeProvider>

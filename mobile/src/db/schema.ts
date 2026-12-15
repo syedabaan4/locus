@@ -56,6 +56,58 @@ const ANDROID_DEFAULT_RULES: [string, string, string, number][] = [
   ["com.android.settings", "Settings", "neutral", 45],
 ];
 
+const ANDROID_V4_RULES: [string, string, string, number][] = [
+  // Distracting social & streaming
+  ["com.instagram.barcelona", "Threads", "distracting", 55],
+  ["xyz.blueskyweb.app", "Bluesky", "distracting", 55],
+  ["com.linkedin.android", "LinkedIn", "distracting", 55],
+  ["com.disney.disneyplus", "Disney+", "distracting", 55],
+  ["com.hulu.plus", "Hulu", "distracting", 55],
+  ["com.amazon.avod.thirdpartyclient", "Prime Video", "distracting", 55],
+  ["com.crunchyroll.crunchyroid", "Crunchyroll", "distracting", 55],
+  ["com.facebook.orca", "Messenger", "distracting", 55],
+  ["com.kick.mobile", "Kick", "distracting", 55],
+  ["com.tumblr", "Tumblr", "distracting", 55],
+  ["com.quora.android", "Quora", "distracting", 55],
+  ["com.hbo.hbonow", "Max", "distracting", 55],
+  // Neutral browser fallbacks
+  ["com.microsoft.emmx", "Edge", "neutral", 10],
+  ["com.opera.browser", "Opera", "neutral", 10],
+  ["com.vivaldi.browser", "Vivaldi", "neutral", 10],
+  ["com.duckduckgo.mobile.android", "DuckDuckGo", "neutral", 10],
+  ["com.sec.android.app.sbrowser", "Samsung Internet", "neutral", 10],
+  ["com.kiwibrowser.browser", "Kiwi Browser", "neutral", 10],
+];
+
+const ANDROID_V5_AI_RULES: [string, string, string, number][] = [
+  ["com.openai.chatgpt", "ChatGPT", "focused", 55],
+  ["com.anthropic.claude", "Claude", "focused", 55],
+  ["com.google.android.apps.bard", "Gemini", "focused", 55],
+  ["ai.perplexity.app.android", "Perplexity", "focused", 55],
+  ["com.deepseek.chat", "DeepSeek", "focused", 55],
+  ["ai.x.grok", "Grok", "focused", 55],
+  ["com.microsoft.copilot", "Copilot", "focused", 55],
+  ["ai.mistral.chat", "Le Chat", "focused", 55],
+  ["com.poe.android", "Poe", "focused", 55],
+  ["com.google.android.apps.labs.language.tailwind", "NotebookLM", "focused", 55],
+  ["com.moonshot.kimichat", "Kimi", "focused", 55],
+];
+
+function seedRulesIfMissing(db: SQLite.SQLiteDatabase, rules: [string, string, string, number][]) {
+  for (const [pkg, label, cls, prio] of rules) {
+    const exists = db.getFirstSync<{ c: number }>(
+      "SELECT COUNT(*) as c FROM app_rules WHERE app_exe = ? AND title_pattern IS NULL",
+      [pkg],
+    );
+    if (!exists || exists.c === 0) {
+      db.runSync(
+        "INSERT INTO app_rules (app_exe, title_pattern, display_label, classification, priority) VALUES (?, NULL, ?, ?, ?)",
+        [pkg, label, cls, prio],
+      );
+    }
+  }
+}
+
 function initializeSchema(db: SQLite.SQLiteDatabase) {
   db.execSync(`
     PRAGMA journal_mode = WAL;
@@ -217,5 +269,25 @@ function initializeSchema(db: SQLite.SQLiteDatabase) {
     }
 
     db.execSync("PRAGMA user_version = 3;");
+  }
+
+  if (ver < 4) {
+    db.execSync(`
+      CREATE TABLE IF NOT EXISTS active_checkpoint (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        state_json TEXT NOT NULL,
+        updated_at_utc INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_sessions_dow_hour ON sessions(local_dow, local_hour) WHERE kind = 'focus';
+      CREATE INDEX IF NOT EXISTS idx_segments_session ON session_segments(session_id);
+    `);
+
+    seedRulesIfMissing(db, ANDROID_V4_RULES);
+    db.execSync("PRAGMA user_version = 4;");
+  }
+
+  if (ver < 5) {
+    seedRulesIfMissing(db, ANDROID_V5_AI_RULES);
+    db.execSync("PRAGMA user_version = 5;");
   }
 }

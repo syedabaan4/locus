@@ -2,10 +2,10 @@
   "expo": {
     "name": "Locus",
     "slug": "locus",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "backgroundColor": "#0a0a0c",
     "ios": {
       "supportsTablet": true,

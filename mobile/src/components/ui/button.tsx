@@ -9,7 +9,7 @@ const buttonVariants = cva("group shrink-0 flex-row items-center justify-center 
   variants: {
     variant: {
       default: "bg-primary active:bg-primary/85",
-      destructive: "bg-destructive/60 active:bg-destructive/50",
+      destructive: "bg-destructive dark:bg-destructive/60 active:bg-destructive/85 dark:active:bg-destructive/50",
       outline: "border border-input bg-input/30 active:bg-input/60",
       secondary: "bg-secondary active:bg-accent",
       ghost: "active:bg-accent/70",
