@@ -60,7 +60,33 @@ export interface DesktopDiscoveredEvent {
   name: string;
 }
 
+export interface NativeAppVersion {
+  versionName: string;
+  versionCode: number;
+}
+
+export type UpdateStage =
+  | "downloading"
+  | "downloaded"
+  | "installing"
+  | "confirming"
+  | "installed"
+  | "cancelled"
+  | "failed";
+
+export interface UpdateProgressEvent {
+  stage: UpdateStage;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  message: string | null;
+}
+
 interface LocusNativeSpec {
+  getAppVersion(): Promise<NativeAppVersion>;
+  canInstallPackages(): Promise<boolean>;
+  openInstallPermissionSettings(): Promise<void>;
+  downloadUpdate(url: string, sha256: string, allowHttp: boolean): Promise<string>;
+  installUpdate(path: string): Promise<void>;
   getPermissions(): Promise<AndroidPermissionsStatus>;
   requestNotificationPermission(): Promise<AndroidPermissionsStatus>;
   openUsageAccessSettings(): Promise<void>;
@@ -89,6 +115,7 @@ interface LocusNativeSpec {
     eventName: "onNotificationAction",
     listener: (ev: NativeActionEvent) => void,
   ): EventSubscription;
+  addListener(eventName: "onUpdateProgress", listener: (ev: UpdateProgressEvent) => void): EventSubscription;
   addListener(
     eventName: "onDesktopDiscovered",
     listener: (ev: DesktopDiscoveredEvent) => void,
@@ -260,6 +287,40 @@ export const locusNative = {
   async stopNsdDiscovery(): Promise<void> {
     if (!nativeMod) return;
     await nativeMod.stopNsdDiscovery();
+  },
+
+  /** Self-update. Present only in builds that include the native updater. */
+  hasUpdaterApi: Boolean(nativeMod && typeof nativeMod.downloadUpdate === "function"),
+
+  async getAppVersion(): Promise<NativeAppVersion | null> {
+    if (!nativeMod || typeof nativeMod.getAppVersion !== "function") return null;
+    return nativeMod.getAppVersion();
+  },
+
+  async canInstallPackages(): Promise<boolean> {
+    if (!nativeMod) return false;
+    return nativeMod.canInstallPackages();
+  },
+
+  async openInstallPermissionSettings(): Promise<void> {
+    if (!nativeMod) return;
+    await nativeMod.openInstallPermissionSettings();
+  },
+
+  async downloadUpdate(url: string, sha256: string, allowHttp = false): Promise<string> {
+    if (!nativeMod) throw new Error("Updates aren't available in this build.");
+    return nativeMod.downloadUpdate(url, sha256, allowHttp);
+  },
+
+  async installUpdate(path: string): Promise<void> {
+    if (!nativeMod) throw new Error("Updates aren't available in this build.");
+    await nativeMod.installUpdate(path);
+  },
+
+  onUpdateProgress(cb: (ev: UpdateProgressEvent) => void): () => void {
+    if (!nativeMod) return () => undefined;
+    const sub = nativeMod.addListener("onUpdateProgress", cb);
+    return () => sub.remove();
   },
 
   onDesktopDiscovered(cb: (ev: DesktopDiscoveredEvent) => void): () => void {

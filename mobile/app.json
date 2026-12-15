@@ -25,6 +25,7 @@
       "expo-sqlite",
       "@react-native-community/datetimepicker",
       "./plugins/withShortCmakePaths",
+      "./plugins/withReleaseSigning",
       [
         "expo-camera",
         {

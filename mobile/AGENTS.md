@@ -67,7 +67,7 @@ npx expo prebuild --platform android --clean --no-install   # regenerate android
 npx expo run:android --no-bundler                           # build, install and open on the connected phone
 ```
 
-**Standalone release build** (embeds the JS, runs without Metro; signed with the debug keystore, so it installs over the dev build and keeps the app's data). Limit it to the phone's CPU type, or it compiles four ABIs and takes over 20 minutes:
+**Standalone release build** (embeds the JS, runs without Metro). It's signed with the Locus release key when the signing properties below are set, otherwise with the debug key (see Releases and self-update). Limit it to the phone's CPU type, or it compiles four ABIs and takes over 20 minutes:
 
 ```powershell
 npx expo run:android --variant release -PreactNativeArchitectures=arm64-v8a
@@ -87,6 +87,16 @@ If a native build fails:
 2. If prebuild says `EBUSY ... rmdir android`, stop the Gradle daemon first (`cd android; .\gradlew --stop`).
 3. For stale CMake errors, delete `%USERPROFILE%\.cxx\locus` and any `node_modules/**/android/.cxx`, then prebuild and build again.
 4. If a new native library still hits the path limit, check that its module appears under `%USERPROFILE%\.cxx\locus`. Don't move the project or map a `subst` drive: Gradle resolves real paths and autolinking breaks at a drive root.
+
+## Releases and self-update
+
+The Android app updates itself from GitHub Releases, like the desktop app.
+
+- **Publishing.** `.github/workflows/release.yml` builds the APK (arm64) next to the Windows installer on every `v*` tag and attaches `Locus_<version>_android_arm64.apk` and `latest-android.json` (version, versionCode, URL, SHA-256) to the same draft release. The app reads `releases/latest/download/latest-android.json`, so nothing reaches phones until the draft is published.
+- **Versions move together.** `version` in `mobile/app.json` must equal `version` in `src-tauri/tauri.conf.json`; the release job fails otherwise. `plugins/withReleaseSigning.js` derives `versionCode` from it (`major*10000 + minor*100 + patch`), so keep minor and patch under 100.
+- **Signing.** Android installs an update only if it's signed with the same key as the installed app. Release builds use the Locus release key from Gradle properties or environment variables: `LOCUS_UPLOAD_STORE_FILE`, `LOCUS_UPLOAD_STORE_PASSWORD`, `LOCUS_UPLOAD_KEY_ALIAS`, `LOCUS_UPLOAD_KEY_PASSWORD`. Locally they go in `%USERPROFILE%\.gradle\gradle.properties`; in CI they come from the secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Without them a release build falls back to the debug key with a Gradle warning, and that APK can't update a release install. Never commit the keystore (`*.jks` is ignored) and keep a backup: without it, no existing install can be updated.
+- **In the app.** `src/update/useUpdateStore.ts` checks on launch and on resume (at most every 12 hours) when "Check for updates on launch" is on, and on demand from Settings → About. `AppUpdater.kt` downloads the APK, checks its SHA-256, package name, version code and signing certificate, then opens the system installer through a `PackageInstaller` session. The first update asks the user to allow Locus to install apps.
+- **Testing an update locally.** Build the app with `EXPO_PUBLIC_LOCUS_UPDATE_URL=http://localhost:8099/latest-android.json` (only such a build accepts plain HTTP), run `adb reverse tcp:8099 tcp:8099`, and serve a higher-version APK plus a matching `latest-android.json` from a local folder.
 
 ## Building with EAS
 

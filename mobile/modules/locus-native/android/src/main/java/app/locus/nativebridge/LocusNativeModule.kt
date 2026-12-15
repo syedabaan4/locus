@@ -34,6 +34,8 @@ import android.util.Base64
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import expo.modules.kotlin.Promise
+import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import org.json.JSONArray
@@ -550,11 +552,18 @@ class LocusNativeModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("LocusNative")
 
-    Events("onNotificationAction", "onDesktopDiscovered", "onBackgroundUsageTick")
+    Events("onNotificationAction", "onDesktopDiscovered", "onBackgroundUsageTick", "onUpdateProgress")
 
     OnCreate {
       instanceRef = WeakReference(this@LocusNativeModule)
       appContext.reactContext?.let { FocusTimerService.ensureChannels(it) }
+      AppUpdater.listener = { ev ->
+        try {
+          instanceRef?.get()?.sendEvent("onUpdateProgress", ev)
+        } catch (_: Exception) {
+        }
+      }
+      appContext.reactContext?.let { AppUpdater.cleanup(it) }
     }
 
     OnDestroy {
@@ -604,6 +613,37 @@ class LocusNativeModule : Module() {
           context.startActivity(generic)
         } catch (_: Exception) {
         }
+      }
+    }
+
+    AsyncFunction("getAppVersion") {
+      AppUpdater.currentVersion(ctx)
+    }
+
+    AsyncFunction("canInstallPackages") {
+      AppUpdater.canInstallPackages(ctx)
+    }
+
+    AsyncFunction("openInstallPermissionSettings") {
+      try {
+        AppUpdater.openInstallPermissionSettings(ctx)
+      } catch (_: Exception) {
+      }
+    }
+
+    AsyncFunction("downloadUpdate") { url: String, sha256: String, allowHttp: Boolean, promise: Promise ->
+      AppUpdater.download(ctx, url, sha256, allowHttp) { path, error ->
+        if (path != null) promise.resolve(path) else promise.reject("ERR_UPDATE_DOWNLOAD", error ?: "Download failed.", null)
+      }
+    }
+
+    AsyncFunction("installUpdate") { path: String ->
+      try {
+        AppUpdater.install(ctx, path)
+      } catch (e: AppUpdater.UpdateError) {
+        throw CodedException("ERR_UPDATE_INSTALL", e.message ?: "The update didn't install.", null)
+      } catch (e: Exception) {
+        throw CodedException("ERR_UPDATE_INSTALL", "Couldn't start the installer. Try again.", e)
       }
     }
 

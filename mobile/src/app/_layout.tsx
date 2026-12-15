@@ -12,6 +12,7 @@ import { Uniwind } from "uniwind";
 import { Toaster } from "@/components/locus/toaster";
 import { useLocusStore } from "@/store/useLocusStore";
 import { locusSyncClient } from "@/sync/client";
+import { useUpdateStore } from "@/update/useUpdateStore";
 import { DARK_COLORS, useResolvedTheme, useThemeColors } from "@/theme";
 
 Uniwind.setTheme("dark");
@@ -39,10 +40,22 @@ export default function RootLayout() {
         onAppForeground();
         void syncUsageFromOs().then(() => refreshActivity());
         void locusSyncClient.onAppForeground();
+        useUpdateStore.getState().onForeground();
+        if (useLocusStore.getState().settings.autoCheckUpdates) useUpdateStore.getState().checkIfDue();
       }
     });
     return () => sub.remove();
   }, [init, tick, onAppForeground, refreshActivity, syncUsageFromOs]);
+
+  // Quiet update check shortly after launch, if allowed (same as the desktop app).
+  useEffect(() => {
+    if (!ready) return;
+    useUpdateStore.getState().start();
+    const t = setTimeout(() => {
+      if (useLocusStore.getState().settings.autoCheckUpdates) useUpdateStore.getState().checkIfDue();
+    }, 5000);
+    return () => clearTimeout(t);
+  }, [ready]);
 
   useEffect(() => {
     if (ready) {

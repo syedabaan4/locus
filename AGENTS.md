@@ -31,7 +31,7 @@ The production build prints a size warning for the dashboard chunk, which is abo
 
 ```
 pill.html, popover.html, dashboard.html   Vite entry points, one per window
-.github/workflows/{ci,release}.yml        GitHub Actions CI and tagged NSIS release builds
+.github/workflows/{ci,release}.yml        GitHub Actions CI; tagged releases build the NSIS installer and Android APK
 scripts/demo/                             README demo recorder (stage.html + record.mjs, dev only)
 mobile/                                   Expo Android app (own AGENTS.md: UI stack, dev loop, Windows build)
 src/

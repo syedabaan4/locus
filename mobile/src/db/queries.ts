@@ -125,6 +125,7 @@ export function fetchSettings(): AppSettings {
   read("auto_sort_by_deadline", "autoSortByDeadline");
   read("hold_reminders_during_focus", "holdRemindersDuringFocus");
   read("theme", "theme");
+  read("auto_check_updates", "autoCheckUpdates");
   next.theme = normalizeTheme(next.theme);
   return next;
 }
@@ -146,6 +147,7 @@ export function saveSettings(s: AppSettings): AppSettings {
     ["auto_sort_by_deadline", s.autoSortByDeadline],
     ["hold_reminders_during_focus", s.holdRemindersDuringFocus],
     ["theme", theme],
+    ["auto_check_updates", s.autoCheckUpdates],
   ];
   const nowUtc = Math.floor(Date.now() / 1000);
   db.withTransactionSync(() => {

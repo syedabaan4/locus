@@ -20,6 +20,7 @@ import { useShallow } from "zustand/react/shallow";
 import { Uniwind } from "uniwind";
 import { useLocusStore } from "@/store/useLocusStore";
 import { useToastStore } from "@/store/useToastStore";
+import { updateStatusText, useUpdateStore } from "@/update/useUpdateStore";
 import type { AndroidPermissionsStatus, ReminderMode, ThemeMode } from "@/types";
 
 export function SettingsScreen() {
@@ -47,6 +48,9 @@ export function SettingsScreen() {
       updateSyncManualHost: s.updateSyncManualHost,
       setPhoneDistractionGuard: s.setPhoneDistractionGuard,
     })),
+  );
+  const update = useUpdateStore(
+    useShallow((s) => ({ supported: s.supported, currentVersion: s.currentVersion, available: s.available, upToDate: s.upToDate, phase: s.phase })),
   );
   const [perms, setPerms] = useState<AndroidPermissionsStatus | null>(null);
   const [pairOpen, setPairOpen] = useState(false);
@@ -370,13 +374,24 @@ export function SettingsScreen() {
       <View>
         <SectionLabel>About</SectionLabel>
         <List>
-          <SettingRow
-            title="Locus for Android"
-            description={pairedDevice ? "Data stays on this phone and your paired computer." : "Data stays on this phone."}
-          >
-            <Text className="text-[13px] text-muted-foreground tabular-nums">v0.2.1</Text>
-          </SettingRow>
+          {update.supported ? (
+            <SettingRow title="Updates" description={updateStatusText(update)}>
+              <UpdateButton />
+            </SettingRow>
+          ) : null}
+          {update.supported ? (
+            <SettingRow
+              title="Check for updates on launch"
+              description="Look for a newer signed release on GitHub when Locus starts. Turn off to stay fully offline."
+            >
+              <Switch checked={settings.autoCheckUpdates} onCheckedChange={(v) => updateSettings({ autoCheckUpdates: v })} />
+            </SettingRow>
+          ) : null}
         </List>
+        <Text className="mt-2 px-1 text-xs leading-5 text-muted-foreground tabular-nums">
+          Locus {update.currentVersion ?? ""} for Android.{" "}
+          {pairedDevice ? "Data stays on this phone and your paired computer." : "Data stays on this phone."}
+        </Text>
       </View>
 
       {pairedDevice && (
@@ -453,6 +468,44 @@ export function SettingsScreen() {
 
       <PairDesktopSheet open={pairOpen} onClose={() => setPairOpen(false)} />
     </Screen>
+  );
+}
+
+function UpdateButton() {
+  const { available, phase, check, install, openInstallPermission } = useUpdateStore(
+    useShallow((s) => ({
+      available: s.available,
+      phase: s.phase,
+      check: s.check,
+      install: s.install,
+      openInstallPermission: s.openInstallPermission,
+    })),
+  );
+  if (phase.kind === "needsPermission") {
+    return (
+      <Button size="sm" onPress={openInstallPermission}>
+        <Text>Allow</Text>
+      </Button>
+    );
+  }
+  if (phase.kind === "downloading" || phase.kind === "installing") {
+    return (
+      <Button size="sm" disabled>
+        <Text>Updating…</Text>
+      </Button>
+    );
+  }
+  if (available) {
+    return (
+      <Button size="sm" onPress={() => void install()}>
+        <Text>{phase.kind === "failed" ? "Try again" : "Update"}</Text>
+      </Button>
+    );
+  }
+  return (
+    <Button variant="outline" size="sm" disabled={phase.kind === "checking"} onPress={() => void check()}>
+      <Text>{phase.kind === "checking" ? "Checking…" : "Check"}</Text>
+    </Button>
   );
 }
 

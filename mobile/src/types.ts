@@ -67,6 +67,7 @@ export interface AppSettings {
   autoSortByDeadline: boolean;
   holdRemindersDuringFocus: boolean;
   theme: ThemeMode;
+  autoCheckUpdates: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -83,6 +84,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoSortByDeadline: false,
   holdRemindersDuringFocus: true,
   theme: "dark",
+  autoCheckUpdates: true,
 };
 
 export interface SessionSegmentRecord {

@@ -5,6 +5,7 @@ import { Icon } from "@/components/ui/icon";
 import { Text } from "@/components/ui/text";
 import { cn } from "@/lib/utils";
 import { useLocusStore } from "@/store/useLocusStore";
+import { useUpdateStore } from "@/update/useUpdateStore";
 import { useThemeColors } from "@/theme";
 
 export const TAB_BAR_HEIGHT = 60;
@@ -21,6 +22,7 @@ export function TabBar({ state, descriptors, emitter, navigateToTab, insets }: B
   const colors = useThemeColors();
   const running = useLocusStore((s) => s.phase !== "idle");
   const todayCount = useLocusStore((s) => s.tasks.filter((t) => t.status === "today").length);
+  const updateReady = useUpdateStore((s) => s.available != null);
 
   return (
     <View className="border-t border-border bg-sidebar" style={{ paddingBottom: insets.bottom }}>
@@ -34,7 +36,9 @@ export function TabBar({ state, descriptors, emitter, navigateToTab, insets }: B
               key={route.key}
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
-              accessibilityLabel={count ? `${label}, ${count} for today` : label}
+              accessibilityLabel={
+                count ? `${label}, ${count} for today` : route.name === "settings" && updateReady ? `${label}, update available` : label
+              }
               onPress={() => {
                 const event = emitter.emit({ type: "tabPress", target: route.key, canPreventDefault: true });
                 if (!active && !event.defaultPrevented) navigateToTab(route.key);
@@ -51,7 +55,7 @@ export function TabBar({ state, descriptors, emitter, navigateToTab, insets }: B
                   />
                 )}
                 <Icon as={ICONS[route.name] ?? Timer} className={cn("size-5", active ? "text-foreground" : "text-muted-foreground")} />
-                {route.name === "index" && running && (
+                {((route.name === "index" && running) || (route.name === "settings" && updateReady)) && (
                   <View className="absolute top-1.5 right-3.5 size-1.5 rounded-full bg-focus" />
                 )}
               </View>

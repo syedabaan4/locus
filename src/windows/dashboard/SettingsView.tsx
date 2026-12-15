@@ -662,7 +662,7 @@ function UpdateRows({
     : updateInfo?.available && updateInfo.version
       ? `Version ${updateInfo.version} is available.`
       : checkedUpToDate
-        ? `Version ${version || updateInfo?.currentVersion || "0.1.0"} — up to date.`
+        ? `Version ${version || updateInfo?.currentVersion || "0.1.0"} is up to date.`
         : `Currently running version ${version || "0.1.0"}.`;
 
   return (

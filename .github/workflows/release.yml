@@ -85,14 +85,139 @@ jobs:
             $manifest | ConvertTo-Json -Depth 5 | Set-Content -Path "$dir/latest.json" -Encoding utf8
           }
 
-      - name: Create draft GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
+      - uses: actions/upload-artifact@v4
         with:
-          draft: true
-          generate_release_notes: true
-          files: |
+          name: windows
+          if-no-files-found: error
+          path: |
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/nsis/*.exe.sig
             src-tauri/target/release/bundle/nsis/latest.json
             src-tauri/target/release/bundle/nsis/SHA256SUMS.txt
+
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Check that phone and desktop versions match
+        run: |
+          node -e '
+            const app = require("./app.json").expo.version;
+            const desktop = require("../src-tauri/tauri.conf.json").version;
+            if (app !== desktop) {
+              console.error(`mobile/app.json is ${app} but src-tauri/tauri.conf.json is ${desktop}. Bump both.`);
+              process.exit(1);
+            }
+            console.log(`Version ${app}`);
+          '
+
+      - name: Check signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::Add the ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD secrets. Phones only accept updates signed with the Locus release key."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint and typecheck
+        run: |
+          npx tsc --noEmit
+          npx expo lint
+
+      - name: Generate the native project
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Build release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          LOCUS_UPLOAD_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          LOCUS_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          LOCUS_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          export LOCUS_UPLOAD_STORE_FILE="$RUNNER_TEMP/locus-release.jks"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$LOCUS_UPLOAD_STORE_FILE"
+          cd android
+          ./gradlew app:assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+          rm -f "$LOCUS_UPLOAD_STORE_FILE"
+
+      - name: Write the update manifest
+        run: |
+          mkdir -p dist
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const version = require("./app.json").expo.version;
+            const [major, minor, patch] = version.split(".").map(Number);
+            const name = `Locus_${version}_android_arm64.apk`;
+            fs.copyFileSync("android/app/build/outputs/apk/release/app-release.apk", `dist/${name}`);
+            const sha256 = crypto.createHash("sha256").update(fs.readFileSync(`dist/${name}`)).digest("hex");
+            const tag = process.env.GITHUB_REF_NAME;
+            const repo = process.env.GITHUB_REPOSITORY;
+            const manifest = {
+              version,
+              versionCode: major * 10000 + minor * 100 + patch,
+              url: `https://github.com/${repo}/releases/download/${tag}/${name}`,
+              sha256,
+              notes: "See release notes on GitHub.",
+              pubDate: new Date().toISOString(),
+            };
+            fs.writeFileSync("dist/latest-android.json", JSON.stringify(manifest, null, 2));
+            fs.writeFileSync("dist/SHA256SUMS-android.txt", `${sha256}  ${name}\n`);
+            console.log(manifest);
+          '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          if-no-files-found: error
+          path: mobile/dist/*
+
+  release:
+    name: Create draft GitHub release
+    needs: [build-windows, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Combine checksums
+        run: |
+          cat dist/SHA256SUMS-android.txt >> dist/SHA256SUMS.txt
+          rm dist/SHA256SUMS-android.txt
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            dist/*.exe
+            dist/*.exe.sig
+            dist/*.apk
+            dist/latest.json
+            dist/latest-android.json
+            dist/SHA256SUMS.txt
