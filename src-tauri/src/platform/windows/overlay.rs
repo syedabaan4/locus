@@ -22,6 +22,15 @@ pub const POPOVER_TOP_GUTTER_LOGICAL: i32 = 10;
 pub const TOP_MARGIN_LOGICAL: i32 = 0;
 pub const POPOVER_GAP_LOGICAL: i32 = 10;
 
+/// Usable height (logical px, taskbar excluded) of the screen the popover was designed on: a
+/// 27" 1920x1080 monitor at 100%. The popover keeps the share of the screen it has there.
+pub const POPOVER_REFERENCE_WORK_HEIGHT_LOGICAL: f64 = 1032.0;
+/// A 13" 1080p laptop at 150% needs about 0.65 to keep the same share of the screen; below 0.6
+/// the 13px body text would get too small to read.
+pub const POPOVER_MIN_ZOOM: f64 = 0.6;
+/// Never enlarged: a big screen at 100% is usually chosen for room, not bigger UI.
+pub const POPOVER_MAX_ZOOM: f64 = 1.0;
+
 fn to_win_hwnd(window: &WebviewWindow) -> Option<HWND> {
     window.hwnd().ok().map(|h| HWND(h.0 as *mut std::ffi::c_void))
 }
@@ -212,6 +221,18 @@ pub fn pill_cursor_hit_state(
     }
 }
 
+/// How much to zoom the popover on a screen whose usable height is `work_height_logical`, so it
+/// keeps the share of the screen it has on the reference monitor. Rounded to 1% so small
+/// differences between screens don't produce odd zoom levels.
+pub fn popover_zoom_for(work_height_logical: f64) -> f64 {
+    if !(work_height_logical > 0.0) {
+        return POPOVER_MAX_ZOOM;
+    }
+    let z = (work_height_logical / POPOVER_REFERENCE_WORK_HEIGHT_LOGICAL)
+        .clamp(POPOVER_MIN_ZOOM, POPOVER_MAX_ZOOM);
+    (z * 100.0).round() / 100.0
+}
+
 pub fn position_popover_window(window: &WebviewWindow, offset_x: i32, pill_scale: f64) {
     let Some(hwnd) = to_win_hwnd(window) else {
         return;
@@ -228,11 +249,18 @@ pub fn position_popover_window(window: &WebviewWindow, offset_x: i32, pill_scale
 
         let (work, scale) = primary_monitor_work_and_scale();
         let ps = pill_scale.clamp(0.85, 1.4);
-        let pw = (POPOVER_WIDTH_LOGICAL as f64 * scale).round() as i32;
-        let ph = (POPOVER_HEIGHT_LOGICAL as f64 * scale).round() as i32;
+
+        // Smaller screens get a proportionally smaller popover: the webview zooms its content
+        // and the window shrinks by the same factor, so the page still lays out at 448x592.
+        let zoom = popover_zoom_for((work.bottom - work.top) as f64 / scale);
+        let _ = window.set_zoom(zoom);
+
+        let pw = (POPOVER_WIDTH_LOGICAL as f64 * scale * zoom).round() as i32;
+        let ph = (POPOVER_HEIGHT_LOGICAL as f64 * scale * zoom).round() as i32;
         let pill_top_gutter = (PILL_TOP_GUTTER_LOGICAL as f64 * scale).round() as i32;
         let pill_visual_h = (PILL_VISUAL_HEIGHT_LOGICAL as f64 * ps * scale).round() as i32;
-        let pop_top_gutter = (POPOVER_TOP_GUTTER_LOGICAL as f64 * scale).round() as i32;
+        // The gutter is inside the popover window, so it shrinks with the zoom.
+        let pop_top_gutter = (POPOVER_TOP_GUTTER_LOGICAL as f64 * scale * zoom).round() as i32;
         let top_margin = (TOP_MARGIN_LOGICAL as f64 * scale).round() as i32;
         let gap = (POPOVER_GAP_LOGICAL as f64 * scale).round() as i32;
         let scaled_offset = (offset_x as f64 * scale).round() as i32;

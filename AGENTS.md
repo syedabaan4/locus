@@ -154,7 +154,7 @@ The pill shows a bot from [`bot-avatars`](https://libraries.dev/bots) (MIT, no d
 - **Windows only.** The Win32 code in `platform/windows/` sits behind `cfg(windows)`.
 - **Window sizes.** Each Tauri window is transparent and larger than its visible content:
   - pill: 340×84 (`TOP_MARGIN_LOGICAL = 0`, `PILL_TOP_GUTTER_LOGICAL = 14`, so the collapsed notch sits flush at the top bezel while the expanded pill sits cleanly below)
-  - popover: 448×592
+  - popover: 448×592 on a screen with at least 1032 logical px of usable height (the 27" 1080p monitor it was designed on). On shorter screens `position_popover_window` shrinks the window and zooms the webview by the same factor (`popover_zoom_for`, floor 0.6, never above 1), so the popover keeps the same share of the screen and the page still lays out at 448×592 CSS px.
 - **Pill input.** Rust hit-tests the cursor for the pill (`pill_cursor_hit_state` in `overlay.rs`) using `hit_width_logical`, `pill_scale`, `notch_scale`, and notch collapsed/expanded state. When the pill's visible width changes, the frontend must call `api.setPillHitWidth`.
 - **Window chrome.** `commands/windows.rs` sets the dashboard background to `Color(18, 18, 21)` so it doesn't flash white on open, and explicitly attaches `app.default_window_icon()`.
 

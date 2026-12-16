@@ -720,6 +720,24 @@ fn timer_tracks_in_browser_tab_switches_from_focused_to_x_com() {
 
 #[cfg(target_os = "windows")]
 #[test]
+fn popover_zoom_keeps_the_reference_screen_share() {
+    use crate::platform::windows::overlay::popover_zoom_for;
+
+    // 27" 1080p at 100%, the reference: unchanged.
+    assert_eq!(popover_zoom_for(1032.0), 1.0);
+    // Bigger screens never enlarge it.
+    assert_eq!(popover_zoom_for(1392.0), 1.0);
+    // 1080p at 125% (816 usable) and at 150% (672 usable).
+    assert_eq!(popover_zoom_for(816.0), 0.79);
+    assert_eq!(popover_zoom_for(672.0), 0.65);
+    // Tiny or bogus work areas stay readable.
+    assert_eq!(popover_zoom_for(400.0), 0.6);
+    assert_eq!(popover_zoom_for(0.0), 1.0);
+    assert_eq!(popover_zoom_for(f64::NAN), 1.0);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
 fn browser_url_bar_host_extraction_handles_real_urls_and_rejects_noise() {
     use crate::platform::windows::browser_url::{extract_host_from_url_bar, is_browser_exe};
     use crate::platform::windows::watcher::normalize_exe_name;
