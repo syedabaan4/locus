@@ -32,7 +32,7 @@ import { isTypingTarget } from "@/lib/keyboard";
 import { DailyView } from "./DailyView";
 import { MonthlyView } from "./MonthlyView";
 import { PatternsView } from "./PatternsView";
-import { SettingsView } from "./SettingsView";
+import { openSettingsSection, SettingsView } from "./SettingsView";
 import { WeeklyView } from "./WeeklyView";
 
 type NavTab = "daily" | "weekly" | "monthly" | "patterns" | "settings";
@@ -99,11 +99,15 @@ export function DashboardApp() {
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    void api
-      .getDashboardTab()
-      .then((t) => isNavTab(t) && setActive(t))
-      .catch(() => undefined);
-    void onDashboardTab((t) => isNavTab(t) && setActive(t)).then((fn) => {
+    // "settings:pill" opens Settings at the Pill section.
+    const openTab = (value: string) => {
+      const [tab, section] = value.split(":");
+      if (!isNavTab(tab)) return;
+      if (tab === "settings" && section) openSettingsSection(section);
+      setActive(tab);
+    };
+    void api.getDashboardTab().then(openTab).catch(() => undefined);
+    void onDashboardTab(openTab).then((fn) => {
       unlisten = fn;
     });
 

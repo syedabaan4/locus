@@ -3,6 +3,7 @@ use crate::models::PopoverHeight;
 use crate::state::AppState;
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 #[cfg(target_os = "windows")]
@@ -27,6 +28,14 @@ fn normalize_dashboard_tab(tab: Option<String>) -> String {
         Some("monthly") => "monthly".to_string(),
         Some("patterns") => "patterns".to_string(),
         Some("settings") => "settings".to_string(),
+        // "settings:<section>" opens Settings at that section; the dashboard checks the name.
+        Some(t)
+            if t.strip_prefix("settings:").is_some_and(|s| {
+                !s.is_empty() && s.len() <= 24 && s.bytes().all(|b| b.is_ascii_lowercase())
+            }) =>
+        {
+            t.to_string()
+        }
         _ => "daily".to_string(),
     }
 }
@@ -199,6 +208,100 @@ pub fn set_popover_height(
         save_popover_height(&state.db, result.height)?;
     }
     Ok(result)
+}
+
+/// Sizes offered in the pill's right-click menu, as percentages. They span the same ranges as
+/// the sliders in Settings (pill 85-140%, notch 70-200%).
+const PILL_MENU_SIZES: [u32; 5] = [85, 100, 115, 130, 140];
+const NOTCH_MENU_SIZES: [u32; 5] = [70, 100, 130, 160, 200];
+const PILL_SIZE_ID: &str = "pill_size:";
+const NOTCH_SIZE_ID: &str = "notch_size:";
+
+fn size_submenu(
+    app: &AppHandle,
+    label: &str,
+    id_prefix: &str,
+    sizes: &[u32],
+    current: f64,
+) -> tauri::Result<Submenu<tauri::Wry>> {
+    let current_pct = (current * 100.0).round() as u32;
+    let submenu = Submenu::new(app, label, true)?;
+    for &pct in sizes {
+        let item = CheckMenuItem::with_id(
+            app,
+            format!("{id_prefix}{pct}"),
+            format!("{pct}%"),
+            true,
+            pct == current_pct,
+            None::<&str>,
+        )?;
+        submenu.append(&item)?;
+    }
+    Ok(submenu)
+}
+
+/// Opens the pill's right-click menu at the cursor: its size, the notch's size, and Settings at
+/// the Pill section.
+/// `notch_shown` puts the notch sizes first while the notch is what's on screen. Choices arrive
+/// in the app's menu handler, see `apply_pill_menu_choice`.
+#[tauri::command]
+pub fn show_pill_menu(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    notch_shown: bool,
+) -> Result<(), String> {
+    let settings = get_settings(&state.db)?;
+    let pill = app
+        .get_webview_window("pill")
+        .ok_or_else(|| "pill window not found".to_string())?;
+
+    let build = || -> tauri::Result<Menu<tauri::Wry>> {
+        let menu = Menu::new(&app)?;
+        let pill_sizes = size_submenu(&app, "Pill size", PILL_SIZE_ID, &PILL_MENU_SIZES, settings.pill_scale)?;
+        if settings.idle_pill_style == "notch" {
+            let notch_sizes =
+                size_submenu(&app, "Notch size", NOTCH_SIZE_ID, &NOTCH_MENU_SIZES, settings.notch_scale)?;
+            if notch_shown {
+                menu.append(&notch_sizes)?;
+                menu.append(&pill_sizes)?;
+            } else {
+                menu.append(&pill_sizes)?;
+                menu.append(&notch_sizes)?;
+            }
+        } else {
+            menu.append(&pill_sizes)?;
+        }
+        menu.append(&PredefinedMenuItem::separator(&app)?)?;
+        menu.append(&MenuItem::with_id(&app, "open_pill_settings", "Settings…", true, None::<&str>)?)?;
+        Ok(menu)
+    };
+    let menu = build().map_err(|e| e.to_string())?;
+    pill.popup_menu(&menu).map_err(|e| e.to_string())
+}
+
+/// Applies a size picked in the pill's menu, and ignores any other menu id.
+pub fn apply_pill_menu_choice(app: &AppHandle, id: &str) {
+    let (is_pill, pct) = if let Some(v) = id.strip_prefix(PILL_SIZE_ID) {
+        (true, v)
+    } else if let Some(v) = id.strip_prefix(NOTCH_SIZE_ID) {
+        (false, v)
+    } else {
+        return;
+    };
+    let Ok(pct) = pct.parse::<u32>() else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    if let Ok(mut settings) = get_settings(&state.db) {
+        let scale = pct as f64 / 100.0;
+        if is_pill {
+            settings.pill_scale = scale;
+        } else {
+            settings.notch_scale = scale;
+        }
+        // The same path as Settings, so every window and the hit-testing pick it up.
+        let _ = crate::commands::settings::update_settings(app.clone(), state, settings);
+    }
 }
 
 #[tauri::command]

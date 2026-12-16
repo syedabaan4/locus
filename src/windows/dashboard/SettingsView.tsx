@@ -78,6 +78,15 @@ let lastSection: SectionId = (() => {
   return isSectionId(fromUrl) ? fromUrl : "general";
 })();
 
+// Lets the dashboard open Settings at a section, whether or not Settings is showing yet.
+let showSection: ((id: SectionId) => void) | null = null;
+
+export function openSettingsSection(id: string) {
+  if (!isSectionId(id)) return;
+  lastSection = id;
+  showSection?.(id);
+}
+
 export function SettingsView() {
   const [section, setSectionState] = useState<SectionId>(lastSection);
   const setSection = (v: string) => {
@@ -85,6 +94,12 @@ export function SettingsView() {
     lastSection = v;
     setSectionState(v);
   };
+  useEffect(() => {
+    showSection = setSectionState;
+    return () => {
+      showSection = null;
+    };
+  }, []);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [rules, setRules] = useState<AppRule[]>([]);
   const [recentExes, setRecentExes] = useState<string[]>([]);

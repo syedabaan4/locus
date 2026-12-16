@@ -816,6 +816,8 @@ mockIPC(
         return null;
       case "export_data":
         return `C:\\Users\\you\\Downloads\\locus-export.${a.format}`;
+      case "show_pill_menu": // a native menu; nothing to show in the browser
+        return null;
       case "set_pill_offset":
         return a.offsetX;
       case "get_popover_height":

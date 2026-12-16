@@ -108,6 +108,7 @@ export const api = {
   setPillOffset: (offsetX: number, persist: boolean) =>
     invoke<number>("set_pill_offset", { offsetX, persist }),
   setPillHitWidth: (width: number) => invoke<void>("set_pill_hit_width", { width }),
+  showPillMenu: (notchShown: boolean) => invoke<void>("show_pill_menu", { notchShown }),
   getPopoverHeight: () => invoke<PopoverHeight>("get_popover_height"),
   setPopoverHeight: (height: number, persist: boolean) =>
     invoke<PopoverHeight>("set_popover_height", { height, persist }),

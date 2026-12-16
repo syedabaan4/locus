@@ -195,6 +195,7 @@ pub fn run() {
             commands::windows::hide_popover,
             commands::windows::set_pill_offset,
             commands::windows::set_pill_hit_width,
+            commands::windows::show_pill_menu,
             commands::windows::get_popover_height,
             commands::windows::set_popover_height,
             commands::windows::set_pill_dragging,
@@ -390,6 +391,15 @@ pub fn run() {
                             );
                         });
                     }
+                    "open_pill_settings" => {
+                        let handle = app_handle.clone();
+                        std::thread::spawn(move || {
+                            let _ = commands::windows::open_dashboard_blocking(
+                                handle,
+                                Some("settings:pill".into()),
+                            );
+                        });
+                    }
                     "toggle_tracking" => {
                         if let Ok(mut s) = get_settings(&state.db) {
                             s.app_tracking_enabled = !s.app_tracking_enabled;
@@ -406,7 +416,10 @@ pub fn run() {
                         state.db.checkpoint_truncate();
                         app_handle.exit(0);
                     }
-                    _ => {}
+                    // Sizes picked in the pill's right-click menu.
+                    id => {
+                        commands::windows::apply_pill_menu_choice(app_handle, id);
+                    }
                 }
             });
 

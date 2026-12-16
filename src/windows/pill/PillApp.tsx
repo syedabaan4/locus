@@ -445,7 +445,10 @@ export function PillApp() {
   return (
     <MotionConfig reducedMotion="user">
       <div
-        onContextMenu={(e) => e.preventDefault()}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          if (!isDragging) void api.showPillMenu(isNotchCollapsed);
+        }}
         className={`w-full h-full flex flex-col items-center justify-start overflow-visible transition-opacity duration-200 ${
           dimmed ? "opacity-35 hover:opacity-100" : "opacity-100"
         }`}

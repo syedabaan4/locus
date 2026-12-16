@@ -2,7 +2,7 @@
 
 Locus is a local-first focus timer for Windows 11, built with Tauri 2 (Rust backend, React 19 frontend). It has three windows:
 
-- **pill**: an always-on-top HUD at the top edge of the screen. Supports a minimal top-edge **notch** style (default, with optional active progress bar) and a floating **orb/pill** style, with independent `pillScale` (0.85–1.4) and `notchScale` (0.7–2.0) sliders in Settings. A small animated bot (see [Pill bot](#pill-bot)) sits in the idle orb, the hover bar and the active pill's glyph slot.
+- **pill**: an always-on-top HUD at the top edge of the screen. Supports a minimal top-edge **notch** style (default, with optional active progress bar) and a floating **orb/pill** style, with independent `pillScale` (0.85–1.4) and `notchScale` (0.7–2.0) sliders in Settings. Right-clicking the pill opens a native menu (`show_pill_menu`) with preset pill and notch sizes and Settings; the choice goes through `update_settings` like the sliders. A small animated bot (see [Pill bot](#pill-bot)) sits in the idle orb, the hover bar and the active pill's glyph slot.
 - **popover**: a 400×528 panel that drops down from the pill. Dragging its bottom edge (`PopoverResizeHandle.tsx`) makes it taller, up to what fits on the screen; the height is saved per device under the `popover_height` settings key, outside `AppSettings`, so it isn't synced. It holds the timer controls, cadence selector (built-in Pomodoro presets, custom cadences, and Flow mode), and the Today, Tasks and Insights tabs.
 - **dashboard**: a normal window with Daily, Weekly, Monthly, Patterns and Settings views. Settings is split into sections with its own vertical nav (icons only below `lg`); keep each section short enough to fit the 900×620 minimum window without scrolling.
 
