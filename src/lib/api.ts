@@ -9,6 +9,7 @@ import type {
   PairedDeviceInfo,
   PairingSessionInfo,
   PatternAnalytics,
+  PopoverHeight,
   Preset,
   ReminderMode,
   SyncStatus,
@@ -107,6 +108,9 @@ export const api = {
   setPillOffset: (offsetX: number, persist: boolean) =>
     invoke<number>("set_pill_offset", { offsetX, persist }),
   setPillHitWidth: (width: number) => invoke<void>("set_pill_hit_width", { width }),
+  getPopoverHeight: () => invoke<PopoverHeight>("get_popover_height"),
+  setPopoverHeight: (height: number, persist: boolean) =>
+    invoke<PopoverHeight>("set_popover_height", { height, persist }),
   setPillDragging: (dragging: boolean) => invoke<void>("set_pill_dragging", { dragging }),
   getDashboardTab: () => invoke<string>("get_dashboard_tab"),
   openDashboard: (tab?: string | null) =>

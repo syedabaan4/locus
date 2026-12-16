@@ -738,6 +738,19 @@ fn popover_zoom_keeps_the_reference_screen_share() {
 
 #[cfg(target_os = "windows")]
 #[test]
+fn popover_panel_never_drags_shorter_than_default_or_past_the_screen() {
+    use crate::platform::windows::overlay::{popover_max_panel_height, POPOVER_PANEL_MIN_HEIGHT};
+
+    // The window adds 64 px around the panel.
+    assert_eq!(popover_max_panel_height(970.0), 906);
+    assert_eq!(popover_max_panel_height(970.9), 906);
+    // A screen too short for even the default keeps the default.
+    assert_eq!(popover_max_panel_height(500.0), POPOVER_PANEL_MIN_HEIGHT);
+    assert_eq!(popover_max_panel_height(f64::NAN), POPOVER_PANEL_MIN_HEIGHT);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
 fn browser_url_bar_host_extraction_handles_real_urls_and_rejects_noise() {
     use crate::platform::windows::browser_url::{extract_host_from_url_bar, is_browser_exe};
     use crate::platform::windows::watcher::normalize_exe_name;

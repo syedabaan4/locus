@@ -12,13 +12,14 @@ import { api, onActivityChanged, onPopoverVisibility, onPresetsChanged, onRemind
 import { defaultDeadlineDraft, taskToDeadlineDraft, type DeadlineDraft } from "@/lib/deadlines";
 import { formatClock, formatDuration } from "@/lib/format";
 import { isTypingTarget } from "@/lib/keyboard";
-import type { AppSettings, Preset, SyncStatus, TaskItem, TodayActivitySummary } from "@/lib/types";
+import type { AppSettings, PopoverHeight, Preset, SyncStatus, TaskItem, TodayActivitySummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useTimerStore } from "@/stores/useTimerStore";
 import { CadenceMenu } from "./CadenceMenu";
 import { DeadlineSheet } from "./DeadlineSheet";
 import { PulseTab } from "./PulseTab";
 import { SessionTab } from "./SessionTab";
+import { POPOVER_MIN_HEIGHT, PopoverResizeHandle } from "./PopoverResizeHandle";
 import { TasksTab } from "./TasksTab";
 
 type PopoverTab = "session" | "tasks" | "analytics";
@@ -31,6 +32,10 @@ export function PopoverApp() {
   const [hiddenTaskId, setHiddenTaskId] = useState<string | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [panelSize, setPanelSize] = useState<PopoverHeight>({
+    height: POPOVER_MIN_HEIGHT,
+    maxHeight: POPOVER_MIN_HEIGHT,
+  });
   const [activity, setActivity] = useState<TodayActivitySummary | null>(null);
   const [sessionActivity, setSessionActivity] = useState<TodayActivitySummary | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -129,6 +134,7 @@ export function PopoverApp() {
 
     track(init());
     void reloadAll();
+    void api.getPopoverHeight().then(setPanelSize).catch(() => undefined);
     track(onTasksChanged(() => void api.getTasks().then(setTasks)));
     track(onPresetsChanged(() => void api.listPresets().then(setPresets)));
     track(onActivityChanged(() => void refreshActivity()));
@@ -167,6 +173,8 @@ export function PopoverApp() {
       onPopoverVisibility((ev) => {
         visibilitySeen.current = true;
         setVisible(ev.open);
+        // The screen may have changed since last time, and with it the height that fits.
+        if (ev.open) void api.getPopoverHeight().then(setPanelSize).catch(() => undefined);
         setInstant(ev.instant);
         if (!ev.open) {
           setMenusOpenKey((k) => k + 1); // closes any open menus
@@ -304,7 +312,10 @@ export function PopoverApp() {
       <TooltipProvider>
         <div className="flex size-full items-start justify-center bg-transparent pt-[14px]">
           <div data-open={visible} data-instant={instant} className="popover-surface">
-            <div className="hud-surface relative flex h-[528px] w-[400px] flex-col overflow-hidden rounded-[22px]">
+            <div
+              className="hud-surface relative flex w-[400px] flex-col overflow-hidden rounded-[22px]"
+              style={{ height: panelSize.height }}
+            >
               <h1 className="sr-only">Locus focus timer</h1>
 
               {/* Header */}
@@ -647,7 +658,7 @@ export function PopoverApp() {
                     }}
                   />
                 </TabsContent>
-                <TabsContent value="tasks" className="scroll-fade min-h-0 overflow-y-auto overscroll-contain px-4 pt-3 pb-4">
+                <TabsContent value="tasks" className="flex min-h-0 flex-col px-4 pt-3">
                   <TasksTab
                     tasks={tasks}
                     activeTaskId={snapshot?.activeTaskId ?? null}
@@ -732,6 +743,7 @@ export function PopoverApp() {
                 />
               )}
               <Toaster position="bottom-center" />
+              <PopoverResizeHandle size={panelSize} onSize={setPanelSize} />
             </div>
           </div>
         </div>

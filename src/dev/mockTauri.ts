@@ -97,6 +97,10 @@ let settings: AppSettings = {
   })(),
 };
 
+// The browser can't resize its window, so the panel just grows inside the page.
+let popoverHeight = 528;
+const POPOVER_MAX_HEIGHT = 760;
+
 let rules: AppRule[] = [
   { id: 1, appExe: "code.exe", titlePattern: null, displayLabel: "VS Code", classification: "focused", priority: 60 },
   { id: 2, appExe: "figma.exe", titlePattern: null, displayLabel: "Figma", classification: "focused", priority: 60 },
@@ -814,6 +818,13 @@ mockIPC(
         return `C:\\Users\\you\\Downloads\\locus-export.${a.format}`;
       case "set_pill_offset":
         return a.offsetX;
+      case "get_popover_height":
+        return { height: popoverHeight, maxHeight: POPOVER_MAX_HEIGHT };
+      case "set_popover_height": {
+        const height = Math.min(Math.max(a.height as number, 528), POPOVER_MAX_HEIGHT);
+        if (a.persist) popoverHeight = height;
+        return { height, maxHeight: POPOVER_MAX_HEIGHT };
+      }
       case "get_dashboard_tab":
         return params.get("tab") ?? "daily";
       case "get_app_version":

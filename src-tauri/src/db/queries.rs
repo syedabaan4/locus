@@ -929,6 +929,35 @@ pub fn get_settings(db: &Database) -> Result<AppSettings, String> {
     })
 }
 
+/// The popover panel height the user dragged to. Stored apart from `AppSettings`: it is a
+/// per-device window size, not a preference to sync, and a whole-settings save from a window
+/// holding an older copy must not undo a drag.
+pub fn get_popover_height(db: &Database) -> Option<i32> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT value FROM settings WHERE key = 'popover_height'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    })
+    .ok()
+    .flatten()
+    .and_then(|v| v.parse().ok())
+}
+
+pub fn save_popover_height(db: &Database, height: i32) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('popover_height', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![height.to_string()],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })
+}
+
 pub fn save_settings(db: &Database, s: &AppSettings) -> Result<(), String> {
     let pairs = [
         ("app_tracking_enabled", serde_json::to_string(&s.app_tracking_enabled).unwrap()),

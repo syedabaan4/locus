@@ -195,6 +195,8 @@ pub fn run() {
             commands::windows::hide_popover,
             commands::windows::set_pill_offset,
             commands::windows::set_pill_hit_width,
+            commands::windows::get_popover_height,
+            commands::windows::set_popover_height,
             commands::windows::set_pill_dragging,
             commands::windows::get_dashboard_tab,
             commands::windows::open_dashboard,
@@ -240,6 +242,11 @@ pub fn run() {
                         });
                     }
                 });
+            }
+
+            #[cfg(target_os = "windows")]
+            if let Some(height) = db::queries::get_popover_height(&app_state.db) {
+                overlay::set_popover_panel_height(height);
             }
 
             if let Some(popover) = app.get_webview_window("popover") {

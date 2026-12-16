@@ -206,7 +206,7 @@ export function TasksTab({
   };
 
   return (
-    <div className="space-y-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
       <form onSubmit={add} noValidate>
         <InputGroup className="bg-transparent">
           <InputGroupInput
@@ -282,111 +282,115 @@ export function TasksTab({
         </Hint>
       </div>
 
-      {visible.length === 0 ? (
-        <StateEmpty
-          compact
-          title={filter === "today" ? "Nothing planned for today" : filter === "backlog" ? "Backlog is empty" : "Nothing finished yet"}
-        />
-      ) : (
-        <ul className="-mx-1 space-y-0.5" aria-label={`${filter} tasks`}>
-          {visible.map((task, idx) => {
-            const done = task.status === "done";
-            const selected = task.id === activeTaskId;
-            const actions = actionsFor(task, idx);
-            const over = task.estimatedSec ? task.trackedSec > task.estimatedSec : false;
-            const urgency = getTaskDeadlineUrgency(task, nowSec);
-            const hasTimeMeta = task.trackedSec > 0 || task.estimatedSec != null;
-            const hasDeadlineMeta = task.dueAtUtc != null && !done;
-            return (
-              <ContextMenu key={task.id}>
-                <ContextMenuTrigger asChild>
-                  <li
-                    className={cn(
-                      "group flex items-center gap-3 rounded-lg border border-transparent px-2 py-2 transition-colors hover:bg-accent/50 data-[state=open]:bg-accent/50",
-                      selected && "border-border bg-accent/40",
-                    )}
-                  >
-                    <Checkbox
-                      checked={done}
-                      onCheckedChange={(v) => void setStatus(task, v ? "done" : "today")}
-                      aria-label={done ? `Mark “${task.title}” as not done` : `Complete “${task.title}”`}
-                      className="rounded-full"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className={cn("truncate text-sm", done && "text-muted-foreground line-through decoration-muted-foreground/50")} title={task.title}>
-                        {task.title}
-                      </div>
-                      {(hasTimeMeta || hasDeadlineMeta || selected) && (
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular">
-                          {hasTimeMeta && (
-                            <span className="inline-flex items-center gap-1">
-                              <Clock className="size-3" />
-                              <span className={cn(over && !done && "text-overtime")}>{formatDuration(task.trackedSec)}</span>
-                              {task.estimatedSec ? <span>of {formatDuration(task.estimatedSec)}</span> : <span>tracked</span>}
-                            </span>
-                          )}
-                          {hasDeadlineMeta && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenTaskDeadline(task)}
-                              className={cn(
-                                "inline-flex items-center gap-1 rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                                urgency === "overdue" && "text-distract",
-                                urgency === "approaching" && "text-overtime",
-                              )}
-                            >
-                              {task.reminderMode !== "none" ? <Bell className="size-3" /> : <CalendarClock className="size-3" />}
-                              <span>{formatDeadlineLabel(task.dueAtUtc!, nowSec)}</span>
-                            </button>
-                          )}
-                          {selected && <span className="text-focus">· In focus</span>}
+      {/* Only the list scrolls, so adding and filtering stay in reach. The -mt-3 pt-3 keeps the
+          top fade over empty space until the list is scrolled. */}
+      <div className="scroll-fade -mx-4 -mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-3 pb-4">
+        {visible.length === 0 ? (
+          <StateEmpty
+            compact
+            title={filter === "today" ? "Nothing planned for today" : filter === "backlog" ? "Backlog is empty" : "Nothing finished yet"}
+          />
+        ) : (
+          <ul className="-mx-1 space-y-0.5" aria-label={`${filter} tasks`}>
+            {visible.map((task, idx) => {
+              const done = task.status === "done";
+              const selected = task.id === activeTaskId;
+              const actions = actionsFor(task, idx);
+              const over = task.estimatedSec ? task.trackedSec > task.estimatedSec : false;
+              const urgency = getTaskDeadlineUrgency(task, nowSec);
+              const hasTimeMeta = task.trackedSec > 0 || task.estimatedSec != null;
+              const hasDeadlineMeta = task.dueAtUtc != null && !done;
+              return (
+                <ContextMenu key={task.id}>
+                  <ContextMenuTrigger asChild>
+                    <li
+                      className={cn(
+                        "group flex items-center gap-3 rounded-lg border border-transparent px-2 py-2 transition-colors hover:bg-accent/50 data-[state=open]:bg-accent/50",
+                        selected && "border-border bg-accent/40",
+                      )}
+                    >
+                      <Checkbox
+                        checked={done}
+                        onCheckedChange={(v) => void setStatus(task, v ? "done" : "today")}
+                        aria-label={done ? `Mark “${task.title}” as not done` : `Complete “${task.title}”`}
+                        className="rounded-full"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className={cn("truncate text-sm", done && "text-muted-foreground line-through decoration-muted-foreground/50")} title={task.title}>
+                          {task.title}
                         </div>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-0.5">
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={`More actions for ${task.title}`}
-                            className="touch-reveal text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
-                          >
-                            <MoreHorizontal />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-44">
-                          {actions.map((a) => (
-                            <MenuEntry key={a.id} action={a} kind="dropdown" />
-                          ))}
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                      {!done && (
-                        <Hint label="Focus on this" side="left">
-                          <Button
-                            size="icon-sm"
-                            variant={selected ? "default" : "secondary"}
-                            className="rounded-full"
-                            aria-label={`Start focusing on ${task.title}`}
-                            onClick={() => onStartTask(task.id)}
-                          >
-                            <Play className="size-3.5 fill-current" />
-                          </Button>
-                        </Hint>
-                      )}
-                    </div>
-                  </li>
-                </ContextMenuTrigger>
-                <ContextMenuContent className="w-44">
-                  {actions.map((a) => (
-                    <MenuEntry key={a.id} action={a} kind="context" />
-                  ))}
-                </ContextMenuContent>
-              </ContextMenu>
-            );
-          })}
-        </ul>
-      )}
+                        {(hasTimeMeta || hasDeadlineMeta || selected) && (
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular">
+                            {hasTimeMeta && (
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="size-3" />
+                                <span className={cn(over && !done && "text-overtime")}>{formatDuration(task.trackedSec)}</span>
+                                {task.estimatedSec ? <span>of {formatDuration(task.estimatedSec)}</span> : <span>tracked</span>}
+                              </span>
+                            )}
+                            {hasDeadlineMeta && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenTaskDeadline(task)}
+                                className={cn(
+                                  "inline-flex items-center gap-1 rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                                  urgency === "overdue" && "text-distract",
+                                  urgency === "approaching" && "text-overtime",
+                                )}
+                              >
+                                {task.reminderMode !== "none" ? <Bell className="size-3" /> : <CalendarClock className="size-3" />}
+                                <span>{formatDeadlineLabel(task.dueAtUtc!, nowSec)}</span>
+                              </button>
+                            )}
+                            {selected && <span className="text-focus">· In focus</span>}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-0.5">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`More actions for ${task.title}`}
+                              className="touch-reveal text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
+                            >
+                              <MoreHorizontal />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-44">
+                            {actions.map((a) => (
+                              <MenuEntry key={a.id} action={a} kind="dropdown" />
+                            ))}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                        {!done && (
+                          <Hint label="Focus on this" side="left">
+                            <Button
+                              size="icon-sm"
+                              variant={selected ? "default" : "secondary"}
+                              className="rounded-full"
+                              aria-label={`Start focusing on ${task.title}`}
+                              onClick={() => onStartTask(task.id)}
+                            >
+                              <Play className="size-3.5 fill-current" />
+                            </Button>
+                          </Hint>
+                        )}
+                      </div>
+                    </li>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent className="w-44">
+                    {actions.map((a) => (
+                      <MenuEntry key={a.id} action={a} kind="context" />
+                    ))}
+                  </ContextMenuContent>
+                </ContextMenu>
+              );
+            })}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }

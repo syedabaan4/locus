@@ -657,3 +657,11 @@ pub struct ApplyDeltaResult {
     pub sessions_changed: bool,
     pub settings_changed: bool,
 }
+
+/// The popover panel's height in CSS px on the current screen, and the tallest it can be there.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PopoverHeight {
+    pub height: i32,
+    pub max_height: i32,
+}

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicI32, Ordering};
 use tauri::WebviewWindow;
 use windows::Win32::Foundation::{BOOL, HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
@@ -30,6 +31,81 @@ pub const POPOVER_REFERENCE_WORK_HEIGHT_LOGICAL: f64 = 1032.0;
 pub const POPOVER_MIN_ZOOM: f64 = 0.6;
 /// Never enlarged: a big screen at 100% is usually chosen for room, not bigger UI.
 pub const POPOVER_MAX_ZOOM: f64 = 1.0;
+
+/// The popover panel's default height, which is also the shortest it can be dragged to. Like
+/// every popover size it is in CSS px, before the screen zoom.
+pub const POPOVER_PANEL_MIN_HEIGHT: i32 = 528;
+/// What the window adds around the panel: the top gutter and the room below it.
+const POPOVER_WINDOW_EXTRA_HEIGHT: i32 = POPOVER_HEIGHT_LOGICAL - POPOVER_PANEL_MIN_HEIGHT;
+/// Space kept between the window and the bottom of the usable screen.
+const POPOVER_BOTTOM_MARGIN_LOGICAL: i32 = 8;
+
+/// The panel height the user chose by dragging. Kept as asked, so a taller choice comes back on
+/// a bigger screen; each screen clamps it to what fits.
+static POPOVER_PANEL_HEIGHT: AtomicI32 = AtomicI32::new(POPOVER_PANEL_MIN_HEIGHT);
+
+pub fn set_popover_panel_height(height: i32) {
+    POPOVER_PANEL_HEIGHT.store(height.max(POPOVER_PANEL_MIN_HEIGHT), Ordering::Relaxed);
+}
+
+/// The tallest panel that fits when the window can be `available_window_height` CSS px tall.
+pub fn popover_max_panel_height(available_window_height: f64) -> i32 {
+    if !(available_window_height > 0.0) {
+        return POPOVER_PANEL_MIN_HEIGHT;
+    }
+    (available_window_height.floor() as i32 - POPOVER_WINDOW_EXTRA_HEIGHT).max(POPOVER_PANEL_MIN_HEIGHT)
+}
+
+struct PopoverLayout {
+    work: RECT,
+    scale: f64,
+    zoom: f64,
+    /// Window top in physical px, before any clamping to the screen.
+    top: i32,
+    max_panel: i32,
+}
+
+fn popover_layout(pill_scale: f64) -> PopoverLayout {
+    let (work, scale) = primary_monitor_work_and_scale();
+    let ps = pill_scale.clamp(0.85, 1.4);
+
+    // Smaller screens get a proportionally smaller popover: the webview zooms its content and
+    // the window shrinks by the same factor, so the page still lays out at its CSS size.
+    let zoom = popover_zoom_for((work.bottom - work.top) as f64 / scale);
+
+    let pill_top_gutter = (PILL_TOP_GUTTER_LOGICAL as f64 * scale).round() as i32;
+    let pill_visual_h = (PILL_VISUAL_HEIGHT_LOGICAL as f64 * ps * scale).round() as i32;
+    // The gutter is inside the popover window, so it shrinks with the zoom.
+    let pop_top_gutter = (POPOVER_TOP_GUTTER_LOGICAL as f64 * scale * zoom).round() as i32;
+    let top_margin = (TOP_MARGIN_LOGICAL as f64 * scale).round() as i32;
+    let gap = (POPOVER_GAP_LOGICAL as f64 * scale).round() as i32;
+    let top = work.top + top_margin + pill_top_gutter + pill_visual_h + gap - pop_top_gutter;
+
+    let bottom = work.bottom - (POPOVER_BOTTOM_MARGIN_LOGICAL as f64 * scale).round() as i32;
+    let max_panel = popover_max_panel_height((bottom - top) as f64 / (scale * zoom));
+
+    PopoverLayout {
+        work,
+        scale,
+        zoom,
+        top,
+        max_panel,
+    }
+}
+
+impl PopoverLayout {
+    fn panel_height(&self) -> i32 {
+        POPOVER_PANEL_HEIGHT
+            .load(Ordering::Relaxed)
+            .clamp(POPOVER_PANEL_MIN_HEIGHT, self.max_panel)
+    }
+}
+
+/// The panel height in use on the current screen, and the tallest it can go there.
+pub fn popover_panel_height(pill_scale: f64) -> (i32, i32) {
+    let layout = popover_layout(pill_scale);
+    (layout.panel_height(), layout.max_panel)
+}
 
 fn to_win_hwnd(window: &WebviewWindow) -> Option<HWND> {
     window.hwnd().ok().map(|h| HWND(h.0 as *mut std::ffi::c_void))
@@ -247,31 +323,20 @@ pub fn position_popover_window(window: &WebviewWindow, offset_x: i32, pill_scale
         }
         disable_dwm_transitions(hwnd);
 
-        let (work, scale) = primary_monitor_work_and_scale();
-        let ps = pill_scale.clamp(0.85, 1.4);
-
-        // Smaller screens get a proportionally smaller popover: the webview zooms its content
-        // and the window shrinks by the same factor, so the page still lays out at 448x592.
-        let zoom = popover_zoom_for((work.bottom - work.top) as f64 / scale);
+        let layout = popover_layout(pill_scale);
+        let (work, scale, zoom) = (layout.work, layout.scale, layout.zoom);
         let _ = window.set_zoom(zoom);
 
+        let panel_h = layout.panel_height();
         let pw = (POPOVER_WIDTH_LOGICAL as f64 * scale * zoom).round() as i32;
-        let ph = (POPOVER_HEIGHT_LOGICAL as f64 * scale * zoom).round() as i32;
-        let pill_top_gutter = (PILL_TOP_GUTTER_LOGICAL as f64 * scale).round() as i32;
-        let pill_visual_h = (PILL_VISUAL_HEIGHT_LOGICAL as f64 * ps * scale).round() as i32;
-        // The gutter is inside the popover window, so it shrinks with the zoom.
-        let pop_top_gutter = (POPOVER_TOP_GUTTER_LOGICAL as f64 * scale * zoom).round() as i32;
-        let top_margin = (TOP_MARGIN_LOGICAL as f64 * scale).round() as i32;
-        let gap = (POPOVER_GAP_LOGICAL as f64 * scale).round() as i32;
+        let ph = ((panel_h + POPOVER_WINDOW_EXTRA_HEIGHT) as f64 * scale * zoom).round() as i32;
         let scaled_offset = (offset_x as f64 * scale).round() as i32;
 
         let center_x = work.left + (work.right - work.left) / 2 + scaled_offset;
         let min_x = work.left + 8;
         let max_x = (work.right - pw - 8).max(min_x);
         let x = (center_x - pw / 2).clamp(min_x, max_x);
-        let y = (work.top + top_margin + pill_top_gutter + pill_visual_h + gap - pop_top_gutter)
-            .min(work.bottom - ph - 8)
-            .max(work.top + 8);
+        let y = layout.top.min(work.bottom - ph - 8).max(work.top + 8);
 
         set_window_rect_exact(hwnd, x, y, pw, ph);
     }
