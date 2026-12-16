@@ -76,7 +76,7 @@ export function DeadlineSheet({
   const [dateStr, setDateStr] = useState(initialInputs.date);
   const [timeStr, setTimeStr] = useState(initialInputs.time);
   const [mode, setMode] = useState<ReminderMode>(
-    initial.dueAtUtc == null && initial.reminderMode === "none" ? "spaced" : initial.reminderMode,
+    initial.dueAtUtc == null && initial.reminderMode === "none" ? "custom" : initial.reminderMode,
   );
   const [count, setCount] = useState(Math.max(0, Math.min(10, initial.reminderCount || 2)));
   const [spacingVal, setSpacingVal] = useState(initialSpacing.value);

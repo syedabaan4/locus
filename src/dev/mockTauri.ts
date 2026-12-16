@@ -82,7 +82,7 @@ let settings: AppSettings = {
   idlePillStyle: "notch",
   notchScale: 1.0,
   notchWhileActive: false,
-  defaultReminderMode: "spaced",
+  defaultReminderMode: "custom",
   defaultReminderCount: 2,
   defaultReminderSpacingSec: 1800,
   defaultRemindAtDue: true,

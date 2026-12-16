@@ -422,7 +422,7 @@ function DeadlineSheet({
   });
   const [pickerMode, setPickerMode] = useState<"date" | "time" | null>(null);
   const [mode, setMode] = useState<ReminderMode>(
-    initial.dueAtUtc == null && initial.reminderMode === "none" ? "spaced" : initial.reminderMode,
+    initial.dueAtUtc == null && initial.reminderMode === "none" ? "custom" : initial.reminderMode,
   );
   const [count, setCount] = useState(Math.max(0, Math.min(10, initial.reminderCount || 2)));
   const initSpacing = spacingToUnitParts(initial.reminderSpacingSec);

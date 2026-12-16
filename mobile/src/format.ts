@@ -150,7 +150,7 @@ export function unitPartsToSec(value: number, unit: "min" | "hr" | "day"): numbe
 export function defaultDeadlineDraft(settings: AppSettings): DeadlineDraft {
   return {
     dueAtUtc: null,
-    reminderMode: settings.defaultReminderMode === "none" ? "spaced" : settings.defaultReminderMode,
+    reminderMode: settings.defaultReminderMode === "none" ? "custom" : settings.defaultReminderMode,
     reminderCount: settings.defaultReminderCount,
     reminderSpacingSec: settings.defaultReminderSpacingSec,
     remindAtDue: settings.defaultRemindAtDue,

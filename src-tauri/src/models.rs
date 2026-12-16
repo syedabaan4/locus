@@ -60,7 +60,7 @@ fn default_idle_pill_style() -> String {
 }
 
 fn default_reminder_mode() -> String {
-    "spaced".to_string()
+    "custom".to_string()
 }
 
 fn default_reminder_count() -> i64 {
@@ -145,7 +145,7 @@ impl Default for AppSettings {
             idle_pill_style: "notch".to_string(),
             notch_scale: 1.0,
             notch_while_active: false,
-            default_reminder_mode: "spaced".to_string(),
+            default_reminder_mode: "custom".to_string(),
             default_reminder_count: 2,
             default_reminder_spacing_sec: 1800,
             default_remind_at_due: true,

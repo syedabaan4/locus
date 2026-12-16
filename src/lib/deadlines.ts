@@ -16,7 +16,7 @@ export const APPROACHING_WINDOW_SEC = 2 * 3600;
 export function defaultDeadlineDraft(settings?: AppSettings | null): DeadlineDraft {
   return {
     dueAtUtc: null,
-    reminderMode: settings?.defaultReminderMode ?? "spaced",
+    reminderMode: settings?.defaultReminderMode ?? "custom",
     reminderCount: settings?.defaultReminderCount ?? 2,
     reminderSpacingSec: settings?.defaultReminderSpacingSec ?? 1800,
     remindAtDue: settings?.defaultRemindAtDue ?? true,

@@ -76,7 +76,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   gentleOvertime: true,
   soundEnabled: true,
   soundVolume: 0.65,
-  defaultReminderMode: "spaced",
+  defaultReminderMode: "custom",
   defaultReminderCount: 2,
   defaultReminderSpacingSec: 1800,
   defaultRemindAtDue: true,
