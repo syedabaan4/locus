@@ -78,7 +78,6 @@ let settings: AppSettings = {
   globalHotkeyStartPause: "Ctrl+Alt+S",
   globalHotkeyTogglePopover: "Ctrl+Alt+L",
   autostartEnabled: true,
-  coloredIdleRing: false,
   pillScale: 1.0,
   idlePillStyle: "notch",
   notchScale: 1.0,

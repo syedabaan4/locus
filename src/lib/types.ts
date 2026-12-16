@@ -54,7 +54,6 @@ export interface AppSettings {
   globalHotkeyStartPause: string;
   globalHotkeyTogglePopover: string;
   autostartEnabled: boolean;
-  coloredIdleRing: boolean;
   pillScale: number;
   idlePillStyle: "notch" | "orb";
   notchScale: number;

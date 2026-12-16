@@ -14,16 +14,7 @@ import { getOverallDeadlineUrgency } from "@/lib/deadlines";
 import { formatClockFlat } from "@/lib/format";
 import type { AppSettings, Preset, TaskItem, TimerPhase } from "@/lib/types";
 import { useTimerStore } from "@/stores/useTimerStore";
-import {
-  AwayGlyph,
-  BreakDoneGlyph,
-  BreakGlyph,
-  FocusRingGlyph,
-  FreeFocusGlyph,
-  IdleRing,
-  OvertimeGlyph,
-  PausedGlyph,
-} from "./PillGlyphs";
+import { ActiveBot, type ActiveBotMood, IdleBot } from "./PillBot";
 import { RollingDigits } from "./RollingDigits";
 import {
   FADE_EASE as EASE_OUT_CUBIC,
@@ -258,12 +249,6 @@ export function PillApp() {
   const countDirection: "down" | "up" =
     isOvertime || (snapshot?.mode === "free" && snapshot?.kind === "focus") ? "up" : "down";
 
-  const focusProgress = (() => {
-    const planned = snapshot?.plannedSec;
-    if (!planned || planned <= 0) return 0.12;
-    return Math.min(1, Math.max(0.03, (snapshot?.elapsedSec ?? 0) / planned));
-  })();
-
   const roundsTotal = Math.min(12, Math.max(2, snapshot?.roundsBeforeLong ?? 4));
   const roundIdx = snapshot?.roundIndex ?? 1;
 
@@ -276,19 +261,13 @@ export function PillApp() {
     return "text-focus";
   })();
 
-  const glyphKey = isAway
-    ? "away"
-    : isBreakDone
-      ? "break-done"
-      : isPaused
-        ? "paused"
-        : isBreak
-          ? "break"
-          : isOvertime
-            ? "overtime"
-            : snapshot?.mode === "free"
-              ? "flow"
-              : "focus";
+  const botMood: ActiveBotMood = isBreak
+    ? "resting"
+    : isOvertime
+      ? "hurrying"
+      : isPaused || isAway || isBreakDone
+        ? "waiting"
+        : "working";
 
   // Single persistent "active" viewKey for all active floating states so Pause/Resume/Overtime
   // never unmounts or remounts the clock, chevron, glyph, or dots
@@ -535,7 +514,7 @@ export function PillApp() {
               style={{ transform: "translate3d(0, 0, 0)" }}
               className="absolute inset-0 flex items-center justify-center"
             >
-              <IdleRing size="orb" scale={pillScale} colored={settings?.coloredIdleRing ?? false} />
+              <IdleBot size="orb" scale={pillScale} />
               {deadlineDotClass && (
                 <span
                   aria-hidden="true"
@@ -572,7 +551,7 @@ export function PillApp() {
               >
                 <div className="flex items-center gap-1.5 shrink-0">
                   <div className="relative flex items-center justify-center shrink-0">
-                    <IdleRing active size="compact" scale={pillScale} colored={settings?.coloredIdleRing ?? false} />
+                    <IdleBot size="compact" scale={pillScale} />
                     {deadlineDotClass && (
                       <span
                         aria-hidden="true"
@@ -663,31 +642,12 @@ export function PillApp() {
                   }}
                   className="relative shrink-0 flex items-center justify-between gap-1.5"
                 >
-                  {/* Uniform 15x15 glyph slot so switching Focus/Paused/Break never shifts layout */}
+                  {/* Uniform glyph slot; the bot stays mounted and changes mood with the phase */}
                   <div
                     style={{ width: glyphSlotPx, height: glyphSlotPx }}
                     className="relative flex items-center justify-center shrink-0"
                   >
-                    <AnimatePresence initial={false}>
-                      <motion.span
-                        key={glyphKey}
-                        initial={swapMotion.initial}
-                        animate={swapMotion.animate}
-                        exit={swapMotion.exit}
-                        style={{ transform: "translate3d(0, 0, 0)" }}
-                        className="absolute inset-0 flex items-center justify-center"
-                      >
-                        {glyphKey === "flow" && <FreeFocusGlyph distracted={isDistracted} scale={pillScale} />}
-                        {glyphKey === "focus" && (
-                          <FocusRingGlyph progress={focusProgress} distracted={isDistracted} scale={pillScale} />
-                        )}
-                        {glyphKey === "overtime" && <OvertimeGlyph scale={pillScale} />}
-                        {glyphKey === "break" && <BreakGlyph scale={pillScale} />}
-                        {glyphKey === "break-done" && <BreakDoneGlyph scale={pillScale} />}
-                        {glyphKey === "paused" && <PausedGlyph scale={pillScale} />}
-                        {glyphKey === "away" && <AwayGlyph scale={pillScale} />}
-                      </motion.span>
-                    </AnimatePresence>
+                    <ActiveBot mood={botMood} distracted={isDistracted} scale={pillScale} />
                     {deadlineDotClass && (
                       <span
                         aria-hidden="true"

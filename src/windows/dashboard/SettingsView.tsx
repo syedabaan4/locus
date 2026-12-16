@@ -362,16 +362,6 @@ export function SettingsView() {
             </SettingRow>
           </>
         )}
-        <SettingRow
-          title="Colored idle ring"
-          description="Tint the idle ring with the app icon colors."
-        >
-          <Switch
-            checked={settings.coloredIdleRing}
-            onCheckedChange={(v) => void update({ coloredIdleRing: v })}
-            aria-label="Colored idle ring"
-          />
-        </SettingRow>
           </Card>
         </SectionPanel>
 

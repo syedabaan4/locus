@@ -2,7 +2,7 @@
 
 Locus is a local-first focus timer for Windows 11, built with Tauri 2 (Rust backend, React 19 frontend). It has three windows:
 
-- **pill**: an always-on-top HUD at the top edge of the screen. Supports a minimal top-edge **notch** style (default, with optional active progress bar) and a floating **orb/pill** style, with independent `pillScale` (0.85–1.4) and `notchScale` (0.7–2.0) sliders in Settings.
+- **pill**: an always-on-top HUD at the top edge of the screen. Supports a minimal top-edge **notch** style (default, with optional active progress bar) and a floating **orb/pill** style, with independent `pillScale` (0.85–1.4) and `notchScale` (0.7–2.0) sliders in Settings. A small animated bot (see [Pill bot](#pill-bot)) sits in the idle orb, the hover bar and the active pill's glyph slot.
 - **popover**: a 400×528 panel that drops down from the pill. It holds the timer controls, cadence selector (built-in Pomodoro presets, custom cadences, and Flow mode), and the Today, Tasks and Insights tabs.
 - **dashboard**: a normal window with Daily, Weekly, Monthly, Patterns and Settings views. Settings is split into sections with its own vertical nav (icons only below `lg`); keep each section short enough to fit the 900×620 minimum window without scrolling.
 
@@ -37,6 +37,7 @@ mobile/                                   Expo Android app (own AGENTS.md: UI st
 src/
   assets/app-icon.png                     Dashboard brand icon and favicon (mirrors src-tauri/icons/)
   windows/{pill,popover,dashboard}/       Each window's app; main.tsx mounts it
+  windows/pill/PillBot.tsx                The pill's animated bot (bot-avatars), its moods and tuning
   components/ui/                          shadcn/ui components (generated, then lightly customized)
   components/locus/                       Shared app components (stat row, empty state, period nav, …)
   lib/api.ts                              Every Tauri command and event the frontend uses
@@ -100,7 +101,7 @@ The popover's transparent window is 448×592 in Tauri, so preview it at a deskto
 - **Keep it plain.** The UI was deliberately cleaned of LLM-style decoration. Don't reintroduce:
   - glows, drop-shadows used as glows, backdrop blur, gradient fills, or blur-in transitions (`.pill-island` is intentionally borderless with no state tint or glow);
   - pulsing or pinging dots;
-  - looping animations on static states (the one intentional exception is `IdleRing.tsx`, the optional flowing idle ring in orb mode);
+  - looping animations on static states (the one intentional exception is the `bot-avatars` bot in `PillBot.tsx`, shown in the idle orb, the hover bar and the active pill's glyph slot);
   - cards nested in cards, or a grid of identical stat cards (use `StatGrid`/`StatCard`, a row divided by hairlines);
   - decorative icons on headings, stats or empty states (icons belong on icon-only buttons and in navigation);
   - small uppercase labels above headings, or sparkle icons;
@@ -118,6 +119,35 @@ The popover's transparent window is 448×592 in Tauri, so preview it at a deskto
   - Keep `key="active"` mounted across active pill states and `key="notch"` across idle/active notch. Content that changes inside a mounted layer (glyph, clock/Away, extra buttons, round dots, pause/play) crossfades or slides; it never pops.
   - Snap the notch progress bar width to even pixels so it stays centered.
   - Popover open uses CSS `@starting-style` (`260ms` transform, `210ms` opacity), and popover tooltips/toasts stay clipped inside the popover HUD.
+
+## Pill bot
+
+The pill shows a bot from [`bot-avatars`](https://libraries.dev/bots) (MIT, no dependencies, draws on a 2D canvas). It is pinned to exactly `0.2.2` in `package.json`, because `PillBot.tsx` relies on lower-level exports whose behaviour could change between versions. Check the bot still looks and moves right before bumping it.
+
+- **Where it shows.** `IdleBot` sits in the idle orb (21 px × `pillScale`) and the idle hover bar (16 px). `ActiveBot` sits in the active pill's glyph slot (17 px) and replaced the old progress ring and phase glyphs. The collapsed notch has no bot.
+- **How it's drawn.** `PillBot.tsx` does not use the `<BotAvatar>` component. It runs the library's `BotAvatarSim` and calls `drawBotAvatarFrame` itself, so it can change the pose before every frame. Like the component, the canvas is `BOT_AVATAR_OVERSCAN` (1.5) × `size`, with negative margins, so the body stays centred in a `size` box while it moves.
+- **The look.** A `circle` body in `crisp` shading, pearl `#DCE2F2` (the app icon's ring), `saturation` 1 so colours stay as given, and `theme: "dark"`. The pill window never applies the light theme, so don't let the library fall back to the OS colour scheme. Pearl is a deliberate exception to "colour carries meaning". The only meaningful colour on the bot is red for distraction.
+- **Moods.** Each mood is a `Motion` record: `state`, `speed`, `lift`, `jumpEvery`, `jumpHeight`, `turn` and `glare`. `PillApp` maps the timer phase to a mood:
+
+  | Phase | Mood | What it does |
+  | --- | --- | --- |
+  | Idle | `IDLE` | Looks around; a small hop and flip about every 12 s |
+  | Focus, Flow | `working` | Library `working` state at speed 0.75, hops scaled to a bob |
+  | Overtime | `hurrying` | Same as working, speed 0.95 |
+  | Break | `resting` | Library `sleeping` state |
+  | Paused, Away, Break done | `waiting` | Idle look-around, no hops |
+  | Distracting app in front (focus) | `ANGRY` | Red, narrowed eyes, head down and a fixed stare, puffed up, shakes when it starts and about every 3 s after |
+
+- **Things to know when tuning.**
+  - The library's `working` hops have a fixed height (18 body units, and 26 on every third hop, which also spins). `jumpHeight` doesn't affect them. `lift` scales the vertical travel, and `WORKING_SETTLE` (6 units, weighted by the working blend `pose.w[1]`) moves the bob back down so its *average* position matches the resting position. If you change the working `lift` or `speed`, re-measure that offset: sample the silhouette's vertical centre over a few seconds and compare it with the paused state.
+  - Keep `jumpHeight` around 14 so idle flips aren't clipped by the 26 px orb or the 28 px bar (`.pill-island` has `overflow: hidden`).
+  - Theme tokens are oklch, which the library can't parse. `tokenHex()` converts them to hex through a canvas and caches the result.
+  - Colour changes are eased over 220 ms by `useTweenedColor`. Mood changes are the simulator's own cross-animation, because one bot stays mounted through the whole active session. Never key or remount it per phase.
+  - The library has no angry face and no eyebrows. Negative `laugh` is clamped, so it does nothing. The glare comes only from the lids (`blinkL`/`blinkR`), the head pose, the shakes and the colour.
+  - Wear (hats, glasses and so on) appears instantly when the prop changes; the library has no transition for it. We tried a party hat for Break done and dropped it.
+  - Reduced motion draws one still pose per mood and runs no animation loop.
+  - A click calls `sim.poke()`, a hop and full turn. The eyes and head follow the cursor while it is within about three head widths, but not while the bot is angry.
+- **Library props we don't use but could.** 18 body `type`s; `face: "mouth"`; `shading` `plastic`/`fabric`/`smooth`/`flat`, with `light`, `shadow`, `highlight`, `rim`, `spread`, `depth` and `roundness`; `brightness`; wear (`hat`, `glasses`, `headphones`, `bowTie`, `accessoryColor`); `whirl`; and the full jump shape (`jumpTime`, `jumpSquash*`, `jumpSpin`, `jumpLean` and others). The full list is in `node_modules/bot-avatars/dist/index.d.ts`. With our own renderer, these map to `BotAvatarDrawConfig` fields, or to `sim.setJump()` and `sim.setTurn()`.
 
 ## Platform notes
 

@@ -97,8 +97,6 @@ pub struct AppSettings {
     pub global_hotkey_start_pause: String,
     pub global_hotkey_toggle_popover: String,
     pub autostart_enabled: bool,
-    #[serde(default)]
-    pub colored_idle_ring: bool,
     #[serde(default = "default_pill_scale")]
     pub pill_scale: f64,
     #[serde(default = "default_idle_pill_style")]
@@ -143,7 +141,6 @@ impl Default for AppSettings {
             global_hotkey_start_pause: "Ctrl+Alt+S".to_string(),
             global_hotkey_toggle_popover: "Ctrl+Alt+L".to_string(),
             autostart_enabled: false,
-            colored_idle_ring: false,
             pill_scale: 1.0,
             idle_pill_style: "notch".to_string(),
             notch_scale: 1.0,
