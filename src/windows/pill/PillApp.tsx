@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, Coffee, Pause, Play, SkipForward, X } from "lucide-react";
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/react";
 import {
@@ -20,10 +20,15 @@ import {
   FADE_EASE as EASE_OUT_CUBIC,
   FADE_EASE_CSS,
   REDUCED_MS,
-  SHELL_EASE_CSS,
-  SHELL_MS,
-  springEase,
+  SHELL_SPRING,
+  SPRING_OMEGA,
+  SPRING_OMEGA_REDUCED,
+  createSpring,
+  snapSpring,
+  stepSpring,
 } from "./pillMotion";
+
+type PillViewKey = "notch" | "dormant-orb" | "dormant-bar" | "active";
 
 export function PillApp() {
   const reducedMotion = useReducedMotion();
@@ -125,10 +130,12 @@ export function PillApp() {
   const notchScale = Math.min(2.0, Math.max(0.7, settings?.notchScale ?? 1));
   const idleStyle = settings?.idlePillStyle ?? "notch";
   const notchWhileActive = idleStyle === "notch" && (settings?.notchWhileActive ?? false);
-  const btnPx = Math.round(18 * pillScale);
+  // Keep button and icon sizes even integers so icons sit on exact integer margins inside
+  // circular buttons and buttons sit on exact margins inside the even-height pill bar.
+  const btnPx = Math.round((18 * pillScale) / 2) * 2;
   const chevBtnPx = btnPx;
-  const iconSmPx = Math.round(9 * pillScale);
-  const iconMdPx = Math.round(11 * pillScale);
+  const iconSmPx = Math.round((9 * pillScale) / 2) * 2;
+  const iconMdPx = Math.round((11.5 * pillScale) / 2) * 2;
   const clockFontPx = +(12.5 * pillScale).toFixed(1);
   const labelFontPx = +(12 * pillScale).toFixed(1);
   const dotPx = +(3.5 * pillScale).toFixed(1);
@@ -136,17 +143,20 @@ export function PillApp() {
   const showPomodoroDots =
     snapshot?.mode === "pomodoro" && (isFocus || isBreakDone || (isPaused && snapshot?.kind === "focus"));
 
+  // Round floating widths/heights to even integers so centered half-widths land on exact pixel
+  // boundaries when settled at any pillScale/notchScale.
+  const sc = (w: number, h: number) => ({
+    width: Math.round((w * pillScale) / 2) * 2,
+    height: Math.round((h * pillScale) / 2) * 2,
+  });
+  const scNotch = (w: number, h: number) => ({
+    width: Math.round((w * notchScale) / 2) * 2,
+    height: Math.round(h * notchScale),
+  });
+
   // Target pill geometry synced cleanly with Rust cursor hit-testing
   // All floating pill bars share a uniform 28px height so icons/text never shift vertically on hover
   const { width: targetWidth, height: targetHeight } = (() => {
-    const sc = (w: number, h: number) => ({
-      width: Math.round(w * pillScale),
-      height: Math.round(h * pillScale),
-    });
-    const scNotch = (w: number, h: number) => ({
-      width: Math.round(w * notchScale),
-      height: Math.round(h * notchScale),
-    });
     if (isDormant) {
       if (popoverOpen) return sc(98, 28);
       if (isHovered) return sc(108, 28);
@@ -171,10 +181,10 @@ export function PillApp() {
       return isExpanded ? sc(showPomodoroDots ? 188 : 162, 28) : sc(100, 28);
     }
     // runningFocus
-    return isExpanded ? sc(188, 28) : sc(100, 28);
+    return isExpanded ? sc(showPomodoroDots ? 188 : 162, 28) : sc(100, 28);
   })();
 
-  const targetRadius = Math.round(targetHeight / 2);
+  const targetRadius = targetHeight / 2;
 
   useEffect(() => {
     void api.setPillHitWidth(targetWidth);
@@ -271,7 +281,7 @@ export function PillApp() {
 
   // Single persistent "active" viewKey for all active floating states so Pause/Resume/Overtime
   // never unmounts or remounts the clock, chevron, glyph, or dots
-  const viewKey = (() => {
+  const viewKey: PillViewKey = (() => {
     if (isDormant) {
       if (popoverOpen || isHovered) return "dormant-bar";
       return idleStyle === "notch" ? "notch" : "dormant-orb";
@@ -330,12 +340,9 @@ export function PillApp() {
     setSnapshot(next);
   };
 
-  const shellDurationMs = reducedMotion ? REDUCED_MS : SHELL_MS;
-  const shellEase = reducedMotion ? FADE_EASE_CSS : SHELL_EASE_CSS;
-  const shellTransitionCss = `width ${shellDurationMs}ms ${shellEase}, height ${shellDurationMs}ms ${shellEase}, border-radius ${shellDurationMs}ms ${shellEase}, transform ${shellDurationMs}ms ${shellEase}`;
   const widthMotion = reducedMotion
     ? { duration: REDUCED_MS / 1000, ease: EASE_OUT_CUBIC }
-    : { duration: SHELL_MS / 1000, ease: springEase };
+    : SHELL_SPRING;
   const swapMotion = {
     initial: { opacity: 0 },
     animate: { opacity: 1, transition: { duration: 0.16, ease: EASE_OUT_CUBIC } },
@@ -402,45 +409,203 @@ export function PillApp() {
   const notchDeadlineSvgPx = Math.max(6, Math.round(7 * notchScale));
   const pillDeadlineDotPx = Math.max(4, Math.round(4.5 * pillScale));
 
-  const pillBarH = Math.round(28 * pillScale);
+  const pillBarH = sc(28, 28).height;
   const glyphSlotPx = Math.round(15 * pillScale);
-  const dormantHoverW = Math.round(108 * pillScale);
-  const dormantOpenW = Math.round(98 * pillScale);
+  const dormantHoverW = sc(108, 28).width;
+  const dormantOpenW = sc(98, 28).width;
   const dormantBarH = pillBarH;
   const dormantPadL = Math.round(8 * pillScale);
   const dormantPadR = Math.max(2, (dormantBarH - chevBtnPx) / 2);
+  const targetDormantW = popoverOpen ? dormantOpenW : dormantHoverW;
 
   const activePadX = Math.round(9 * pillScale);
   const activeControlsRightInset = Math.max(2, (pillBarH - chevBtnPx) / 2);
   const activeControlsCount = isAway ? 1 : isOvertime || isBreak || isBreakDone ? 3 : 2;
   const activeControlsWidth =
     3 + activeControlsCount * btnPx + (activeControlsCount - 1) * 2;
-  const activeClockReserve = Math.max(
-    0,
-    activeControlsRightInset + activeControlsWidth + Math.round(6 * pillScale) - activePadX,
-  );
-  const activeExpandedWidth = (() => {
-    const base = isOvertime
-      ? 196
-      : isBreakDone
-        ? showPomodoroDots
-          ? 204
-          : 176
-        : isBreak
-          ? 184
-          : isAway
-            ? 162
-            : isPaused
-              ? showPomodoroDots
-                ? 188
-                : 162
-              : 188;
-    return Math.round(base * pillScale);
-  })();
+  const activeClockRightInset = isExpanded
+    ? activeControlsRightInset + activeControlsWidth + Math.round(6 * pillScale)
+    : activePadX;
+  const targetActiveLayoutW = viewKey === "active" ? targetWidth : sc(188, 28).width;
+  // Clock right edge relative to pill center: stays almost stationary on focus expand (+41 -> +42)
+  // and glides cleanly on phase switches without fighting shell width expansion.
+  const targetClockRightX = targetActiveLayoutW / 2 - activeClockRightInset;
+
   const pillY = isDragging ? 12.5 : isNotchCollapsed ? 0 : 14;
-  const pillBorderRadius = isNotchCollapsed
-    ? `0px 0px ${notchBottomRadius}px ${notchBottomRadius}px`
-    : `${targetRadius}px`;
+  const targetRTop = isNotchCollapsed ? 0 : targetRadius;
+  const targetRBot = isNotchCollapsed ? notchBottomRadius : targetRadius;
+
+  // ── Unified critically-damped spring engine ─────────────────────────────────
+  // Drives shell width, height, y, corner radii, inner layout widths, and clock X
+  // in ONE requestAnimationFrame tick so main-thread geometry and GPU transforms
+  // never drift out of phase, never overshoot by 1px, and preserve momentum on interrupt.
+  const shellOuterRef = useRef<HTMLDivElement | null>(null);
+  const shellSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const dormantInnerRef = useRef<HTMLDivElement | null>(null);
+  const activeInnerRef = useRef<HTMLDivElement | null>(null);
+  const activeClockRef = useRef<HTMLDivElement | null>(null);
+
+  const springsRef = useRef({
+    w: createSpring(targetWidth),
+    h: createSpring(targetHeight),
+    y: createSpring(pillY),
+    rTop: createSpring(targetRTop),
+    rBot: createSpring(targetRBot),
+    dormantW: createSpring(targetDormantW),
+    activeW: createSpring(targetActiveLayoutW),
+    clockRightX: createSpring(targetClockRightX),
+  });
+  const rafRef = useRef<number>(0);
+  const lastFrameRef = useRef<number>(0);
+  const hydratedRef = useRef<boolean>(false);
+  const prevViewKeyRef = useRef<PillViewKey>(viewKey);
+  const omegaRef = useRef<number>(reducedMotion ? SPRING_OMEGA_REDUCED : SPRING_OMEGA);
+  omegaRef.current = reducedMotion ? SPRING_OMEGA_REDUCED : SPRING_OMEGA;
+
+  const pillBarHRef = useRef(pillBarH);
+  pillBarHRef.current = pillBarH;
+
+  const applyDom = useCallback(() => {
+    const s = springsRef.current;
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const snapPx = (v: number) => Math.round(v * dpr) / dpr;
+    const halfBarH = pillBarHRef.current / 2;
+
+    const shellOuter = shellOuterRef.current;
+    const shellSurface = shellSurfaceRef.current;
+    if (shellOuter) {
+      const dw = snapPx(s.w.value);
+      const dh = snapPx(s.h.value);
+      shellOuter.style.width = `${dw}px`;
+      shellOuter.style.height = `${dh}px`;
+      shellOuter.style.transform = `translate3d(${-dw / 2}px, ${s.y.value}px, 0)`;
+    }
+    if (shellSurface) {
+      const rt = Math.max(0, s.rTop.value);
+      const rb = Math.max(0, s.rBot.value);
+      shellSurface.style.borderRadius = `${rt}px ${rt}px ${rb}px ${rb}px`;
+    }
+    const dormantInner = dormantInnerRef.current;
+    if (dormantInner) {
+      const dw = snapPx(s.dormantW.value);
+      dormantInner.style.width = `${dw}px`;
+      dormantInner.style.transform = `translate3d(${-dw / 2}px, ${-halfBarH}px, 0)`;
+    }
+    const activeInner = activeInnerRef.current;
+    const activeClock = activeClockRef.current;
+    if (activeInner) {
+      const aw = snapPx(s.activeW.value);
+      activeInner.style.width = `${aw}px`;
+      activeInner.style.transform = `translate3d(${-aw / 2}px, ${-halfBarH}px, 0)`;
+      if (activeClock) {
+        const clockTx = -(aw / 2 - s.clockRightX.value);
+        activeClock.style.transform = `translate3d(${clockTx}px, 0, 0)`;
+      }
+    }
+  }, []);
+
+  const ensureLoop = useCallback(() => {
+    if (rafRef.current) return;
+    lastFrameRef.current = 0;
+    const tick = (now: number) => {
+      const dt = lastFrameRef.current ? Math.min(0.032, (now - lastFrameRef.current) / 1000) : 1 / 120;
+      lastFrameRef.current = now;
+      const omega = omegaRef.current;
+      const s = springsRef.current;
+      let moving = false;
+      if (stepSpring(s.w, dt, omega)) moving = true;
+      if (stepSpring(s.h, dt, omega)) moving = true;
+      if (stepSpring(s.y, dt, omega)) moving = true;
+      if (stepSpring(s.rTop, dt, omega)) moving = true;
+      if (stepSpring(s.rBot, dt, omega)) moving = true;
+      if (stepSpring(s.dormantW, dt, omega)) moving = true;
+      if (stepSpring(s.activeW, dt, omega)) moving = true;
+      if (stepSpring(s.clockRightX, dt, omega)) moving = true;
+      applyDom();
+      if (moving) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        rafRef.current = 0;
+      }
+    };
+    rafRef.current = requestAnimationFrame(tick);
+  }, [applyDom]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const s = springsRef.current;
+    const isHydrated = settings !== null && snapshot !== null;
+    const prevView = prevViewKeyRef.current;
+    prevViewKeyRef.current = viewKey;
+
+    if (!hydratedRef.current) {
+      if (isHydrated) hydratedRef.current = true;
+      snapSpring(s.w, targetWidth);
+      snapSpring(s.h, targetHeight);
+      snapSpring(s.y, pillY);
+      snapSpring(s.rTop, targetRTop);
+      snapSpring(s.rBot, targetRBot);
+      snapSpring(s.dormantW, targetDormantW);
+      snapSpring(s.activeW, targetActiveLayoutW);
+      snapSpring(s.clockRightX, targetClockRightX);
+      applyDom();
+      return;
+    }
+
+    s.w.target = targetWidth;
+    s.h.target = targetHeight;
+    s.y.target = pillY;
+    s.rTop.target = targetRTop;
+    s.rBot.target = targetRBot;
+
+    if (viewKey === "dormant-bar") {
+      if (prevView !== "dormant-bar") {
+        snapSpring(s.dormantW, targetDormantW);
+      } else {
+        s.dormantW.target = targetDormantW;
+      }
+    }
+
+    if (viewKey === "active") {
+      if (prevView !== "active") {
+        snapSpring(s.activeW, targetActiveLayoutW);
+        snapSpring(s.clockRightX, targetClockRightX);
+      } else {
+        s.activeW.target = targetActiveLayoutW;
+        s.clockRightX.target = targetClockRightX;
+      }
+    }
+
+    applyDom();
+    ensureLoop();
+  }, [
+    settings,
+    snapshot,
+    viewKey,
+    targetWidth,
+    targetHeight,
+    pillY,
+    targetRTop,
+    targetRBot,
+    targetDormantW,
+    targetActiveLayoutW,
+    targetClockRightX,
+    applyDom,
+    ensureLoop,
+  ]);
+
+  const breakDoneLabel =
+    isExpanded && snapshot?.mode === "pomodoro" && roundIdx > 1
+      ? `Round ${roundIdx}`
+      : "Ready";
 
   return (
     <MotionConfig reducedMotion="user">
@@ -449,29 +614,26 @@ export function PillApp() {
           e.preventDefault();
           if (!isDragging) void api.showPillMenu(isNotchCollapsed);
         }}
-        className={`w-full h-full flex flex-col items-center justify-start overflow-visible transition-opacity duration-200 ${
+        className={`w-full h-full relative overflow-visible transition-opacity duration-200 ${
           dimmed ? "opacity-35 hover:opacity-100" : "opacity-100"
         }`}
       >
-        {/* Pill — single synchronized CSS timeline so width, height, radius, y, and inner transforms finish on the exact same frame */}
+        {/* Pill — anchored at horizontal stage center (50%); width, height, y, and radii update on one RAF spring */}
         <div
+          ref={shellOuterRef}
           style={{
-            width: targetWidth,
-            height: targetHeight,
-            transform: `translate3d(0, ${pillY}px, 0)`,
-            transition: shellTransitionCss,
+            position: "absolute",
+            left: "50%",
+            top: 0,
+            willChange: "transform",
           }}
-          className="relative"
         >
         <div
+          ref={shellSurfaceRef}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={(e) => void finishPointer(e, false)}
           onPointerCancel={(e) => void finishPointer(e, true)}
-          style={{
-            borderRadius: pillBorderRadius,
-            transition: `border-radius ${shellDurationMs}ms ${shellEase}`,
-          }}
           title={isDormant ? "Open Locus (Ctrl+Alt+L)" : "Toggle Locus panel (Ctrl+Alt+L)"}
           className={`relative size-full pill-island overflow-hidden select-none ${
             isDragging ? "cursor-grabbing" : "cursor-pointer"
@@ -485,7 +647,7 @@ export function PillApp() {
               initial={notchContentMotion.initial}
               animate={notchContentMotion.animate}
               exit={notchContentMotion.exit}
-              style={{ transform: "translate3d(0, 0, 0)" }}
+              style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
               className="absolute inset-0 flex items-center justify-center pt-[1px]"
             >
               <div
@@ -499,10 +661,12 @@ export function PillApp() {
               >
                 <div
                   style={{
-                    width: `${isDormant ? 0 : Math.round(notchProgress * 100)}%`,
-                    transition: `width ${reducedMotion ? REDUCED_MS : 320}ms ${FADE_EASE_CSS}, background-color 300ms ease`,
+                    transform: `scaleX(${isDormant ? 0 : notchProgress}) translateZ(0)`,
+                    transformOrigin: "left center",
+                    willChange: "transform",
+                    transition: `transform ${reducedMotion ? REDUCED_MS : 320}ms ${FADE_EASE_CSS}, background-color 300ms ease`,
                   }}
-                  className={`h-full rounded-full ${notchFillClass}`}
+                  className={`w-full h-full rounded-full ${notchFillClass}`}
                 />
               </div>
             </motion.div>
@@ -514,7 +678,7 @@ export function PillApp() {
               initial={notchContentMotion.initial}
               animate={notchContentMotion.animate}
               exit={notchContentMotion.exit}
-              style={{ transform: "translate3d(0, 0, 0)" }}
+              style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
               className="absolute inset-0 flex items-center justify-center"
             >
               <IdleBot size="orb" scale={pillScale} />
@@ -539,18 +703,21 @@ export function PillApp() {
               initial={pillContentMotion.initial}
               animate={pillContentMotion.animate}
               exit={pillContentMotion.exit}
-              style={{ transform: "translate3d(0, 0, 0)" }}
-              className="absolute inset-0 flex items-center justify-center"
+              style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
+              className="absolute inset-0"
             >
               <div
+                ref={dormantInnerRef}
                 style={{
-                  width: popoverOpen ? dormantOpenW : dormantHoverW,
+                  position: "absolute",
+                  left: "50%",
+                  top: "50%",
                   height: dormantBarH,
                   paddingLeft: dormantPadL,
                   paddingRight: dormantPadR,
-                  transition: `width ${shellDurationMs}ms ${shellEase}`,
+                  willChange: "transform",
                 }}
-                className="shrink-0 flex items-center justify-between gap-1.5"
+                className="flex items-center justify-between gap-1.5"
               >
                 <div className="flex items-center gap-1.5 shrink-0">
                   <div className="relative flex items-center justify-center shrink-0">
@@ -590,6 +757,7 @@ export function PillApp() {
                       height: btnPx,
                       opacity: popoverOpen ? 0 : 1,
                       transform: "translate3d(0, 0, 0)",
+                      willChange: "opacity",
                       pointerEvents: popoverOpen ? "none" : "auto",
                       transition: `opacity 160ms ${FADE_EASE_CSS}, background-color 150ms ease`,
                     }}
@@ -610,6 +778,7 @@ export function PillApp() {
                       height: chevBtnPx,
                       opacity: popoverOpen ? 1 : 0,
                       transform: "translate3d(0, 0, 0)",
+                      willChange: "opacity",
                       pointerEvents: "none",
                       transition: `opacity 160ms ${FADE_EASE_CSS}`,
                     }}
@@ -633,17 +802,21 @@ export function PillApp() {
                 initial={pillContentMotion.initial}
                 animate={pillContentMotion.animate}
                 exit={pillContentMotion.exit}
-                style={{ transform: "translate3d(0, 0, 0)" }}
-                className="absolute inset-0 flex items-center justify-center"
+                style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
+                className="absolute inset-0"
               >
                 <div
+                  ref={activeInnerRef}
                   style={{
-                    width: notchWhileActive ? activeExpandedWidth : "100%",
+                    position: "absolute",
+                    left: "50%",
+                    top: "50%",
                     height: pillBarH,
                     paddingLeft: activePadX,
                     paddingRight: activePadX,
+                    willChange: "transform",
                   }}
-                  className="relative shrink-0 flex items-center justify-between gap-1.5"
+                  className="flex items-center"
                 >
                   {/* Uniform glyph slot; the bot stays mounted and changes mood with the phase */}
                   <div
@@ -667,6 +840,7 @@ export function PillApp() {
                         left: activePadX + glyphSlotPx + Math.round(7 * pillScale),
                         opacity: showPomodoroDots && isExpanded ? 1 : 0,
                         transform: "translate3d(0, 0, 0)",
+                        willChange: "opacity",
                         transition:
                           showPomodoroDots && isExpanded
                             ? `opacity 170ms ${FADE_EASE_CSS} ${reducedMotion ? 0 : 60}ms`
@@ -717,40 +891,50 @@ export function PillApp() {
                     </div>
                   )}
 
-                  {/* Clock — pure GPU translate3d synced to the exact same 220ms curve as the pill shell */}
+                  {/* Clock — positioned in center-relative screen space on the exact same RAF tick as shell width */}
                   <div
+                    ref={activeClockRef}
                     style={{
-                      transform: `translate3d(${isExpanded ? -activeClockReserve : 0}px, 0, 0)`,
-                      transition: `transform ${shellDurationMs}ms ${shellEase}`,
+                      position: "absolute",
+                      top: 0,
+                      bottom: 0,
+                      right: 0,
+                      willChange: "transform",
                     }}
-                    className="relative flex items-center shrink-0"
+                    className="pointer-events-none"
                   >
-                    <AnimatePresence initial={false} mode="popLayout" anchorX="right">
+                    <AnimatePresence initial={false}>
                       {isAway ? (
                         <motion.span
                           key="away"
                           initial={swapMotion.initial}
                           animate={swapMotion.animate}
                           exit={swapMotion.exit}
-                          style={{ fontSize: labelFontPx }}
-                          className="inline-flex items-center leading-none font-medium tracking-tight text-overtime select-none"
+                          style={{
+                            fontSize: labelFontPx,
+                            transform: "translate3d(0, 0, 0)",
+                            willChange: "opacity",
+                          }}
+                          className="absolute right-0 top-0 bottom-0 inline-flex items-center whitespace-nowrap leading-none font-medium tracking-tight text-overtime select-none"
                         >
                           Away
                         </motion.span>
                       ) : isBreakDone ? (
                         <motion.span
-                          key="break-done"
+                          key={`break-done-${breakDoneLabel}`}
                           initial={swapMotion.initial}
                           animate={swapMotion.animate}
                           exit={swapMotion.exit}
-                          style={{ fontSize: labelFontPx }}
-                          className={`inline-flex items-center whitespace-nowrap leading-none font-medium tracking-tight text-break select-none ${
+                          style={{
+                            fontSize: labelFontPx,
+                            transform: "translate3d(0, 0, 0)",
+                            willChange: "opacity",
+                          }}
+                          className={`absolute right-0 top-0 bottom-0 inline-flex items-center whitespace-nowrap leading-none font-medium tracking-tight text-break select-none ${
                             isExpanded ? "" : "break-done-breathe"
                           }`}
                         >
-                          {isExpanded && snapshot?.mode === "pomodoro" && roundIdx > 1
-                            ? `Round ${roundIdx}`
-                            : "Ready"}
+                          {breakDoneLabel}
                         </motion.span>
                       ) : (
                         <motion.span
@@ -758,8 +942,12 @@ export function PillApp() {
                           initial={swapMotion.initial}
                           animate={swapMotion.animate}
                           exit={swapMotion.exit}
-                          style={{ fontSize: clockFontPx }}
-                          className="inline-flex items-center leading-none translate-y-[0.05em]"
+                          style={{
+                            fontSize: clockFontPx,
+                            transform: "translate3d(0, 0.05em, 0)",
+                            willChange: "opacity",
+                          }}
+                          className="absolute right-0 top-0 bottom-0 inline-flex items-center whitespace-nowrap leading-none"
                         >
                           <RollingDigits
                             value={clockStr}
@@ -777,6 +965,7 @@ export function PillApp() {
                       right: activeControlsRightInset,
                       opacity: isExpanded ? 1 : 0,
                       transform: "translate3d(0, 0, 0)",
+                      willChange: "opacity",
                       pointerEvents: isExpanded ? "auto" : "none",
                       transition: isExpanded
                         ? `opacity 170ms ${FADE_EASE_CSS} ${reducedMotion ? 0 : 60}ms`
@@ -794,6 +983,7 @@ export function PillApp() {
                         animate={{ width: btnPx + 2, opacity: 1 }}
                         exit={{ width: 0, opacity: 0 }}
                         transition={{ width: widthMotion, opacity: { duration: 0.14, ease: EASE_OUT_CUBIC } }}
+                        style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
                         className="flex shrink-0 overflow-hidden"
                       >
                       <button
@@ -817,6 +1007,7 @@ export function PillApp() {
                         animate={{ width: btnPx + 2, opacity: 1 }}
                         exit={{ width: 0, opacity: 0 }}
                         transition={{ width: widthMotion, opacity: { duration: 0.14, ease: EASE_OUT_CUBIC } }}
+                        style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
                         className="flex shrink-0 overflow-hidden"
                       >
                       <button
@@ -840,6 +1031,7 @@ export function PillApp() {
                           animate={{ width: btnPx + 2, opacity: 1 }}
                           exit={{ width: 0, opacity: 0 }}
                           transition={{ width: widthMotion, opacity: { duration: 0.14, ease: EASE_OUT_CUBIC } }}
+                          style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
                           className="flex shrink-0 overflow-hidden"
                         >
                           <button
@@ -860,6 +1052,7 @@ export function PillApp() {
                           animate={{ width: btnPx + 2, opacity: 1 }}
                           exit={{ width: 0, opacity: 0 }}
                           transition={{ width: widthMotion, opacity: { duration: 0.14, ease: EASE_OUT_CUBIC } }}
+                          style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
                           className="flex shrink-0 overflow-hidden"
                         >
                           <button
@@ -886,6 +1079,7 @@ export function PillApp() {
                         animate={{ width: btnPx + 2, opacity: 1 }}
                         exit={{ width: 0, opacity: 0 }}
                         transition={{ width: widthMotion, opacity: { duration: 0.14, ease: EASE_OUT_CUBIC } }}
+                        style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
                         className="flex shrink-0 overflow-hidden"
                       >
                       <button
@@ -900,13 +1094,27 @@ export function PillApp() {
                         <Play
                           aria-hidden="true"
                           strokeWidth={1.75}
-                          style={{ width: iconSmPx, height: iconSmPx, opacity: isPaused ? 1 : 0, transition: `opacity 140ms ${FADE_EASE_CSS}` }}
-                          className="absolute fill-current translate-x-[0.5px]"
+                          style={{
+                            width: iconSmPx,
+                            height: iconSmPx,
+                            opacity: isPaused ? 1 : 0,
+                            transform: "translate3d(0.5px, 0, 0)",
+                            willChange: "opacity",
+                            transition: `opacity 140ms ${FADE_EASE_CSS}`,
+                          }}
+                          className="absolute fill-current"
                         />
                         <Pause
                           aria-hidden="true"
                           strokeWidth={1.75}
-                          style={{ width: iconSmPx, height: iconSmPx, opacity: isPaused ? 0 : 1, transition: `opacity 140ms ${FADE_EASE_CSS}` }}
+                          style={{
+                            width: iconSmPx,
+                            height: iconSmPx,
+                            opacity: isPaused ? 0 : 1,
+                            transform: "translate3d(0, 0, 0)",
+                            willChange: "opacity",
+                            transition: `opacity 140ms ${FADE_EASE_CSS}`,
+                          }}
                           className="absolute fill-current"
                         />
                       </button>
@@ -919,8 +1127,13 @@ export function PillApp() {
                       className="rounded-full bg-white/[0.11] hover:bg-white/[0.2] flex items-center justify-center text-white/90 transition-colors"
                     >
                       <span
-                        style={{ transform: popoverOpen ? "rotate(180deg)" : "rotate(0deg)" }}
-                        className="inline-flex items-center justify-center transition-transform duration-200 ease-[var(--ease-out)]"
+                        style={{
+                          width: iconMdPx,
+                          height: iconMdPx,
+                          transform: popoverOpen ? "rotate(180deg) translateZ(0)" : "rotate(0deg) translateZ(0)",
+                          willChange: "transform",
+                        }}
+                        className="flex items-center justify-center transition-transform duration-200 ease-[var(--ease-out)]"
                       >
                         <ChevronDown aria-hidden="true" strokeWidth={1.75} style={{ width: iconMdPx, height: iconMdPx }} />
                       </span>
@@ -943,7 +1156,8 @@ export function PillApp() {
             right: -Math.round(notchDeadlineSvgPx * 0.3),
             bottom: -Math.round(notchDeadlineSvgPx * 0.25),
             opacity: isNotchCollapsed ? 1 : 0,
-            transform: isNotchCollapsed ? "scale(1)" : "scale(0.6)",
+            transform: isNotchCollapsed ? "scale3d(1, 1, 1)" : "scale3d(0.6, 0.6, 1)",
+            willChange: "transform, opacity",
             transition: isNotchCollapsed
               ? `opacity 150ms ${FADE_EASE_CSS} ${reducedMotion ? 0 : 110}ms, transform 180ms ${FADE_EASE_CSS} ${reducedMotion ? 0 : 110}ms`
               : `opacity 70ms ${FADE_EASE_CSS}, transform 70ms ${FADE_EASE_CSS}`,

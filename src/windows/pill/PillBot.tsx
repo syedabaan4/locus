@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useReducedMotion } from "motion/react";
 import {
   BOT_AVATAR_OVERSCAN,
@@ -28,6 +28,12 @@ const PEARL = "#DCE2F2";
 const TYPE = "circle";
 const preset = botAvatarPresets[TYPE];
 
+let cachedBodyPath: Path2D | null = null;
+function getBodyPath(): Path2D {
+  if (!cachedBodyPath) cachedBodyPath = new Path2D(botAvatarShapes[TYPE]);
+  return cachedBodyPath;
+}
+
 interface Motion {
   state: BotAvatarState;
   /** Multiplier on every animation. */
@@ -46,7 +52,7 @@ interface Motion {
 
 function drawConfig(color: string, dpr: number): BotAvatarDrawConfig {
   return {
-    path: new Path2D(botAvatarShapes[TYPE]),
+    path: getBodyPath(),
     face: "eyes",
     faceX: preset.faceX,
     faceY: preset.faceY,
@@ -62,6 +68,8 @@ function drawConfig(color: string, dpr: number): BotAvatarDrawConfig {
 
 /** Seconds between the small fuming shakes while the bot glares. */
 const FUME_EVERY_S = 3;
+/** Drop stale pointer tracking if no move arrives (Windows WS_EX_TRANSPARENT can skip pointerleave). */
+const POINTER_STALE_MS = 1800;
 
 /** Narrowed eyes: the lids partly down, one a little more than the other. */
 function applyGlare(pose: BotAvatarPose, g: number) {
@@ -70,17 +78,33 @@ function applyGlare(pose: BotAvatarPose, g: number) {
   pose.laugh *= 1 - g;
 }
 
-function Bot({ size, motion, color }: { size: number; motion: Motion; color: string }) {
+function rgbToHex(r: number, g: number, b: number): string {
+  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+}
+
+function Bot({
+  size,
+  motion,
+  color,
+  colorTweenMs = 0,
+}: {
+  size: number;
+  motion: Motion;
+  color: string;
+  colorTweenMs?: number;
+}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const reducedMotion = useReducedMotion();
   const simRef = useRef<BotAvatarSim | null>(null);
   if (!simRef.current) simRef.current = new BotAvatarSim(Math.random(), motion.state);
 
-  // Read by the frame loop, so prop changes never restart it.
+  // Read by the frame loop, so prop changes never restart it or force React re-renders.
   const motionRef = useRef(motion);
   motionRef.current = motion;
   const colorRef = useRef(color);
   colorRef.current = color;
+  const colorTweenMsRef = useRef(colorTweenMs);
+  colorTweenMsRef.current = colorTweenMs;
 
   useEffect(() => {
     const sim = simRef.current!;
@@ -100,13 +124,30 @@ function Bot({ size, motion, color }: { size: number; motion: Motion; color: str
     let shakeT = -1;
     let shakeAmp = 5;
     let pointer: { x: number; y: number } | null = null;
+    let lastPointerAt = 0;
+    let cachedRect: DOMRect | null = null;
+    let rectDirty = true;
 
-    const draw = () => {
+    // Color tween runs inside this RAF loop (zero React re-renders and zero Path2D reallocs).
+    let targetHex = colorRef.current;
+    let activeHex = targetHex;
+    let fromRgb = hexToRgb(activeHex);
+    let toRgb = fromRgb;
+    let curRgb: [number, number, number] = [...fromRgb];
+    let tweenStart = 0;
+    let tweenDur = 0;
+
+    const draw = (hex: string) => {
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const px = Math.round(size * BOT_AVATAR_OVERSCAN * dpr);
       if (canvas.width !== px || canvas.height !== px) canvas.width = canvas.height = px;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (!cfg || cfg.color !== colorRef.current || cfg.dpr !== dpr) cfg = drawConfig(colorRef.current, dpr);
+      if (!cfg || cfg.dpr !== dpr) {
+        cfg = drawConfig(hex, dpr);
+      } else if (cfg.color !== hex) {
+        cfg.color = hex;
+        cfg.ink = autoInk(hex);
+      }
       drawBotAvatarFrame(ctx, size, pose, cfg);
     };
 
@@ -114,7 +155,7 @@ function Bot({ size, motion, color }: { size: number; motion: Motion; color: str
       const m = motionRef.current;
       Object.assign(pose, restPose(m.state));
       if (m.glare > 0) applyGlare(pose, 1);
-      draw();
+      draw(colorRef.current);
       return;
     }
 
@@ -159,21 +200,58 @@ function Bot({ size, motion, color }: { size: number; motion: Motion; color: str
 
     const onPointer = (e: PointerEvent) => {
       pointer = { x: e.clientX, y: e.clientY };
+      lastPointerAt = performance.now();
+      rectDirty = true;
     };
     const onLeave = () => {
       pointer = null;
+      cachedRect = null;
     };
     document.addEventListener("pointermove", onPointer, { passive: true });
     document.addEventListener("pointerleave", onLeave);
+    document.addEventListener("pointercancel", onLeave);
+    window.addEventListener("blur", onLeave);
 
     let raf = 0;
     let last = 0;
     const tick = (now: number) => {
       const dt = last ? Math.min(0.1, (now - last) / 1000) : 0;
       last = now;
-      // Eyes and head follow a pointer within a few head widths, as the library's component does.
+
+      // Advance in-loop color tween when target changes
+      if (colorRef.current !== targetHex) {
+        targetHex = colorRef.current;
+        fromRgb = [...curRgb];
+        toRgb = hexToRgb(targetHex);
+        tweenDur = colorTweenMsRef.current;
+        tweenStart = now;
+        if (tweenDur <= 0) {
+          curRgb = [...toRgb];
+          activeHex = targetHex;
+        }
+      }
+      if (tweenDur > 0 && activeHex !== targetHex) {
+        const t = Math.min(1, (now - tweenStart) / tweenDur);
+        const e = 1 - Math.pow(1 - t, 3);
+        curRgb = [
+          Math.round(fromRgb[0] + (toRgb[0] - fromRgb[0]) * e),
+          Math.round(fromRgb[1] + (toRgb[1] - fromRgb[1]) * e),
+          Math.round(fromRgb[2] + (toRgb[2] - fromRgb[2]) * e),
+        ];
+        activeHex = t >= 1 ? targetHex : rgbToHex(curRgb[0], curRgb[1], curRgb[2]);
+      }
+
+      // Eyes and head follow a pointer within a few head widths, refreshing layout rect only on move.
+      if (pointer && now - lastPointerAt > POINTER_STALE_MS) {
+        pointer = null;
+        cachedRect = null;
+      }
       if (pointer) {
-        const r = canvas.getBoundingClientRect();
+        if (rectDirty || !cachedRect) {
+          cachedRect = canvas.getBoundingClientRect();
+          rectDirty = false;
+        }
+        const r = cachedRect;
         const head = r.width / BOT_AVATAR_OVERSCAN || 1;
         const dx = (pointer.x - (r.left + r.width / 2)) / head;
         const dy = (pointer.y - (r.top + r.height / 2 + BOT_AVATAR_RISE * head)) / head;
@@ -185,7 +263,7 @@ function Bot({ size, motion, color }: { size: number; motion: Motion; color: str
       }
       sim.update(dt * motionRef.current.speed);
       shape(dt);
-      draw();
+      draw(activeHex);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -194,6 +272,8 @@ function Bot({ size, motion, color }: { size: number; motion: Motion; color: str
       cancelAnimationFrame(raf);
       document.removeEventListener("pointermove", onPointer);
       document.removeEventListener("pointerleave", onLeave);
+      document.removeEventListener("pointercancel", onLeave);
+      window.removeEventListener("blur", onLeave);
     };
     // In reduced motion there's no loop, so redraw the still pose when the look changes.
   }, [
@@ -215,6 +295,7 @@ function Bot({ size, motion, color }: { size: number; motion: Motion; color: str
         width: size * BOT_AVATAR_OVERSCAN,
         height: size * BOT_AVATAR_OVERSCAN,
         margin: `${-size * (pad + BOT_AVATAR_RISE)}px ${-size * pad}px ${-size * (pad - BOT_AVATAR_RISE)}px`,
+        transform: "translate3d(0, 0, 0)",
       }}
       className="block shrink-0"
     />
@@ -273,8 +354,15 @@ export function ActiveBot({
 }) {
   const px = Math.round(17 * clampScale(scale));
   const reducedMotion = useReducedMotion();
-  const color = useTweenedColor(distracted ? tokenHex("--distract") : PEARL, reducedMotion ? 0 : 220);
-  return <Bot size={px} motion={distracted ? ANGRY : MOODS[mood]} color={color} />;
+  const targetColor = distracted ? tokenHex("--distract") : PEARL;
+  return (
+    <Bot
+      size={px}
+      motion={distracted ? ANGRY : MOODS[mood]}
+      color={targetColor}
+      colorTweenMs={reducedMotion ? 0 : 220}
+    />
+  );
 }
 
 const tokenCache = new Map<string, string>();
@@ -300,33 +388,4 @@ function tokenHex(name: string): string {
 function hexToRgb(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
-/** Eases the body colour to `target` over `ms` so a colour change never pops. */
-function useTweenedColor(target: string, ms: number): string {
-  const [color, setColor] = useState(target);
-  const fromRef = useRef(target);
-  fromRef.current = color;
-
-  useEffect(() => {
-    if (ms <= 0) {
-      setColor(target);
-      return;
-    }
-    const from = hexToRgb(fromRef.current);
-    const to = hexToRgb(target);
-    const start = performance.now();
-    let raf = 0;
-    const step = (now: number) => {
-      const t = Math.min(1, (now - start) / ms);
-      const e = 1 - Math.pow(1 - t, 3);
-      const mix = from.map((f, i) => Math.round(f + (to[i] - f) * e));
-      setColor(`#${mix.map((n) => n.toString(16).padStart(2, "0")).join("")}`);
-      if (t < 1) raf = requestAnimationFrame(step);
-    };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [target, ms]);
-
-  return color;
 }
