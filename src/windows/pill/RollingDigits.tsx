@@ -11,12 +11,6 @@ interface RollingDigitsProps {
 
 const DIGIT_RE = /^[0-9]$/;
 
-/** Keep every digit on a permanent GPU layer so Motion never drops to `transform: none` on the last frame. */
-const keepGpuTransform = ({ y }: { y?: string | number }) => {
-  const ty = typeof y === "number" ? `${y}px` : (y ?? "0px");
-  return `translate3d(0, ${ty}, 0)`;
-};
-
 export function RollingDigits({
   value,
   direction = "down",
@@ -36,7 +30,8 @@ export function RollingDigits({
   return (
     <span
       dir="ltr"
-      className={`inline-flex items-baseline whitespace-nowrap leading-[1.24] tabular-nums select-none ${className}`}
+      style={{ transform: "translate3d(0, 0, 0)" }}
+      className={`inline-flex items-baseline whitespace-nowrap leading-[inherit] tabular-nums select-none ${className}`}
       aria-label={value}
     >
       {/* Persistent grid slot for leading sign so it never snaps when switching px -> auto */}
@@ -52,7 +47,7 @@ export function RollingDigits({
             ? `opacity ${REDUCED_MS}ms ${FADE_EASE_CSS}`
             : `grid-template-columns ${SHELL_MS}ms ${SHELL_EASE_CSS}, opacity 160ms ${FADE_EASE_CSS}`,
         }}
-        className="shrink-0 items-baseline leading-[1.24]"
+        className="shrink-0 items-baseline leading-[inherit]"
       >
         <span className="overflow-hidden whitespace-nowrap">
           <span className="pr-[0.5px]">{sign ?? lastSignRef.current}</span>
@@ -62,7 +57,7 @@ export function RollingDigits({
       {!hasDigits ? (
         <span
           style={{ transform: "translate3d(0, 0, 0)" }}
-          className="inline-flex items-center whitespace-nowrap h-[1.24em] leading-[1.24] select-none"
+          className="inline-flex items-center whitespace-nowrap leading-[inherit] select-none"
         >
           {value}
         </span>
@@ -75,7 +70,7 @@ export function RollingDigits({
               return (
                 <span
                   key={`slot-${slotKey}`}
-                  className={`relative inline-block shrink-0 h-[1.24em] leading-[1.24] text-center tracking-normal ${digitClassName}`}
+                  className={`relative inline-block shrink-0 leading-[inherit] text-center tracking-normal ${digitClassName}`}
                 >
                   {ch}
                 </span>
@@ -85,16 +80,16 @@ export function RollingDigits({
             return (
               <span
                 key={`slot-${slotKey}`}
-                className="relative inline-block shrink-0 leading-[1.24] tracking-normal"
+                className="relative inline-block shrink-0 leading-[inherit] tracking-normal"
               >
-                <span className="invisible block select-none leading-[1.24]" aria-hidden="true">
+                <span className="invisible block select-none leading-[inherit]" aria-hidden="true">
                   0
                 </span>
                 <span className="pointer-events-none absolute inset-0 overflow-y-clip">
                   <AnimatePresence initial={false} mode="sync">
                     <motion.span
                       key={`${slotKey}-${ch}`}
-                      initial={{ y: `${dir * 55}%`, opacity: 0 }}
+                      initial={{ y: `${dir * 50}%`, opacity: 0 }}
                       animate={{
                         y: "0%",
                         opacity: 1,
@@ -104,13 +99,11 @@ export function RollingDigits({
                         },
                       }}
                       exit={{
-                        y: `${-dir * 55}%`,
+                        y: `${-dir * 50}%`,
                         opacity: 0,
                         transition: { duration: 0.13, ease: FADE_EASE },
                       }}
-                      transformTemplate={keepGpuTransform}
-                      style={{ willChange: "transform, opacity" }}
-                      className={`absolute inset-x-0 top-0 text-center leading-[1.24] ${digitClassName}`}
+                      className={`absolute inset-x-0 top-0 text-center leading-[inherit] ${digitClassName}`}
                     >
                       {ch}
                     </motion.span>
@@ -124,7 +117,7 @@ export function RollingDigits({
             return (
               <span
                 key={`sep-${slotKey}`}
-                className="inline-block shrink-0 opacity-70 mx-[0.5px] -translate-y-[0.06em] leading-[1.24]"
+                className="inline-block shrink-0 opacity-70 mx-[0.5px] -translate-y-[0.06em] leading-[inherit]"
               >
                 :
               </span>
@@ -134,7 +127,7 @@ export function RollingDigits({
           return (
             <span
               key={`unit-${slotKey}`}
-              className="inline-block shrink-0 text-[0.82em] opacity-75 ml-[0.12em] leading-[1.24]"
+              className="inline-block shrink-0 text-[0.82em] opacity-75 ml-[0.12em] leading-[inherit]"
             >
               {ch}
             </span>

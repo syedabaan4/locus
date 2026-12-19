@@ -137,6 +137,8 @@ export function PillApp() {
   const iconSmPx = Math.round((9 * pillScale) / 2) * 2;
   const iconMdPx = Math.round((11.5 * pillScale) / 2) * 2;
   const clockFontPx = +(12.5 * pillScale).toFixed(1);
+  // Even integer line-height so centered digits sit on an exact integer Y inside the even-height pill bar
+  const clockLineHeightPx = Math.round((clockFontPx * 1.24) / 2) * 2;
   const labelFontPx = +(12 * pillScale).toFixed(1);
   const dotPx = +(3.5 * pillScale).toFixed(1);
 
@@ -730,7 +732,10 @@ export function PillApp() {
                       />
                     )}
                   </div>
-                  <span style={{ fontSize: clockFontPx }} className="inline-flex shrink-0 items-center whitespace-nowrap leading-none translate-y-[0.05em]">
+                  <span
+                    style={{ fontSize: clockFontPx, lineHeight: `${clockLineHeightPx}px` }}
+                    className="inline-flex shrink-0 items-center whitespace-nowrap"
+                  >
                     <RollingDigits
                       value={presetLabel}
                       direction="up"
@@ -944,10 +949,11 @@ export function PillApp() {
                           exit={swapMotion.exit}
                           style={{
                             fontSize: clockFontPx,
-                            transform: "translate3d(0, 0.05em, 0)",
+                            lineHeight: `${clockLineHeightPx}px`,
+                            transform: "translate3d(0, 0, 0)",
                             willChange: "opacity",
                           }}
-                          className="absolute right-0 top-0 bottom-0 inline-flex items-center whitespace-nowrap leading-none"
+                          className="absolute right-0 top-0 bottom-0 inline-flex items-center whitespace-nowrap"
                         >
                           <RollingDigits
                             value={clockStr}
