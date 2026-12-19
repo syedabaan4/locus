@@ -53,7 +53,7 @@ src-tauri/src/
   commands/                               #[tauri::command] handlers, grouped by area
   engine/timer.rs                         Timer state machine (focus, break, overtime, away)
   engine/analytics.rs, insights.rs        Daily/weekly/monthly stats and pattern insights
-  db/                                     SQLite connection, migrations (currently v2), queries
+  db/                                     SQLite connection, migrations (currently v6), queries
   platform/windows/                       Win32: overlay/hit-testing, watcher, fullscreen, power, icons
   models.rs                               Serde models shared with the frontend
   tests.rs                                Rust unit tests
@@ -69,7 +69,7 @@ src-tauri/src/
   2. Register it in `generate_handler!` in `lib.rs`.
   3. Add a wrapper in `api.ts`.
   4. Add a handler in `src/dev/mockTauri.ts`, or the browser preview will throw for that command.
-- Schema changes go in `db/migrations.rs`. Add a new `migrate_vN`, bump `LATEST_VERSION` (currently `2`), and gate the step on `PRAGMA user_version`. Never edit an existing migration.
+- Schema changes go in `db/migrations.rs`. Add a new `migrate_vN`, bump `LATEST_VERSION` (currently `6`), and gate the step on `PRAGMA user_version`. Never edit an existing migration.
 - Built-in cadences (`preset_free`, `preset_25_5`, `preset_50_10`, `preset_90_20`) are protected from deletion in both Rust and the UI. Only custom cadences can be deleted (with undo).
 - `src-tauri/tauri.conf.json` enforces a local-only CSP (no external network origins).
 
