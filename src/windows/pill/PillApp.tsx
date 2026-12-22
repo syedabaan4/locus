@@ -491,14 +491,17 @@ export function PillApp() {
   const activeControlsRightInset = (pillBarH - activeChevPx) / 2;
   const activeChevIconPx = Math.round(activeChevPx * 0.35) * 2;
   const activeControlsCount = isAway ? 2 : isOvertime || isBreak || isBreakDone ? 4 : 3;
-  // Pause is a narrow icon in a full-size button, so equal button gaps look uneven. The pencil
-  // tucks in towards its neighbours until the gaps you see match.
-  const pencilTuckL = isOvertime || isBreak || isBreakDone ? Math.round(btnPx * 0.13) : 0;
-  const pencilTuckR = isAway || isBreakDone ? 0 : Math.round(btnPx * 0.25);
+  // Icons fill their buttons by different amounts, so equal button gaps look uneven. The pencil
+  // shifts towards or away from its neighbours until the gaps you see match.
+  const pencilTuckL = isBreakDone ? Math.round(btnPx * 0.2) : isOvertime || isBreak ? Math.round(btnPx * 0.13) : 0;
+  const pencilTuckR = Math.round(btnPx * (isAway || isBreakDone ? -0.1 : 0.25));
+  // The empty edge between a button and its icon. The filled start button has none, so it gets
+  // the same space as a margin.
+  const iconEdgePx = (btnPx - iconSmPx) / 2;
   const activeControlsWidth =
-    5 + activeChevPx + (activeControlsCount - 1) * (btnPx + 2) - pencilTuckL - pencilTuckR;
+    5 + activeChevPx + (activeControlsCount - 1) * (btnPx + 2) - pencilTuckL - pencilTuckR + (isBreakDone ? iconEdgePx : 0);
   // The divider's margin plus the empty edge of the button after it, so it sits midway
-  const dividerGap = 4 + (btnPx - iconSmPx) / 2;
+  const dividerGap = 4 + iconEdgePx;
   const activeClockRightInset = showControls
     ? activeControlsRightInset + activeControlsWidth + dividerGap
     : activePadX;
@@ -1211,7 +1214,7 @@ export function PillApp() {
                         <motion.div
                           key="start-next"
                           initial={{ width: 0, opacity: 0 }}
-                          animate={{ width: btnPx + 2, opacity: 1 }}
+                          animate={{ width: iconEdgePx + btnPx + 2, opacity: 1 }}
                           exit={{ width: 0, opacity: 0 }}
                           transition={{ width: widthMotion, opacity: { duration: 0.14, ease: EASE_OUT_CUBIC } }}
                           style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
@@ -1223,7 +1226,7 @@ export function PillApp() {
                             aria-label={snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Start Round ${roundIdx}` : "Start focus"}
                             onClick={(e) => void handleStartFocus(e)}
                             title={snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Start Round ${roundIdx}` : "Start focus"}
-                            style={{ width: btnPx, height: btnPx }}
+                            style={{ width: btnPx, height: btnPx, marginLeft: iconEdgePx }}
                             className="shrink-0 transition-[transform,background-color,filter] duration-150 active:scale-95 rounded-full bg-focus hover:brightness-110 text-black flex items-center justify-center cursor-pointer"
                           >
                             <Play aria-hidden="true" strokeWidth={1.75} style={{ width: iconSmPx, height: iconSmPx }} className="fill-current translate-x-[0.5px]" />
