@@ -19,9 +19,29 @@ import {
  * <BotAvatar> component, so the pose can be adjusted before each frame: the working hops are
  * scaled down to keep the bot centred, and distraction narrows the eyes into a glare.
  *
- * Like the library's component, the canvas is OVERSCAN times `size` with negative margins, so
- * the body stays centred in a `size` box while it moves into the space around it.
+ * The canvas is larger than the bot, with negative margins, so the body stays centred in its
+ * `box` while it moves into the space around it.
+ *
+ * The library gives the body its depth by filling 17 slabs on top of each other, which adds their
+ * half-covered edge pixels up to nearly solid ones: at pill size the outline comes out as
+ * stair-steps. So each frame is drawn several times larger and scaled down onto a canvas that
+ * matches the screen's pixels one to one.
+ *
+ * It is scaled down by halves, since a 2:1 bilinear step averages every pixel. Don't replace that
+ * with one drawImage and imageSmoothingQuality "high": WebView2 can skip pixels there on a real
+ * GPU, which looks as jagged as before, while the browser preview looks fine.
  */
+const supersampleFor = (dpr: number) => (dpr < 2 ? 8 : 4);
+
+/** The canvas for a `size` px bot in a `box` px space, in whole device pixels. */
+function canvasLayout(size: number, box: number, dpr: number) {
+  const boxPx = Math.round(box * dpr);
+  // Room to move, plus the rise the library leaves for hops, on every side.
+  const reach = size * (BOT_AVATAR_OVERSCAN + 2 * BOT_AVATAR_RISE);
+  const pad = Math.max(0, Math.ceil((reach * dpr - boxPx) / 2));
+  const px = boxPx + 2 * pad;
+  return { px, css: px / dpr, margin: -pad / dpr };
+}
 
 // The pearl of the app icon's ring: calm on the graphite pill, so the red distraction cue stands out.
 const PEARL = "#DCE2F2";
@@ -50,7 +70,7 @@ interface Motion {
   glare: number;
 }
 
-function drawConfig(color: string, dpr: number): BotAvatarDrawConfig {
+function drawConfig(color: string): BotAvatarDrawConfig {
   return {
     path: getBodyPath(),
     face: "eyes",
@@ -62,7 +82,7 @@ function drawConfig(color: string, dpr: number): BotAvatarDrawConfig {
     shading: "crisp",
     // The pill window is always dark (it never applies the light theme).
     theme: "dark",
-    dpr,
+    // No dpr: the renderer then keeps the canvas's own transform, offset included.
   };
 }
 
@@ -84,11 +104,17 @@ function rgbToHex(r: number, g: number, b: number): string {
 
 function Bot({
   size,
+  box,
   motion,
   color,
   colorTweenMs = 0,
 }: {
   size: number;
+  /**
+   * The layout space it takes, in px. Even, as the pill's heights are, so centring never puts the
+   * canvas on a half pixel, which would blur it.
+   */
+  box: number;
   motion: Motion;
   color: string;
   colorTweenMs?: number;
@@ -137,18 +163,51 @@ function Bot({
     let tweenStart = 0;
     let tweenDur = 0;
 
+    // The full-size frame, then each half of it down to twice the visible canvas.
+    let steps: CanvasRenderingContext2D[] = [];
+    let drawnDpr = 0;
+    let supersample = 1;
+
     const draw = (hex: string) => {
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const px = Math.round(size * BOT_AVATAR_OVERSCAN * dpr);
-      if (canvas.width !== px || canvas.height !== px) canvas.width = canvas.height = px;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (!cfg || cfg.dpr !== dpr) {
-        cfg = drawConfig(hex, dpr);
+      const dpr = window.devicePixelRatio || 1;
+      if (dpr !== drawnDpr) {
+        drawnDpr = dpr;
+        const { px, css, margin } = canvasLayout(size, box, dpr);
+        canvas.width = canvas.height = px;
+        canvas.style.width = canvas.style.height = `${css}px`;
+        canvas.style.margin = `${margin}px`;
+        supersample = supersampleFor(dpr);
+        steps = [];
+        for (let k = supersample; k > 1; k /= 2) {
+          const step = document.createElement("canvas");
+          step.width = step.height = px * k;
+          const stepCtx = step.getContext("2d");
+          if (stepCtx) steps.push(stepCtx);
+        }
+      }
+      if (!cfg) {
+        cfg = drawConfig(hex);
       } else if (cfg.color !== hex) {
         cfg.color = hex;
         cfg.ink = autoInk(hex);
       }
-      drawBotAvatarFrame(ctx, size, pose, cfg);
+      const [largeCtx] = steps;
+      if (!largeCtx) return;
+      const large = largeCtx.canvas;
+      const scale = dpr * supersample;
+      // The renderer puts the resting body's centre here; move it to the middle of the canvas.
+      const x = large.width / 2 - (size * BOT_AVATAR_OVERSCAN * scale) / 2;
+      const y = x - size * BOT_AVATAR_RISE * scale;
+      largeCtx.setTransform(1, 0, 0, 1, 0, 0);
+      largeCtx.clearRect(0, 0, large.width, large.height);
+      largeCtx.setTransform(scale, 0, 0, scale, x, y);
+      drawBotAvatarFrame(largeCtx, size, pose, cfg);
+      let from = large;
+      for (const to of [...steps.slice(1), ctx]) {
+        to.clearRect(0, 0, to.canvas.width, to.canvas.height);
+        to.drawImage(from, 0, 0, to.canvas.width, to.canvas.height);
+        from = to.canvas;
+      }
     };
 
     if (reducedMotion) {
@@ -252,9 +311,8 @@ function Bot({
           rectDirty = false;
         }
         const r = cachedRect;
-        const head = r.width / BOT_AVATAR_OVERSCAN || 1;
-        const dx = (pointer.x - (r.left + r.width / 2)) / head;
-        const dy = (pointer.y - (r.top + r.height / 2 + BOT_AVATAR_RISE * head)) / head;
+        const dx = (pointer.x - (r.left + r.width / 2)) / size;
+        const dy = (pointer.y - (r.top + r.height / 2)) / size;
         const d = Math.hypot(dx, dy);
         const pull = d < 1 ? 1 : d > 3 ? 0 : 1 - (d - 1) / 2;
         sim.setPointer(dx / Math.max(1, d), dy / Math.max(1, d), pull * (1 - motionRef.current.glare));
@@ -278,13 +336,14 @@ function Bot({
     // In reduced motion there's no loop, so redraw the still pose when the look changes.
   }, [
     size,
+    box,
     reducedMotion,
     reducedMotion && motion.state,
     reducedMotion && motion.glare,
     reducedMotion && color,
   ]);
 
-  const pad = (BOT_AVATAR_OVERSCAN - 1) / 2;
+  const { css, margin } = canvasLayout(size, box, window.devicePixelRatio || 1);
   return (
     <canvas
       ref={canvasRef}
@@ -292,9 +351,9 @@ function Bot({
       // A click is a hop and a turn, as in the library; the pill's own pointer handlers still run.
       onClick={() => simRef.current?.poke()}
       style={{
-        width: size * BOT_AVATAR_OVERSCAN,
-        height: size * BOT_AVATAR_OVERSCAN,
-        margin: `${-size * (pad + BOT_AVATAR_RISE)}px ${-size * pad}px ${-size * (pad - BOT_AVATAR_RISE)}px`,
+        width: css,
+        height: css,
+        margin,
         transform: "translate3d(0, 0, 0)",
       }}
       className="block shrink-0"
@@ -320,7 +379,8 @@ const IDLE: Motion = {
 /** Idle: the orb, and the hover bar. Looks around, and now and then hops and flips. */
 export function IdleBot({ size = "orb", scale = 1 }: { size?: "orb" | "compact"; scale?: number }) {
   const px = Math.round((size === "orb" ? 21 : 16) * clampScale(scale));
-  return <Bot size={px} motion={IDLE} color={PEARL} />;
+  // The orb and the hover bar are both an even number of px tall.
+  return <Bot size={px} box={Math.round(px / 2) * 2} motion={IDLE} color={PEARL} />;
 }
 
 export type ActiveBotMood = "working" | "hurrying" | "resting" | "waiting";
@@ -345,10 +405,13 @@ const ANGRY: Motion = { state: "default", speed: 0.9, lift: 1, jumpEvery: 0, jum
  */
 export function ActiveBot({
   mood,
+  box,
   distracted = false,
   scale = 1,
 }: {
   mood: ActiveBotMood;
+  /** The glyph slot it sits in, in px. */
+  box: number;
   distracted?: boolean;
   scale?: number;
 }) {
@@ -358,6 +421,7 @@ export function ActiveBot({
   return (
     <Bot
       size={px}
+      box={box}
       motion={distracted ? ANGRY : MOODS[mood]}
       color={targetColor}
       colorTweenMs={reducedMotion ? 0 : 220}

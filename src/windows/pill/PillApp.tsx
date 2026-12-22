@@ -412,7 +412,8 @@ export function PillApp() {
   const pillDeadlineDotPx = Math.max(4, Math.round(4.5 * pillScale));
 
   const pillBarH = sc(28, 28).height;
-  const glyphSlotPx = Math.round(15 * pillScale);
+  // Even, like the bar's height, so the bot's canvas sits on whole pixels and stays sharp
+  const glyphSlotPx = Math.round((15 * pillScale) / 2) * 2;
   const dormantHoverW = sc(108, 28).width;
   const dormantOpenW = sc(98, 28).width;
   const dormantBarH = pillBarH;
@@ -828,7 +829,7 @@ export function PillApp() {
                     style={{ width: glyphSlotPx, height: glyphSlotPx }}
                     className="relative flex items-center justify-center shrink-0"
                   >
-                    <ActiveBot mood={botMood} distracted={isDistracted} scale={pillScale} />
+                    <ActiveBot mood={botMood} box={glyphSlotPx} distracted={isDistracted} scale={pillScale} />
                     {deadlineDotClass && (
                       <span
                         aria-hidden="true"
