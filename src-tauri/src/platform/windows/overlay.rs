@@ -1,16 +1,17 @@
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use crate::models::PopoverSize;
 use tauri::WebviewWindow;
-use windows::Win32::Foundation::{BOOL, HWND, POINT, RECT};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
 use windows::Win32::Graphics::Gdi::{
     CreateRectRgn, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
-    HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE,
+    WM_NCACTIVATE, WM_NCPAINT, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
@@ -406,6 +407,39 @@ pub fn position_popover_window(window: &WebviewWindow, offset_x: i32, pill_scale
         let side = (stage_w - pw) / 2;
         clip_window_sides(hwnd, side, stage_w - side);
         set_window_rect_exact(hwnd, stage_x, y, stage_w, ph);
+    }
+}
+
+/// Undocumented messages the classic theme sends to draw a caption and a frame.
+const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
+const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
+
+/// Stops Windows drawing a title bar on the popover. tao gives even undecorated windows the
+/// caption style, and puts it back whenever the window is shown. DWM normally keeps that out of
+/// sight, but it stops looking after the frame of a window with a region (`clip_window_sides`),
+/// and then the old-style title bar shows for a frame each time the popover opens. Call on the
+/// main thread, once.
+pub fn suppress_popover_title_bar(window: &WebviewWindow) {
+    if let Some(hwnd) = to_win_hwnd(window) {
+        unsafe {
+            let _ = SetWindowSubclass(hwnd, Some(no_title_bar_proc), 1, 0);
+        }
+    }
+}
+
+unsafe extern "system" fn no_title_bar_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match msg {
+        WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => LRESULT(0),
+        // -1 activates the window without repainting its title bar.
+        WM_NCACTIVATE => DefSubclassProc(hwnd, msg, wparam, LPARAM(-1)),
+        _ => DefSubclassProc(hwnd, msg, wparam, lparam),
     }
 }
 

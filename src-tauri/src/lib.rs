@@ -260,7 +260,10 @@ pub fn run() {
                 let offset = app_state.pill_offset_x.load(Ordering::Relaxed);
                 let pill_scale = app_state.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
                 #[cfg(target_os = "windows")]
-                overlay::position_popover_window(&popover, offset, pill_scale);
+                {
+                    overlay::suppress_popover_title_bar(&popover);
+                    overlay::position_popover_window(&popover, offset, pill_scale);
+                }
 
                 let app_handle = app.handle().clone();
                 let pop_clone = popover.clone();
