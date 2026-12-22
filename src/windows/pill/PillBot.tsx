@@ -76,12 +76,12 @@ interface Motion {
 
 /** A one-off reaction, played over whatever the bot is doing. */
 export interface BotCue {
-  kind: "nod" | "perk" | "cheer" | "wake";
+  kind: "nod" | "perk" | "cheer" | "catch" | "wake";
   /** performance.now() when it happened; a bot that mounts later skips it. */
   at: number;
 }
 
-const CUE_S: Record<BotCue["kind"], number> = { nod: 0.9, perk: 1.3, cheer: 3.6, wake: 1.7 };
+const CUE_S: Record<BotCue["kind"], number> = { nod: 0.9, perk: 1.3, cheer: 3.6, catch: 1.2, wake: 1.7 };
 const CUE_STALE_MS = 600;
 
 const smooth = (t: number) => {
@@ -118,13 +118,23 @@ function applyCue(pose: BotAvatarPose, kind: BotCue["kind"], p: number): number 
     pose.blinkR *= 1 - up;
     return 0.2 * up;
   }
-  if (kind === "cheer") {
-    // Two hops, the second smaller, with the library's laughing eyes held until the summary goes.
-    const smile = smooth(p / 0.05) * smooth((1 - p) / 0.08);
+  if (kind === "cheer" || kind === "catch") {
     const arc = (from: number, to: number) =>
       p > from && p < to ? Math.sin((Math.PI * (p - from)) / (to - from)) : 0;
-    const hop = arc(0.06, 0.18) + 0.55 * arc(0.21, 0.31);
-    const crouch = bump(p, 0.01, 0.08) + 0.8 * bump(p, 0.165, 0.225) + 0.6 * bump(p, 0.3, 0.37);
+    // cheer: two hops, the second smaller, with the library's laughing eyes held until the summary
+    // goes. catch: a squash as the thought lands, then one small hop.
+    const [smile, hop, crouch] =
+      kind === "cheer"
+        ? [
+            smooth(p / 0.05) * smooth((1 - p) / 0.08),
+            arc(0.06, 0.18) + 0.55 * arc(0.21, 0.31),
+            bump(p, 0.01, 0.08) + 0.8 * bump(p, 0.165, 0.225) + 0.6 * bump(p, 0.3, 0.37),
+          ]
+        : [
+            smooth(p / 0.12) * smooth((1 - p) / 0.18),
+            0.8 * arc(0.26, 0.58),
+            1.2 * bump(p, 0.02, 0.3) + 0.6 * bump(p, 0.54, 0.76),
+          ];
     pose.y -= 18 * hop;
     pose.sy *= 1 - 0.12 * crouch + 0.05 * hop;
     pose.sx *= 1 + 0.09 * crouch - 0.03 * hop;
@@ -186,6 +196,7 @@ function Bot({
   color,
   colorTweenMs = 0,
   cue = null,
+  watch = null,
 }: {
   size: number;
   /**
@@ -197,6 +208,8 @@ function Bot({
   color: string;
   colorTweenMs?: number;
   cue?: BotCue | null;
+  /** Follow text being typed beside the bot: how far along the line it is, 0–1. */
+  watch?: number | null;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const reducedMotion = useReducedMotion();
@@ -212,6 +225,8 @@ function Bot({
   colorTweenMsRef.current = colorTweenMs;
   const cueRef = useRef(cue);
   cueRef.current = cue;
+  const watchRef = useRef(watch);
+  watchRef.current = watch;
 
   useEffect(() => {
     const sim = simRef.current!;
@@ -230,6 +245,8 @@ function Bot({
     let { glare, gaze } = motionRef.current;
     let shakeT = -1;
     let eyesWider = 0;
+    let watching = 0;
+    let watchX = 0;
     let playing: BotCue | null = null;
     let lastCue: BotCue | null = null;
     let cueT = 0;
@@ -324,6 +341,17 @@ function Bot({
       // Even scaled down, the working bob lifts the body ~6 units on average (measured); settle it
       // back by that much, in step with the state's blend weight, so it reads as centred.
       pose.y += WORKING_SETTLE * pose.w[1];
+
+      const target = watchRef.current;
+      watching += ((target === null ? 0 : 1) - watching) * Math.min(1, dt * 9);
+      if (target !== null) watchX += (target - watchX) * Math.min(1, dt * 9);
+      if (watching > 0.001) {
+        const to = (from: number, at: number) => from + (at - from) * watching;
+        pose.yaw = to(pose.yaw, 0.08 + 0.26 * watchX);
+        pose.pitch = to(pose.pitch, 0);
+        pose.lookX = to(pose.lookX, 1.5 + 4 * watchX);
+        pose.lookY = to(pose.lookY, 0);
+      }
 
       eyesWider = 0;
       const next = cueRef.current;
@@ -520,6 +548,7 @@ export function ActiveBot({
   box,
   distracted,
   cue,
+  watch,
   scale = 1,
 }: {
   mood: ActiveBotMood;
@@ -527,6 +556,7 @@ export function ActiveBot({
   box: number;
   distracted: boolean;
   cue: BotCue | null;
+  watch: number | null;
   scale?: number;
 }) {
   const px = Math.round(17 * clampScale(scale));
@@ -538,6 +568,7 @@ export function ActiveBot({
       box={box}
       motion={distracted ? ANGRY : MOODS[mood]}
       cue={cue}
+      watch={watch}
       color={targetColor}
       colorTweenMs={reducedMotion ? 0 : 220}
     />

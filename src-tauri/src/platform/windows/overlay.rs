@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicU32, Ordering};
 use crate::models::PopoverSize;
 use tauri::WebviewWindow;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
+    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
     WM_NCACTIVATE, WM_NCPAINT, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
@@ -261,6 +261,30 @@ fn disable_dwm_transitions(hwnd: HWND) {
             &val as *const _ as *const std::ffi::c_void,
             std::mem::size_of::<BOOL>() as u32,
         );
+    }
+}
+
+/// The window in front before the pill or popover took over, to hand focus back to.
+static PREVIOUS_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
+
+/// Remembers the window in front, unless it is one of `huds`. Called before the pill can be
+/// clicked, because a click may put the pill itself in front.
+pub fn remember_foreground(huds: &[&WebviewWindow]) {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() || huds.iter().any(|w| to_win_hwnd(w) == Some(fg)) {
+        return;
+    }
+    PREVIOUS_FOREGROUND.store(fg.0 as isize, Ordering::Relaxed);
+}
+
+/// Hands focus from the pill back to the window that had it. Does nothing if the user has already
+/// moved on to another window.
+pub fn restore_foreground(pill: &WebviewWindow) {
+    let previous = HWND(PREVIOUS_FOREGROUND.load(Ordering::Relaxed) as *mut _);
+    unsafe {
+        if to_win_hwnd(pill) == Some(GetForegroundWindow()) && IsWindow(previous).as_bool() {
+            let _ = SetForegroundWindow(previous);
+        }
     }
 }
 

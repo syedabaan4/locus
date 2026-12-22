@@ -843,6 +843,11 @@ mockIPC(
         return null;
       case "export_data":
         return `C:\\Users\\you\\Downloads\\locus-export.${a.format}`;
+      case "open_capture":
+        void emit("locus:capture-open", { viaShortcut: false });
+        return null;
+      case "close_capture":
+        return null;
       case "show_pill_menu": // a native menu; nothing to show in the browser
         return null;
       case "set_pill_offset":
@@ -987,6 +992,10 @@ mockIPC(
     emitFinish(patch);
     snapshot = { ...baseSnapshot("break"), roundIndex: snapshot.roundIndex, mode: snapshot.mode, elapsedSec: 0, remainingSec: 300 };
     push();
+  },
+  /** What Ctrl+Alt+N sends. */
+  capture() {
+    void emit("locus:capture-open", { viaShortcut: true });
   },
   hover(hovered: boolean) {
     void emit("locus:pill-hover", hovered);

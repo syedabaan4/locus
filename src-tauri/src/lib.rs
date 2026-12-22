@@ -98,6 +98,7 @@ pub fn run() {
     let exit_state = app_state.clone();
 
     let shortcut_start_pause = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyS);
+    let shortcut_capture = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyN);
     let shortcut_toggle_popover =
         Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyL);
 
@@ -122,6 +123,8 @@ pub fn run() {
                     let state = app.state::<AppState>();
                     if shortcut == &shortcut_toggle_popover {
                         let _ = toggle_popover_impl(app, &state, true);
+                    } else if shortcut == &shortcut_capture {
+                        commands::windows::open_capture_impl(app, true);
                     } else if shortcut == &shortcut_start_pause {
                         let now_u = state.now_unbiased_ms();
                         let now_utc = state.now_utc();
@@ -196,6 +199,8 @@ pub fn run() {
             commands::windows::set_pill_offset,
             commands::windows::set_pill_hit_width,
             commands::windows::show_pill_menu,
+            commands::windows::open_capture,
+            commands::windows::close_capture,
             commands::windows::get_popover_size,
             commands::windows::set_popover_height,
             commands::windows::begin_popover_scale,
@@ -400,6 +405,7 @@ pub fn run() {
                             );
                         });
                     }
+                    "capture_thought" => commands::windows::open_capture_impl(app_handle, false),
                     "open_pill_settings" => {
                         let handle = app_handle.clone();
                         std::thread::spawn(move || {
@@ -435,6 +441,7 @@ pub fn run() {
             // Register Global Shortcuts (best-effort; never panic if another app owns keybind)
             let _ = app.global_shortcut().register(shortcut_start_pause);
             let _ = app.global_shortcut().register(shortcut_toggle_popover);
+            let _ = app.global_shortcut().register(shortcut_capture);
 
             // Spawn Windows Power + Foreground Watcher + 1 Hz Timer Loop
             #[cfg(target_os = "windows")]
@@ -672,6 +679,7 @@ pub fn run() {
                                 if inside {
                                     outside_streak = 0;
                                     if currently_ignoring != Some(false) {
+                                        commands::windows::remember_foreground(&ht_app);
                                         let _ = pill.set_ignore_cursor_events(false);
                                         currently_ignoring = Some(false);
                                         let _ = ht_app.emit("locus:pill-hover", true);

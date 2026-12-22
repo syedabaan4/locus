@@ -16,6 +16,10 @@ export function useBotMood(
   snapshot: TimerSnapshot | null,
   isDistracted: boolean,
   finish: SessionFinish | null,
+  /** The pill is taking down a thought. */
+  capturing: boolean,
+  /** Changes each time one is saved; 0 before the first. */
+  savedAt: number,
 ) {
   const phase = snapshot?.phase ?? null;
   const breakDone = phase === "idle" && (snapshot?.breakComplete ?? false);
@@ -61,7 +65,11 @@ export function useBotMood(
     if (finish) setCue({ kind: "cheer", at: performance.now() });
   }, [finish]);
 
-  const mood: ActiveBotMood = finish
+  useEffect(() => {
+    if (savedAt) setCue({ kind: "catch", at: performance.now() });
+  }, [savedAt]);
+
+  const mood: ActiveBotMood = finish || capturing
     ? "settled"
     : phase === "runningBreak"
       ? "resting"

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Coffee, Pause, Play, SkipForward, X } from "lucide-react";
+import { ChevronDown, Coffee, Pause, Pencil, Play, SkipForward, X } from "lucide-react";
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/react";
 import {
   api,
@@ -20,6 +20,8 @@ import {
   FADE_EASE as EASE_OUT_CUBIC,
   FADE_EASE_CSS,
   REDUCED_MS,
+  SHELL_EASE_CSS,
+  SHELL_MS,
   SHELL_SPRING,
   SPRING_OMEGA,
   SPRING_OMEGA_REDUCED,
@@ -29,6 +31,7 @@ import {
 } from "./pillMotion";
 import { useBotMood } from "./useBotMood";
 import { finishSummary, useSessionFinish } from "./useSessionFinish";
+import { useThoughtCapture } from "./useThoughtCapture";
 
 /** The pill's stage is 340px wide, and the shadow needs some of it. */
 const MAX_PILL_W = 320;
@@ -121,18 +124,30 @@ export function PillApp() {
   const phase: TimerPhase = snapshot?.phase ?? "idle";
 
   const isBreakDone = phase === "idle" && (snapshot?.breakComplete ?? false);
-  const finish = useSessionFinish(phase);
-  const isDormant = phase === "idle" && !isBreakDone && !finish;
+  const capture = useThoughtCapture();
+  const capturing = capture.open;
+  const sessionFinish = useSessionFinish(phase);
+  // A thought being typed comes first; a finish still running shows once it is saved
+  const finish = capturing || capture.saved ? null : sessionFinish;
+  const takenOver = capturing || capture.saved !== null || finish !== null;
+  const isDormant = phase === "idle" && !isBreakDone && !takenOver;
   const isOvertime = phase === "overtimeFocus";
   const isBreak = phase === "runningBreak";
   const isPaused = phase === "paused";
   const isAway = phase === "awayPrompt";
   const isFocus = phase === "runningFocus";
-  const isExpanded = isHovered || popoverOpen || finish !== null;
-  // The finish has the pill to itself: no clock, no buttons
-  const showControls = isExpanded && !finish;
-  const isDistracted = isFocus && snapshot?.currentAppClassification === "distracting";
-  const bot = useBotMood(snapshot, isDistracted, finish);
+  const isExpanded = isHovered || popoverOpen || takenOver;
+  // A finish, or a thought being typed or just saved, takes the buttons' place
+  const showControls = isExpanded && !takenOver;
+  const showClock = !finish && !capture.saved && !(capturing && phase === "idle");
+  const isDistracted = isFocus && !capturing && snapshot?.currentAppClassification === "distracting";
+  const bot = useBotMood(
+    snapshot,
+    isDistracted,
+    finish,
+    capturing || capture.saved !== null,
+    capture.saved?.at ?? capture.added,
+  );
   const dimmed = snapshot?.fullscreenDimmed ?? false;
 
   const pillScale = Math.min(1.4, Math.max(0.85, settings?.pillScale ?? 1));
@@ -153,7 +168,7 @@ export function PillApp() {
 
   const isPomodoro = (finish?.mode ?? snapshot?.mode) === "pomodoro";
   const showPomodoroDots =
-    !finish && isPomodoro && (isFocus || isBreakDone || (isPaused && snapshot?.kind === "focus"));
+    !takenOver && isPomodoro && (isFocus || isBreakDone || (isPaused && snapshot?.kind === "focus"));
 
   // Round floating widths/heights to even integers so centered half-widths land on exact pixel
   // boundaries when settled at any pillScale/notchScale.
@@ -178,21 +193,27 @@ export function PillApp() {
   const finishDotsRef = useRef<HTMLDivElement | null>(null);
   const [finishSize, setFinishSize] = useState({ text: 0, dots: 0 });
   useLayoutEffect(() => {
-    if (!finish) return;
+    if (!finish && !capture.saved) return;
     setFinishSize({
       text: finishTextRef.current?.offsetWidth ?? 0,
       dots: finishDotsRef.current?.offsetWidth ?? 0,
     });
-  }, [finish, pillScale]);
+  }, [finish, capture.saved, pillScale]);
 
   const finishLayout = (() => {
-    if (!finish) return null;
-    const { main, detail } = finishSummary(finish);
+    if (!finish && !capture.saved) return null;
+    const { main, detail } = finish
+      ? finishSummary(finish)
+      : {
+          main: "Saved to Backlog",
+          // On a large pill the full line wouldn't fit
+          detail: !capture.saved?.hint ? null : pillScale > 1.15 ? "Ctrl+Alt+N" : "Ctrl+Alt+N works too",
+        };
     const fit = (dots: boolean) => {
       const left = dotsLeft + (dots ? finishSize.dots + Math.round(9 * pillScale) : 0);
       return { main, detail, dots, left, width: Math.ceil((left + finishSize.text + 12 * pillScale) / 2) * 2 };
     };
-    const withDots = fit(isPomodoro);
+    const withDots = fit(finish !== null && isPomodoro);
     // A long line on a large pill needs the dots' room
     return withDots.width <= MAX_PILL_W ? withDots : fit(false);
   })();
@@ -202,41 +223,50 @@ export function PillApp() {
   // All floating pill bars share a uniform 28px height so icons/text never shift vertically on hover
   const { width: targetWidth, height: targetHeight } = (() => {
     if (finishLayout) return { width: finishLayout.width, height: sc(28, 28).height };
+    if (capturing) return { width: Math.min(MAX_PILL_W, sc(300, 28).width), height: sc(28, 28).height };
     if (isDormant) {
       if (popoverOpen) return sc(98, 28);
-      if (isHovered) return sc(108, 28);
+      if (isHovered) return sc(128, 28);
       return idleStyle === "notch" ? scNotch(40, 7) : sc(26, 26);
     }
     if (notchWhileActive && !isExpanded) {
       return scNotch(40, 7);
     }
     if (isOvertime) {
-      return isExpanded ? sc(192, 28) : sc(108, 28);
+      return isExpanded ? sc(212, 28) : sc(108, 28);
     }
     if (isBreak) {
-      return isExpanded ? sc(180, 28) : sc(100, 28);
+      return isExpanded ? sc(200, 28) : sc(100, 28);
     }
     if (isBreakDone) {
-      return isExpanded ? sc(showPomodoroDots ? 200 : 172, 28) : sc(104, 28);
+      return isExpanded ? sc(showPomodoroDots ? 220 : 192, 28) : sc(104, 28);
     }
     if (isAway) {
-      return isExpanded ? sc(158, 28) : sc(96, 28);
+      return isExpanded ? sc(178, 28) : sc(96, 28);
     }
     if (isPaused) {
-      return isExpanded ? sc(showPomodoroDots ? 184 : 158, 28) : sc(100, 28);
+      return isExpanded ? sc(showPomodoroDots ? 214 : 188, 28) : sc(100, 28);
     }
     // runningFocus
-    return isExpanded ? sc(showPomodoroDots ? 184 : 158, 28) : sc(100, 28);
+    return isExpanded ? sc(showPomodoroDots ? 214 : 188, 28) : sc(100, 28);
   })();
 
   const targetRadius = targetHeight / 2;
 
   useEffect(() => {
-    void api.setPillHitWidth(targetWidth, finish !== null);
-  }, [targetWidth, finish]);
+    void api.setPillHitWidth(targetWidth, takenOver);
+  }, [targetWidth, takenOver]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || dragRef.current.active) return;
+    if (capturing) {
+      // Anywhere on the pill keeps the cursor in the box
+      if (e.target !== capture.inputRef.current) {
+        e.preventDefault();
+        capture.inputRef.current?.focus();
+      }
+      return;
+    }
     if ((e.target as HTMLElement).closest("button[data-no-drag='true']")) {
       return;
     }
@@ -341,6 +371,11 @@ export function PillApp() {
     return "bg-focus";
   })();
 
+  const handleCapture = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    void api.openCapture();
+  };
+
   const handleStartFocus = async (e: React.MouseEvent) => {
     e.stopPropagation();
     const next = await api.startFocus(
@@ -444,7 +479,7 @@ export function PillApp() {
   const pillDeadlineDotPx = Math.max(4, Math.round(4.5 * pillScale));
 
   const pillBarH = sc(28, 28).height;
-  const dormantHoverW = sc(108, 28).width;
+  const dormantHoverW = sc(128, 28).width;
   const dormantOpenW = sc(98, 28).width;
   const dormantBarH = pillBarH;
   const dormantPadL = Math.round(8 * pillScale);
@@ -455,14 +490,18 @@ export function PillApp() {
   const activeChevPx = Math.round(7 * pillScale) * 2;
   const activeControlsRightInset = (pillBarH - activeChevPx) / 2;
   const activeChevIconPx = Math.round(activeChevPx * 0.35) * 2;
-  const activeControlsCount = isAway ? 1 : isOvertime || isBreak || isBreakDone ? 3 : 2;
+  const activeControlsCount = isAway ? 2 : isOvertime || isBreak || isBreakDone ? 4 : 3;
+  // Pause is a narrow icon in a full-size button, so equal button gaps look uneven. The pencil
+  // tucks in towards its neighbours until the gaps you see match.
+  const pencilTuckL = isOvertime || isBreak || isBreakDone ? Math.round(btnPx * 0.13) : 0;
+  const pencilTuckR = isAway || isBreakDone ? 0 : Math.round(btnPx * 0.25);
   const activeControlsWidth =
-    3 + activeChevPx + (activeControlsCount - 1) * (btnPx + 2);
+    3 + activeChevPx + (activeControlsCount - 1) * (btnPx + 2) - pencilTuckL - pencilTuckR;
   const activeClockRightInset = showControls
     ? activeControlsRightInset + activeControlsWidth + Math.round(6 * pillScale)
     : activePadX;
-  const targetActiveLayoutW = viewKey === "active" ? targetWidth : sc(184, 28).width;
-  // Clock right edge relative to pill center: stays almost stationary on focus expand (+41 -> +42)
+  const targetActiveLayoutW = viewKey === "active" ? targetWidth : sc(214, 28).width;
+  // Clock right edge relative to pill center: stays almost stationary on focus expand (+41 -> +38)
   // and glides cleanly on phase switches without fighting shell width expansion.
   const targetClockRightX = targetActiveLayoutW / 2 - activeClockRightInset;
 
@@ -642,12 +681,30 @@ export function PillApp() {
       ? `Round ${roundIdx}`
       : "Ready";
 
+  const pencilButton = (
+    <button
+      type="button"
+      data-no-drag="true"
+      aria-label="Save a thought"
+      onClick={handleCapture}
+      title="Save a thought (Ctrl+Alt+N)"
+      style={{ width: btnPx, height: btnPx }}
+      className="shrink-0 transition-[transform,background-color,color] duration-150 active:scale-95 rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/14 cursor-pointer"
+    >
+      <Pencil aria-hidden="true" strokeWidth={1.75} style={{ width: iconSmPx, height: iconSmPx }} />
+    </button>
+  );
+  // Room for the clock beside the box: about 0.62em a digit
+  const captureRight = showClock
+    ? activePadX + Math.ceil((isAway ? 4 : clockStr.length) * clockFontPx * 0.62) + Math.round(8 * pillScale)
+    : Math.round(12 * pillScale);
+
   return (
     <MotionConfig reducedMotion="user">
       <div
         onContextMenu={(e) => {
           e.preventDefault();
-          if (!isDragging) void api.showPillMenu(isNotchCollapsed);
+          if (!isDragging && !capturing) void api.showPillMenu(isNotchCollapsed);
         }}
         className={`w-full h-full relative overflow-visible transition-opacity duration-200 ${
           dimmed ? "opacity-35 hover:opacity-100" : "opacity-100"
@@ -669,7 +726,7 @@ export function PillApp() {
           onPointerMove={handlePointerMove}
           onPointerUp={(e) => void finishPointer(e, false)}
           onPointerCancel={(e) => void finishPointer(e, true)}
-          title={isDormant ? "Open Locus (Ctrl+Alt+L)" : "Toggle Locus panel (Ctrl+Alt+L)"}
+          title={capturing ? undefined : isDormant ? "Open Locus (Ctrl+Alt+L)" : "Toggle Locus panel (Ctrl+Alt+L)"}
           className={`relative size-full pill-island overflow-hidden select-none ${
             isDragging ? "cursor-grabbing" : "cursor-pointer"
           }`}
@@ -777,6 +834,8 @@ export function PillApp() {
                   </span>
                 </div>
 
+                <div className="flex shrink-0 items-center gap-0.5">
+                {!popoverOpen && pencilButton}
                 {/* Single persistent circular action slot — pure-opacity crossfade on permanent GPU layers (zero snap) */}
                 <div
                   style={{ width: btnPx, height: btnPx }}
@@ -830,6 +889,7 @@ export function PillApp() {
                     />
                   </span>
                 </div>
+                </div>
               </div>
             </motion.div>
           )}
@@ -861,7 +921,7 @@ export function PillApp() {
                     style={{ width: glyphSlotPx, height: glyphSlotPx }}
                     className="relative flex items-center justify-center shrink-0"
                   >
-                    <ActiveBot {...bot} distracted={isDistracted} box={glyphSlotPx} scale={pillScale} />
+                    <ActiveBot {...bot} watch={capturing ? Math.min(1, capture.text.length / 32) : null} distracted={isDistracted} box={glyphSlotPx} scale={pillScale} />
                     {deadlineDotClass && (
                       <span
                         aria-hidden="true"
@@ -948,7 +1008,7 @@ export function PillApp() {
                   <AnimatePresence initial={false}>
                     {finishLayout && (
                       <motion.div
-                        key="finish"
+                        key={finish ? "finish" : "saved"}
                         ref={finishTextRef}
                         role="status"
                         initial={{ opacity: 0 }}
@@ -972,6 +1032,43 @@ export function PillApp() {
                     )}
                   </AnimatePresence>
 
+                  {/* The box for a stray thought */}
+                  <AnimatePresence initial={false}>
+                    {capturing && (
+                      <motion.div
+                        key="capture"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1, transition: { duration: 0.16, delay: 0.05, ease: EASE_OUT_CUBIC } }}
+                        exit={swapMotion.exit}
+                        style={{
+                          left: dotsLeft,
+                          right: captureRight,
+                          transform: "translate3d(0, 0, 0)",
+                          willChange: "opacity",
+                        }}
+                        className="absolute top-0 bottom-0 flex items-center"
+                      >
+                        <input
+                          ref={capture.inputRef}
+                          value={capture.text}
+                          onChange={capture.onChange}
+                          onKeyDown={capture.onKeyDown}
+                          onScroll={capture.onScroll}
+                          aria-label="Save a thought"
+                          aria-invalid={capture.failed || undefined}
+                          placeholder={capture.added > 0 ? "Saved. Add another" : "Save a thought"}
+                          autoComplete="off"
+                          spellCheck={false}
+                          maxLength={200}
+                          style={{ fontSize: labelFontPx, height: pillBarH }}
+                          className={`w-full min-w-0 cursor-text select-text bg-transparent font-medium tracking-tight outline-none placeholder:text-white/45 ${
+                            capture.failed ? "text-distract" : "text-white/90"
+                          }`}
+                        />
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
                   {/* Clock — positioned in center-relative screen space on the exact same RAF tick as shell width */}
                   <div
                     ref={activeClockRef}
@@ -980,12 +1077,14 @@ export function PillApp() {
                       top: 0,
                       bottom: 0,
                       right: 0,
-                      willChange: "transform",
+                      opacity: capturing ? 0.6 : 1,
+                      transition: `opacity 160ms ${FADE_EASE_CSS}`,
+                      willChange: "transform, opacity",
                     }}
                     className="pointer-events-none"
                   >
                     <AnimatePresence initial={false}>
-                      {finish ? null : isAway ? (
+                      {!showClock ? null : isAway ? (
                         <motion.span
                           key="away"
                           initial={swapMotion.initial}
@@ -1152,6 +1251,17 @@ export function PillApp() {
                       </>
                     )}
                     </AnimatePresence>
+
+                    <span
+                      style={{
+                        marginLeft: -pencilTuckL,
+                        marginRight: 2 - pencilTuckR,
+                        transition: reducedMotion ? undefined : `margin ${SHELL_MS}ms ${SHELL_EASE_CSS}`,
+                      }}
+                      className="flex shrink-0"
+                    >
+                      {pencilButton}
+                    </span>
 
                     <AnimatePresence initial={false}>
                     {!isAway && !isBreakDone && (

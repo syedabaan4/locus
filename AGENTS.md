@@ -2,7 +2,7 @@
 
 Locus is a local-first focus timer for Windows 11, built with Tauri 2 (Rust backend, React 19 frontend). It has three windows:
 
-- **pill**: an always-on-top HUD at the top edge of the screen. Supports a minimal top-edge **notch** style (default, with optional active progress bar) and a floating **orb/pill** style, with independent `pillScale` (0.85–1.4) and `notchScale` (0.7–2.0) sliders in Settings. Right-clicking the pill opens a native menu (`show_pill_menu`) with preset pill and notch sizes and Settings; the choice goes through `update_settings` like the sliders. A small animated bot (see [Pill bot](#pill-bot)) sits in the idle orb, the hover bar and the active pill's glyph slot.
+- **pill**: an always-on-top HUD at the top edge of the screen. Supports a minimal top-edge **notch** style (default, with optional active progress bar) and a floating **orb/pill** style, with independent `pillScale` (0.85–1.4) and `notchScale` (0.7–2.0) sliders in Settings. Right-clicking the pill opens a native menu (`show_pill_menu`) with "Save a thought", preset pill and notch sizes and Settings; the choice goes through `update_settings` like the sliders. A small animated bot (see [Pill bot](#pill-bot)) sits in the idle orb, the hover bar and the active pill's glyph slot.
 - **popover**: a 400×528 panel that drops down from the pill. Dragging its bottom edge (`PopoverResizeHandle.tsx`) makes it taller, up to what fits on the screen; the height is saved per device under the `popover_height` settings key, outside `AppSettings`, so it isn't synced. Dragging a bottom corner (`PopoverScaleHandles.tsx`) scales the whole panel, 75–160% within what fits; it is saved the same way under `popover_scale`, and double-clicking a corner resets it. It holds the timer controls, cadence selector (built-in Pomodoro presets, custom cadences, and Flow mode), and the Today, Tasks and Insights tabs.
 - **dashboard**: a normal window with Daily, Weekly, Monthly, Patterns and Settings views. Settings is split into sections with its own vertical nav (icons only below `lg`); keep each section short enough to fit the 900×620 minimum window without scrolling.
 
@@ -39,6 +39,7 @@ src/
   windows/{pill,popover,dashboard}/       Each window's app; main.tsx mounts it
   windows/pill/PillBot.tsx                The pill's animated bot (bot-avatars), its moods and tuning
   windows/pill/useSessionFinish.ts        The summary shown on the pill when a focus session ends
+  windows/pill/useThoughtCapture.ts       The pill's one-line box for a stray thought
   components/ui/                          shadcn/ui components (generated, then lightly customized)
   components/locus/                       Shared app components (stat row, empty state, period nav, …)
   lib/api.ts                              Every Tauri command and event the frontend uses
@@ -64,7 +65,7 @@ src-tauri/src/
 
 - The frontend calls the backend only through `src/lib/api.ts`. Don't call `invoke` anywhere else.
 - Rust models use `#[serde(rename_all = "camelCase")]`, and `src/lib/types.ts` mirrors them by hand. When a model changes, update both sides.
-- The backend pushes state with events named `locus:*`, such as `locus:timer-state`, `locus:tasks-changed`, `locus:sessions-changed`, `locus:settings-changed`, `locus:session-finished`, and `locus:pill-hover`. Listeners live in `api.ts`.
+- The backend pushes state with events named `locus:*`, such as `locus:timer-state`, `locus:tasks-changed`, `locus:sessions-changed`, `locus:settings-changed`, `locus:session-finished`, `locus:capture-open`, and `locus:pill-hover`. Listeners live in `api.ts`.
 - To add a command:
   1. Write the handler in `src-tauri/src/commands/`.
   2. Register it in `generate_handler!` in `lib.rs`.
@@ -110,7 +111,7 @@ The popover's transparent window is 448×592 in Tauri, so preview it at a deskto
   - copy that describes the screen, sells the product, repeats a button label, or explains how the app is built.
 - **Copy.** Plain and specific: sentence case, no exclamation marks, no emoji. Empty states get a short title and at most one useful sentence.
 - **Keyboard.** Global handlers skip events where `isTypingTarget()` is true or `e.defaultPrevented` is set. Radix calls `preventDefault` on Escape when it closes its own layers. Shortcuts:
-  - global: `Ctrl+Alt+S` (start/pause), `Ctrl+Alt+L` (toggle popover);
+  - global: `Ctrl+Alt+S` (start/pause), `Ctrl+Alt+L` (toggle popover), `Ctrl+Alt+N` (save a thought);
   - popover: Space, Ctrl+1–3, Ctrl+,, Ctrl+Z (undo), and Esc;
   - dashboard: Ctrl+1–5, Ctrl+,, and `[` / `]`.
 - **Destructive actions.** Hide the item immediately and show an Undo toast with `useUndoableDelete` (or backend restore for active session discard). Don't use a confirm dialog.
@@ -132,6 +133,18 @@ When a focus session of 5 minutes or more ends, the pill opens for 4.2 seconds a
 - **Round dots.** The current round's dot stays dim on the pill until its session ends.
 - **Preview.** `__locus.finish({ longestToday: true })` in the browser console plays it.
 
+## Saving a thought
+
+The pill turns into a one-line box that saves to Backlog, without opening the popover or touching the timer. It opens from the pencil shown on hover, "Save a thought" in the right-click menu, or `Ctrl+Alt+N`.
+
+- **Keyboard focus.** The pill window is `WS_EX_NOACTIVATE` and never takes focus otherwise. All three ways go through `open_capture_impl`, which focuses the pill and then sends `locus:capture-open`; the page never opens the box by itself. `close_capture` hands focus back to the window in `PREVIOUS_FOREGROUND`, but only if the pill still has it. That window is remembered when the cursor reaches the pill, because a click may already put the pill in front.
+- **Keys.** Enter saves and closes, Shift+Enter saves and stays open, Esc or the shortcut closes. Clicking another window closes it too. Closing always keeps the unfinished text for next time.
+- **Layout.** Like the finish, it takes over the `active` layer and holds the pill open (`takenOver` in `PillApp.tsx`). The clock stays, dimmed. A session finish that is still running waits until the box closes.
+- **Shortcut hint.** "Ctrl+Alt+N works too" follows the first three saves, and never shows again once the shortcut has been used (`locus:capture-hint` in localStorage).
+- **Plain text only.** Dates in the text are deliberately not parsed.
+- **Bot.** Its eyes follow the text (`watch` on `ActiveBot`).
+- **Preview.** `__locus.capture()` in the browser console opens it.
+
 ## Pill bot
 
 The pill shows a bot from [`bot-avatars`](https://libraries.dev/bots) (MIT, no dependencies, draws on a 2D canvas). It is pinned to exactly `0.2.2` in `package.json`, because `PillBot.tsx` relies on lower-level exports whose behaviour could change between versions. Check the bot still looks and moves right before bumping it.
@@ -151,7 +164,7 @@ The pill shows a bot from [`bot-avatars`](https://libraries.dev/bots) (MIT, no d
   | Paused, Away, Break done | `waiting` | Idle look-around, no hops |
   | Distracting app in front (focus) | `ANGRY` | Red, narrowed eyes, head down and a fixed stare, puffed up, one shake as it starts |
 
-- **Reactions.** One-off `BotCue`s play over the mood (`applyCue`): a nod when focus starts (not on resume), a stretch upwards with wide eyes when the last minute begins (not in Flow or while distracted), two hops with laughing eyes for the [session finish](#session-finish), and a stretch and hop when a break ends. A bot that mounts more than 600 ms later skips the cue. Don't make any of them repeat.
+- **Reactions.** One-off `BotCue`s play over the mood (`applyCue`): a nod when focus starts (not on resume), a stretch upwards with wide eyes when the last minute begins (not in Flow or while distracted), two hops with laughing eyes for the [session finish](#session-finish), a squash and one hop when a [thought](#saving-a-thought) is saved, and a stretch and hop when a break ends. A bot that mounts more than 600 ms later skips the cue. Don't make any of them repeat.
 - **Eyes.** `FACE_SCALE` draws the face 1.28× the library's size. At this size only the eyes' position and height read, so poses move both the head and the eyes the same way.
 
 - **Things to know when tuning.**

@@ -70,6 +70,7 @@ pub fn toggle_popover_impl(
         return Ok(false);
     }
 
+    remember_foreground(app);
     let offset = state.pill_offset_x.load(Ordering::Relaxed);
     let pill_scale = state.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
     #[cfg(target_os = "windows")]
@@ -89,6 +90,54 @@ pub fn toggle_popover_impl(
         },
     );
     Ok(true)
+}
+
+/// See `overlay::remember_foreground`.
+pub fn remember_foreground(app: &AppHandle) {
+    #[cfg(target_os = "windows")]
+    if let (Some(pill), Some(popover)) =
+        (app.get_webview_window("pill"), app.get_webview_window("popover"))
+    {
+        overlay::remember_foreground(&[&pill, &popover]);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureOpenPayload {
+    via_shortcut: bool,
+}
+
+/// Gives the pill the keyboard and opens its box for a stray thought. An open popover closes by
+/// itself when it loses focus.
+pub fn open_capture_impl(app: &AppHandle, via_shortcut: bool) {
+    let Some(pill) = app.get_webview_window("pill") else {
+        return;
+    };
+    remember_foreground(app);
+    // Over a fullscreen app the pill may be hidden; the ticker hides it again afterwards.
+    if !pill.is_visible().unwrap_or(true) {
+        let _ = pill.show();
+    }
+    let _ = pill.set_focus();
+    let _ = app.emit("locus:capture-open", CaptureOpenPayload { via_shortcut });
+}
+
+#[tauri::command]
+pub fn open_capture(app: AppHandle) {
+    open_capture_impl(&app, false);
+}
+
+#[tauri::command]
+pub fn close_capture(app: AppHandle) {
+    #[cfg(target_os = "windows")]
+    if let Some(pill) = app.get_webview_window("pill") {
+        overlay::restore_foreground(&pill);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
 }
 
 #[tauri::command]
@@ -296,6 +345,10 @@ pub fn show_pill_menu(
 
     let build = || -> tauri::Result<Menu<tauri::Wry>> {
         let menu = Menu::new(&app)?;
+        // Text after a tab lines up on the right, where menus show shortcuts. A real accelerator
+        // would fight with the global one.
+        menu.append(&MenuItem::with_id(&app, "capture_thought", "Save a thought\tCtrl+Alt+N", true, None::<&str>)?)?;
+        menu.append(&PredefinedMenuItem::separator(&app)?)?;
         let pill_sizes = size_submenu(&app, "Pill size", PILL_SIZE_ID, &PILL_MENU_SIZES, settings.pill_scale)?;
         if settings.idle_pill_style == "notch" {
             let notch_sizes =

@@ -111,6 +111,10 @@ export const api = {
   /** `heldOpen`: the pill is open without being hovered, so clicks must reach it in notch mode. */
   setPillHitWidth: (width: number, heldOpen: boolean) =>
     invoke<void>("set_pill_hit_width", { width, heldOpen }),
+  /** Gives the pill the keyboard, then sends the event `onCaptureOpen` listens for. */
+  openCapture: () => invoke<void>("open_capture"),
+  /** Hands the keyboard back to the app that had it. */
+  closeCapture: () => invoke<void>("close_capture"),
   showPillMenu: (notchShown: boolean) => invoke<void>("show_pill_menu", { notchShown }),
   getPopoverSize: () => invoke<PopoverSize>("get_popover_size"),
   setPopoverHeight: (height: number, persist: boolean) =>
@@ -183,6 +187,10 @@ export function onPopoverVisibility(
       cb(e.payload);
     }
   });
+}
+
+export function onCaptureOpen(cb: (ev: { viaShortcut: boolean }) => void): Promise<UnlistenFn> {
+  return listen<{ viaShortcut: boolean }>("locus:capture-open", (e) => cb(e.payload));
 }
 
 export function onPillHover(cb: (hovered: boolean) => void): Promise<UnlistenFn> {

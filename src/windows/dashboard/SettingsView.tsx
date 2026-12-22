@@ -49,6 +49,7 @@ import { cn } from "@/lib/utils";
 const SHORTCUTS: Array<[string, string]> = [
   ["Ctrl+Alt+L", "Open or close the panel"],
   ["Ctrl+Alt+S", "Start or pause focus"],
+  ["Ctrl+Alt+N", "Save a thought to Backlog"],
   ["Ctrl+1–5", "Switch dashboard view"],
   ["Ctrl+B", "Toggle sidebar"],
   ["[ ]", "Previous / next period"],
