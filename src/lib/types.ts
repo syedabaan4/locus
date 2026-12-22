@@ -166,6 +166,18 @@ export interface TimerSnapshot {
   breakComplete: boolean;
 }
 
+/** Sent once when a focus session of at least 5 minutes ends. */
+export interface SessionFinish {
+  focusSec: number;
+  deepSec: number;
+  longestToday: boolean;
+  mode: "pomodoro" | "free";
+  roundIndex: number;
+  roundsTotal: number;
+  /** Focus across the whole cycle, when this session completed its last round. */
+  cycleFocusSec: number | null;
+}
+
 export interface PairedDeviceInfo {
   deviceId: string;
   name: string;

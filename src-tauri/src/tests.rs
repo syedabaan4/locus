@@ -2083,3 +2083,72 @@ fn sync_housekeeping_expires_phone_fg_pairing_and_stuck_sync_flags() {
     assert!(end_status.pairing.is_none());
     assert!(!end_status.syncing);
 }
+
+#[test]
+fn session_finish_sums_up_focus_but_not_breaks_short_sessions_or_restarts() {
+    fn finishes(fx: &[TimerSideEffect]) -> Vec<crate::models::SessionFinish> {
+        fx.iter()
+            .filter_map(|f| match f {
+                TimerSideEffect::SessionFinished(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    engine.settings.gentle_overtime = true;
+    // Midday, so the sessions below all fall on one local date.
+    let noon = Local::now().date_naive().and_hms_opt(12, 0, 0).unwrap();
+    let mut utc = noon.and_local_timezone(Local).unwrap().timestamp();
+    let mut ms: u64 = 1_000;
+
+    // Runs a round for `sec` seconds, then takes the break.
+    let mut round = |engine: &mut TimerEngine, sec: i64| {
+        let start_fx = engine
+            .start_focus(&db, Some("preset_25_5".into()), None, ms, utc)
+            .unwrap();
+        assert!(finishes(&start_fx).is_empty());
+        // The tick at the planned end is what starts overtime.
+        let planned = sec.min(1500);
+        engine.tick(&db, ms + planned as u64 * 1000, utc + planned, 0).unwrap();
+        ms += sec as u64 * 1000;
+        utc += sec;
+        let fx = engine.transition_overtime_to_break(&db, ms, utc).unwrap();
+        // Long enough for the long break after the last round too.
+        ms += 900_000;
+        utc += 900;
+        let break_fx = engine.tick(&db, ms, utc, 0).unwrap();
+        assert_eq!(engine.phase, TimerPhase::Idle);
+        assert!(finishes(&break_fx).is_empty(), "a break has no finish");
+        finishes(&fx)
+    };
+
+    engine.set_rounds(&db, 3, 1_000).unwrap();
+
+    let first = round(&mut engine, 1500).remove(0);
+    assert_eq!((first.focus_sec, first.round_index, first.rounds_total), (1500, 1, 3));
+    assert!(!first.longest_today, "nothing to compare the first session with");
+    assert_eq!(first.cycle_focus_sec, None);
+
+    // A few seconds longer isn't worth pointing out.
+    let second = round(&mut engine, 1510).remove(0);
+    assert_eq!(second.round_index, 2);
+    assert!(!second.longest_today);
+
+    // The third session is clearly the longest and completes the cycle.
+    let third = round(&mut engine, 1800).remove(0);
+    assert!(third.longest_today);
+    assert_eq!(third.round_index, 3);
+    assert_eq!(third.cycle_focus_sec, Some(third.focus_sec + first.focus_sec + second.focus_sec));
+
+    // Under five minutes: saved, but no finish.
+    assert!(round(&mut engine, 200).is_empty());
+
+    // Starting another session straight from a running one skips it too.
+    engine.start_focus(&db, None, None, 100_000_000, utc).unwrap();
+    let fx = engine
+        .start_focus(&db, None, None, 100_600_000, utc + 600)
+        .unwrap();
+    assert!(finishes(&fx).is_empty());
+}

@@ -38,6 +38,7 @@ src/
   assets/app-icon.png                     Dashboard brand icon and favicon (mirrors src-tauri/icons/)
   windows/{pill,popover,dashboard}/       Each window's app; main.tsx mounts it
   windows/pill/PillBot.tsx                The pill's animated bot (bot-avatars), its moods and tuning
+  windows/pill/useSessionFinish.ts        The summary shown on the pill when a focus session ends
   components/ui/                          shadcn/ui components (generated, then lightly customized)
   components/locus/                       Shared app components (stat row, empty state, period nav, …)
   lib/api.ts                              Every Tauri command and event the frontend uses
@@ -63,7 +64,7 @@ src-tauri/src/
 
 - The frontend calls the backend only through `src/lib/api.ts`. Don't call `invoke` anywhere else.
 - Rust models use `#[serde(rename_all = "camelCase")]`, and `src/lib/types.ts` mirrors them by hand. When a model changes, update both sides.
-- The backend pushes state with events named `locus:*`, such as `locus:timer-state`, `locus:tasks-changed`, `locus:sessions-changed`, `locus:settings-changed`, and `locus:pill-hover`. Listeners live in `api.ts`.
+- The backend pushes state with events named `locus:*`, such as `locus:timer-state`, `locus:tasks-changed`, `locus:sessions-changed`, `locus:settings-changed`, `locus:session-finished`, and `locus:pill-hover`. Listeners live in `api.ts`.
 - To add a command:
   1. Write the handler in `src-tauri/src/commands/`.
   2. Register it in `generate_handler!` in `lib.rs`.
@@ -120,6 +121,17 @@ The popover's transparent window is 448×592 in Tauri, so preview it at a deskto
   - Snap the notch progress bar width to even pixels so it stays centered.
   - Popover open uses CSS `@starting-style` (`260ms` transform, `210ms` opacity), and popover tooltips/toasts stay clipped inside the popover HUD.
 
+## Session finish
+
+When a focus session of 5 minutes or more ends, the pill opens for 4.2 seconds and sums it up: a happy hop, the finished round's dot filling in, and one line such as "52m focused  44m deep". It then becomes the break timer, or goes back to idle.
+
+- **Source.** `stop_and_commit` in `engine/timer.rs` returns `TimerSideEffect::SessionFinished`, sent as `locus:session-finished`. `start_focus` drops it, because going straight into another session leaves no moment to show it. The numbers are decided in Rust (`session_finish`); "longest today" needs at least a minute more than any other session that day.
+- **Display.** `useSessionFinish.ts` holds it and picks the wording (`finishSummary`): the cycle total after the last round, else "longest today", else deep time. If less than half the session was deep, only the focused time is shown; never show a low score. Any phase other than break or idle ends it early.
+- **Layout.** The finish takes over the `active` layer: no clock and no buttons. The pill's width comes from the text's measured size, and the dots are left out if the line would pass 320 px.
+- **Notch mode.** The pill opens without being hovered, so `setPillHitWidth(width, heldOpen)` tells the hit test it isn't collapsed; otherwise clicks would pass through.
+- **Round dots.** The current round's dot stays dim on the pill until its session ends.
+- **Preview.** `__locus.finish({ longestToday: true })` in the browser console plays it.
+
 ## Pill bot
 
 The pill shows a bot from [`bot-avatars`](https://libraries.dev/bots) (MIT, no dependencies, draws on a 2D canvas). It is pinned to exactly `0.2.2` in `package.json`, because `PillBot.tsx` relies on lower-level exports whose behaviour could change between versions. Check the bot still looks and moves right before bumping it.
@@ -139,7 +151,7 @@ The pill shows a bot from [`bot-avatars`](https://libraries.dev/bots) (MIT, no d
   | Paused, Away, Break done | `waiting` | Idle look-around, no hops |
   | Distracting app in front (focus) | `ANGRY` | Red, narrowed eyes, head down and a fixed stare, puffed up, one shake as it starts |
 
-- **Reactions.** One-off `BotCue`s play over the mood (`applyCue`): a nod when focus starts (not on resume), a stretch upwards with wide eyes when the last minute begins (not in Flow or while distracted), and a stretch and hop when a break ends. A bot that mounts more than 600 ms later skips the cue. Don't make any of them repeat.
+- **Reactions.** One-off `BotCue`s play over the mood (`applyCue`): a nod when focus starts (not on resume), a stretch upwards with wide eyes when the last minute begins (not in Flow or while distracted), two hops with laughing eyes for the [session finish](#session-finish), and a stretch and hop when a break ends. A bot that mounts more than 600 ms later skips the cue. Don't make any of them repeat.
 - **Eyes.** `FACE_SCALE` draws the face 1.28× the library's size. At this size only the eyes' position and height read, so poses move both the head and the eyes the same way.
 
 - **Things to know when tuning.**

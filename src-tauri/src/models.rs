@@ -324,6 +324,21 @@ pub struct TimerSnapshot {
     pub break_complete: bool,
 }
 
+/// What the pill shows for a few seconds when a focus session ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionFinish {
+    pub focus_sec: i64,
+    pub deep_sec: i64,
+    /// Clearly longer than every other focus session that day.
+    pub longest_today: bool,
+    pub mode: String,
+    pub round_index: i64,
+    pub rounds_total: i64,
+    /// Focus across the whole cycle, when this session completed its last round.
+    pub cycle_focus_sec: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QualityBreakdown {

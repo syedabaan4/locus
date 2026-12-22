@@ -28,6 +28,7 @@ import type {
   Preset,
   SyncStatus,
   TaskItem,
+  SessionFinish,
   TimerSnapshot,
   TodayActivitySummary,
   WeeklyAnalytics,
@@ -486,6 +487,24 @@ function patterns(): PatternAnalytics {
   };
 }
 
+/** What the engine sends when a focus session of 5 minutes or more ends. */
+function emitFinish(patch: Partial<SessionFinish> = {}) {
+  const focusSec = snapshot.elapsedSec + snapshot.overtimeSec;
+  if (snapshot.kind !== "focus" || snapshot.phase === "idle" || focusSec < 300) return;
+  const cycleDone = snapshot.mode === "pomodoro" && snapshot.roundIndex >= snapshot.roundsBeforeLong;
+  const finish: SessionFinish = {
+    focusSec,
+    deepSec: Math.round(focusSec * 0.8),
+    longestToday: false,
+    mode: snapshot.mode,
+    roundIndex: snapshot.roundIndex,
+    roundsTotal: snapshot.roundsBeforeLong,
+    cycleFocusSec: cycleDone ? focusSec * snapshot.roundsBeforeLong : null,
+    ...patch,
+  };
+  void emit("locus:session-finished", finish);
+}
+
 mockWindows(label, "pill", "popover", "dashboard");
 
 mockIPC(
@@ -526,6 +545,7 @@ mockIPC(
         return snapshot;
       case "stop_timer": {
         discardedSnapshot = null;
+        emitFinish();
         const preset = presets.find((p) => p.id === snapshot.presetId) ?? presets[0];
         snapshot = {
           ...snapshot,
@@ -576,6 +596,7 @@ mockIPC(
         return snapshot;
       case "start_break_now":
         discardedSnapshot = null;
+        emitFinish();
         snapshot = { ...snapshot, phase: "runningBreak", kind: "short_break", plannedSec: 300, elapsedSec: 0, remainingSec: 300, overtimeSec: 0, showFeelPrompt: true, lastFinishedSessionId: "s-last" };
         push();
         void emit("locus:sessions-changed", null);
@@ -960,6 +981,12 @@ mockIPC(
   settings(patch: Partial<AppSettings>) {
     settings = { ...settings, ...patch };
     void emit("locus:settings-changed", settings);
+  },
+  /** Ends the current focus session with a break, showing the finish with these numbers. */
+  finish(patch: Partial<SessionFinish> = {}) {
+    emitFinish(patch);
+    snapshot = { ...baseSnapshot("break"), roundIndex: snapshot.roundIndex, mode: snapshot.mode, elapsedSec: 0, remainingSec: 300 };
+    push();
   },
   hover(hovered: boolean) {
     void emit("locus:pill-hover", hovered);

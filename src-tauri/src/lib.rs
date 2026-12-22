@@ -658,7 +658,8 @@ pub fn run() {
                                 .unwrap_or(false);
                             let notch_collapsed = is_notch_mode
                                 && currently_ignoring != Some(false)
-                                && !popover_visible;
+                                && !popover_visible
+                                && !ht_state.pill_held_open.load(Ordering::Relaxed);
                             let mut sleep_ms = 60u64;
                             if let Some((inside, near_band)) = overlay::pill_cursor_hit_state(
                                 &pill,

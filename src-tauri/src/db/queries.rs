@@ -1630,6 +1630,31 @@ pub fn set_session_subjective_feel(
     })
 }
 
+/// The longest focus session on `local_date` other than `except_id`, or 0 if there is none.
+pub fn get_longest_focus_sec(db: &Database, local_date: &str, except_id: &str) -> Result<i64, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT COALESCE(MAX(active_sec + overtime_sec), 0) FROM sessions
+             WHERE kind = 'focus' AND local_date = ?1 AND id <> ?2",
+            params![local_date, except_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())
+    })
+}
+
+pub fn get_cycle_focus_sec(db: &Database, cycle_group_id: &str) -> Result<i64, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT COALESCE(SUM(active_sec + overtime_sec), 0) FROM sessions
+             WHERE kind = 'focus' AND cycle_group_id = ?1",
+            params![cycle_group_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())
+    })
+}
+
 pub fn get_today_focus_sec(db: &Database, local_date: &str) -> Result<i64, String> {
     db.with_conn(|conn| {
         conn.query_row(

@@ -344,6 +344,22 @@
   animation: break-done-breathe 2.1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
+/* The finished round's dot filling in, once the pill has opened */
+@keyframes round-done {
+  0% {
+    opacity: 0.35;
+    transform: none;
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.7);
+  }
+}
+
+.round-done {
+  animation: round-done 420ms cubic-bezier(0.33, 1, 0.68, 1) 420ms backwards;
+}
+
 /* ── Scrollbars ──────────────────────────────────────────────────────────── */
 
 ::-webkit-scrollbar {
@@ -381,6 +397,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .animate-enter,
+  .round-done,
   .break-done-breathe {
     animation: none;
   }

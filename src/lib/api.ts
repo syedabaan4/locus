@@ -12,6 +12,7 @@ import type {
   PopoverSize,
   Preset,
   ReminderMode,
+  SessionFinish,
   SyncStatus,
   TaskItem,
   TimerSnapshot,
@@ -107,7 +108,9 @@ export const api = {
   hidePopover: () => invoke<void>("hide_popover"),
   setPillOffset: (offsetX: number, persist: boolean) =>
     invoke<number>("set_pill_offset", { offsetX, persist }),
-  setPillHitWidth: (width: number) => invoke<void>("set_pill_hit_width", { width }),
+  /** `heldOpen`: the pill is open without being hovered, so clicks must reach it in notch mode. */
+  setPillHitWidth: (width: number, heldOpen: boolean) =>
+    invoke<void>("set_pill_hit_width", { width, heldOpen }),
   showPillMenu: (notchShown: boolean) => invoke<void>("show_pill_menu", { notchShown }),
   getPopoverSize: () => invoke<PopoverSize>("get_popover_size"),
   setPopoverHeight: (height: number, persist: boolean) =>
@@ -139,6 +142,10 @@ export const api = {
 
 export function onTimerState(cb: (snap: TimerSnapshot) => void): Promise<UnlistenFn> {
   return listen<TimerSnapshot>("locus:timer-state", (e) => cb(e.payload));
+}
+
+export function onSessionFinished(cb: (finish: SessionFinish) => void): Promise<UnlistenFn> {
+  return listen<SessionFinish>("locus:session-finished", (e) => cb(e.payload));
 }
 
 export function onChime(cb: (kind: string) => void): Promise<UnlistenFn> {

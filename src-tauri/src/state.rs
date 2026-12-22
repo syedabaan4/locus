@@ -21,6 +21,8 @@ pub struct AppState {
     pub pill_scale_pct: Arc<AtomicI32>,
     pub notch_scale_pct: Arc<AtomicI32>,
     pub pill_notch_active: Arc<AtomicBool>,
+    /// The pill is showing a session's finish, so it isn't collapsed even in notch mode.
+    pub pill_held_open: Arc<AtomicBool>,
     pub pill_dragging: Arc<AtomicBool>,
     pub dashboard_tab: Arc<Mutex<String>>,
     pub pending_update: Arc<Mutex<Option<UpdateInfo>>>,
@@ -55,6 +57,7 @@ impl AppState {
             pill_scale_pct: Arc::new(AtomicI32::new(initial_scale_pct)),
             notch_scale_pct: Arc::new(AtomicI32::new(initial_notch_scale_pct)),
             pill_notch_active: Arc::new(AtomicBool::new(initial_notch_active)),
+            pill_held_open: Arc::new(AtomicBool::new(false)),
             pill_dragging: Arc::new(AtomicBool::new(false)),
             dashboard_tab: Arc::new(Mutex::new("daily".to_string())),
             pending_update: Arc::new(Mutex::new(None)),
@@ -141,6 +144,9 @@ impl AppState {
                 }
                 TimerSideEffect::PhaseChanged(phase) => {
                     needs_pill_resize = Some(phase);
+                }
+                TimerSideEffect::SessionFinished(finish) => {
+                    let _ = app.emit("locus:session-finished", finish);
                 }
             }
         }

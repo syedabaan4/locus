@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { TimerSnapshot } from "@/lib/types";
+import type { SessionFinish, TimerSnapshot } from "@/lib/types";
 import type { ActiveBotMood, BotCue } from "./PillBot";
 
 /** The nod when focus starts, before the bot gets going. */
@@ -12,7 +12,11 @@ const LAST_MINUTE_SEC = 60;
  * What the active pill's bot is doing: its mood and one-off reactions. It lives outside the bot because the bot unmounts whenever the pill is a notch, and
  * these timings have to carry on.
  */
-export function useBotMood(snapshot: TimerSnapshot | null, isDistracted: boolean) {
+export function useBotMood(
+  snapshot: TimerSnapshot | null,
+  isDistracted: boolean,
+  finish: SessionFinish | null,
+) {
   const phase = snapshot?.phase ?? null;
   const breakDone = phase === "idle" && (snapshot?.breakComplete ?? false);
   const [warmUp, setWarmUp] = useState<"nod" | "bob" | null>(null);
@@ -53,8 +57,13 @@ export function useBotMood(snapshot: TimerSnapshot | null, isDistracted: boolean
     }
   }, [remaining, isDistracted]);
 
-  const mood: ActiveBotMood =
-    phase === "runningBreak"
+  useEffect(() => {
+    if (finish) setCue({ kind: "cheer", at: performance.now() });
+  }, [finish]);
+
+  const mood: ActiveBotMood = finish
+    ? "settled"
+    : phase === "runningBreak"
       ? "resting"
       : phase === "overtimeFocus"
         ? "hurrying"

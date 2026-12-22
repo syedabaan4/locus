@@ -76,12 +76,12 @@ interface Motion {
 
 /** A one-off reaction, played over whatever the bot is doing. */
 export interface BotCue {
-  kind: "nod" | "perk" | "wake";
+  kind: "nod" | "perk" | "cheer" | "wake";
   /** performance.now() when it happened; a bot that mounts later skips it. */
   at: number;
 }
 
-const CUE_S: Record<BotCue["kind"], number> = { nod: 0.9, perk: 1.3, wake: 1.7 };
+const CUE_S: Record<BotCue["kind"], number> = { nod: 0.9, perk: 1.3, cheer: 3.6, wake: 1.7 };
 const CUE_STALE_MS = 600;
 
 const smooth = (t: number) => {
@@ -117,6 +117,24 @@ function applyCue(pose: BotAvatarPose, kind: BotCue["kind"], p: number): number 
     pose.blinkL *= 1 - up;
     pose.blinkR *= 1 - up;
     return 0.2 * up;
+  }
+  if (kind === "cheer") {
+    // Two hops, the second smaller, with the library's laughing eyes held until the summary goes.
+    const smile = smooth(p / 0.05) * smooth((1 - p) / 0.08);
+    const arc = (from: number, to: number) =>
+      p > from && p < to ? Math.sin((Math.PI * (p - from)) / (to - from)) : 0;
+    const hop = arc(0.06, 0.18) + 0.55 * arc(0.21, 0.31);
+    const crouch = bump(p, 0.01, 0.08) + 0.8 * bump(p, 0.165, 0.225) + 0.6 * bump(p, 0.3, 0.37);
+    pose.y -= 18 * hop;
+    pose.sy *= 1 - 0.12 * crouch + 0.05 * hop;
+    pose.sx *= 1 + 0.09 * crouch - 0.03 * hop;
+    // The laughing eyes belong to the working state, so blend towards its face.
+    const [idle, working, sleeping] = pose.w;
+    pose.w = [idle * (1 - smile), working + (1 - working) * smile, sleeping * (1 - smile)];
+    pose.laugh += (1 - pose.laugh) * smile;
+    pose.blinkL *= 1 - smile;
+    pose.blinkR *= 1 - smile;
+    return 0;
   }
   // wake: a long stretch with the eyes shut, then a hop.
   const stretch = bump(p, 0, 0.55);

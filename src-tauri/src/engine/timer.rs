@@ -1,12 +1,12 @@
 use crate::db::queries::{
-    classify_window_with_url, clear_checkpoint, commit_session_tx, get_default_preset,
-    get_preset_by_id, get_settings, get_task_by_id, get_today_focus_sec, list_app_rules,
+    classify_window_with_url, clear_checkpoint, commit_session_tx, get_cycle_focus_sec,
+    get_default_preset, get_longest_focus_sec, get_preset_by_id, get_settings, get_task_by_id, get_today_focus_sec, list_app_rules,
     load_checkpoint, local_date_parts, save_checkpoint,
 };
 use crate::db::Database;
 use crate::engine::analytics::compute_session_stats;
 use crate::models::{
-    ActivityEventRecord, AppRule, AppSettings, Preset, SessionRecord, SessionSegmentRecord,
+    ActivityEventRecord, AppRule, AppSettings, Preset, SessionFinish, SessionRecord, SessionSegmentRecord,
     TimerPhase, TimerSnapshot,
 };
 use chrono::{Duration, Local};
@@ -82,7 +82,14 @@ pub enum TimerSideEffect {
     Chime(String),            // "focus_done" | "break_done" | "start"
     Notify(String, String),   // title, body
     PhaseChanged(TimerPhase), // resize pill if needed
+    SessionFinished(SessionFinish),
 }
+
+/// Shorter sessions end without a finish on the pill, so it doesn't become noise.
+const FINISH_MIN_SEC: i64 = 300;
+/// How much longer a session must be to count as the day's longest. Rounds of the same preset
+/// differ by a few seconds, which isn't worth pointing out.
+const LONGEST_MARGIN_SEC: i64 = 60;
 
 pub struct TimerEngine {
     pub phase: TimerPhase,
@@ -435,6 +442,8 @@ impl TimerEngine {
         let mut effects = Vec::new();
         if self.phase != TimerPhase::Idle {
             let mut end_fx = self.stop_and_commit(db, now_unbiased_ms, now_utc, false)?;
+            // Already focusing again, so there is no moment to show the finish in.
+            end_fx.retain(|fx| !matches!(fx, TimerSideEffect::SessionFinished(_)));
             effects.append(&mut end_fx);
         }
 
@@ -838,6 +847,10 @@ impl TimerEngine {
             commit_session_tx(db, &record, &self.segments, &self.activities)?;
             self.refresh_today_cache(db);
 
+            if self.kind == "focus" && total_work >= FINISH_MIN_SEC {
+                effects.push(TimerSideEffect::SessionFinished(self.session_finish(db, &record)));
+            }
+
             if self.kind == "focus" && total_work >= 120 {
                 self.last_finished_session_id = Some(sid);
                 self.show_feel_prompt_until_utc = Some(now_utc + 10);
@@ -873,6 +886,28 @@ impl TimerEngine {
         self.current_activity = None;
         effects.push(TimerSideEffect::PhaseChanged(TimerPhase::Idle));
         Ok(effects)
+    }
+
+    fn session_finish(&self, db: &Database, record: &SessionRecord) -> SessionFinish {
+        let focus_sec = record.active_sec + record.overtime_sec;
+        let longest_other = get_longest_focus_sec(db, &record.local_date, &record.id).unwrap_or(0);
+        let rounds_total = self.preset.rounds_before_long;
+        let cycle_done = record.mode == "pomodoro"
+            && self.round_index >= rounds_total
+            && record.outcome != "abandoned";
+        SessionFinish {
+            focus_sec,
+            deep_sec: record.deep_sec.clamp(0, focus_sec),
+            longest_today: longest_other > 0 && focus_sec >= longest_other + LONGEST_MARGIN_SEC,
+            mode: record.mode.clone(),
+            round_index: self.round_index,
+            rounds_total,
+            cycle_focus_sec: record
+                .cycle_group_id
+                .as_deref()
+                .filter(|_| cycle_done)
+                .and_then(|id| get_cycle_focus_sec(db, id).ok()),
+        }
     }
 
     /// Commits the current session or break (if long enough) and resets the Pomodoro cycle

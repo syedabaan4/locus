@@ -28,6 +28,10 @@ import {
   stepSpring,
 } from "./pillMotion";
 import { useBotMood } from "./useBotMood";
+import { finishSummary, useSessionFinish } from "./useSessionFinish";
+
+/** The pill's stage is 340px wide, and the shadow needs some of it. */
+const MAX_PILL_W = 320;
 
 type PillViewKey = "notch" | "dormant-orb" | "dormant-bar" | "active";
 
@@ -117,15 +121,18 @@ export function PillApp() {
   const phase: TimerPhase = snapshot?.phase ?? "idle";
 
   const isBreakDone = phase === "idle" && (snapshot?.breakComplete ?? false);
-  const isDormant = phase === "idle" && !isBreakDone;
+  const finish = useSessionFinish(phase);
+  const isDormant = phase === "idle" && !isBreakDone && !finish;
   const isOvertime = phase === "overtimeFocus";
   const isBreak = phase === "runningBreak";
   const isPaused = phase === "paused";
   const isAway = phase === "awayPrompt";
   const isFocus = phase === "runningFocus";
-  const isExpanded = isHovered || popoverOpen;
+  const isExpanded = isHovered || popoverOpen || finish !== null;
+  // The finish has the pill to itself: no clock, no buttons
+  const showControls = isExpanded && !finish;
   const isDistracted = isFocus && snapshot?.currentAppClassification === "distracting";
-  const bot = useBotMood(snapshot, isDistracted);
+  const bot = useBotMood(snapshot, isDistracted, finish);
   const dimmed = snapshot?.fullscreenDimmed ?? false;
 
   const pillScale = Math.min(1.4, Math.max(0.85, settings?.pillScale ?? 1));
@@ -144,8 +151,9 @@ export function PillApp() {
   const labelFontPx = +(12 * pillScale).toFixed(1);
   const dotPx = +(3.5 * pillScale).toFixed(1);
 
+  const isPomodoro = (finish?.mode ?? snapshot?.mode) === "pomodoro";
   const showPomodoroDots =
-    snapshot?.mode === "pomodoro" && (isFocus || isBreakDone || (isPaused && snapshot?.kind === "focus"));
+    !finish && isPomodoro && (isFocus || isBreakDone || (isPaused && snapshot?.kind === "focus"));
 
   // Round floating widths/heights to even integers so centered half-widths land on exact pixel
   // boundaries when settled at any pillScale/notchScale.
@@ -158,9 +166,42 @@ export function PillApp() {
     height: Math.round(h * notchScale),
   });
 
+  const activePadX = Math.round(9 * pillScale);
+  // Even, like the bar's height, so the bot's canvas sits on whole pixels and stays sharp
+  const glyphSlotPx = Math.round((15 * pillScale) / 2) * 2;
+  const dotsLeft = activePadX + glyphSlotPx + Math.round(7 * pillScale);
+  const roundsTotal = Math.min(12, Math.max(2, finish?.roundsTotal ?? snapshot?.roundsBeforeLong ?? 4));
+  const roundIdx = finish?.roundIndex ?? snapshot?.roundIndex ?? 1;
+
+  // The summary's own size sets the pill's width, read before the first frame it appears in
+  const finishTextRef = useRef<HTMLDivElement | null>(null);
+  const finishDotsRef = useRef<HTMLDivElement | null>(null);
+  const [finishSize, setFinishSize] = useState({ text: 0, dots: 0 });
+  useLayoutEffect(() => {
+    if (!finish) return;
+    setFinishSize({
+      text: finishTextRef.current?.offsetWidth ?? 0,
+      dots: finishDotsRef.current?.offsetWidth ?? 0,
+    });
+  }, [finish, pillScale]);
+
+  const finishLayout = (() => {
+    if (!finish) return null;
+    const { main, detail } = finishSummary(finish);
+    const fit = (dots: boolean) => {
+      const left = dotsLeft + (dots ? finishSize.dots + Math.round(9 * pillScale) : 0);
+      return { main, detail, dots, left, width: Math.ceil((left + finishSize.text + 12 * pillScale) / 2) * 2 };
+    };
+    const withDots = fit(isPomodoro);
+    // A long line on a large pill needs the dots' room
+    return withDots.width <= MAX_PILL_W ? withDots : fit(false);
+  })();
+  const showDots = finishLayout ? finishLayout.dots : showPomodoroDots && isExpanded;
+
   // Target pill geometry synced cleanly with Rust cursor hit-testing
   // All floating pill bars share a uniform 28px height so icons/text never shift vertically on hover
   const { width: targetWidth, height: targetHeight } = (() => {
+    if (finishLayout) return { width: finishLayout.width, height: sc(28, 28).height };
     if (isDormant) {
       if (popoverOpen) return sc(98, 28);
       if (isHovered) return sc(108, 28);
@@ -191,8 +232,8 @@ export function PillApp() {
   const targetRadius = targetHeight / 2;
 
   useEffect(() => {
-    void api.setPillHitWidth(targetWidth);
-  }, [targetWidth]);
+    void api.setPillHitWidth(targetWidth, finish !== null);
+  }, [targetWidth, finish]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || dragRef.current.active) return;
@@ -262,9 +303,6 @@ export function PillApp() {
 
   const countDirection: "down" | "up" =
     isOvertime || (snapshot?.mode === "free" && snapshot?.kind === "focus") ? "up" : "down";
-
-  const roundsTotal = Math.min(12, Math.max(2, snapshot?.roundsBeforeLong ?? 4));
-  const roundIdx = snapshot?.roundIndex ?? 1;
 
   const clockColorClass = (() => {
     if (isOvertime) return "text-overtime";
@@ -406,8 +444,6 @@ export function PillApp() {
   const pillDeadlineDotPx = Math.max(4, Math.round(4.5 * pillScale));
 
   const pillBarH = sc(28, 28).height;
-  // Even, like the bar's height, so the bot's canvas sits on whole pixels and stays sharp
-  const glyphSlotPx = Math.round((15 * pillScale) / 2) * 2;
   const dormantHoverW = sc(108, 28).width;
   const dormantOpenW = sc(98, 28).width;
   const dormantBarH = pillBarH;
@@ -415,7 +451,6 @@ export function PillApp() {
   const dormantPadR = Math.max(2, (dormantBarH - chevBtnPx) / 2);
   const targetDormantW = popoverOpen ? dormantOpenW : dormantHoverW;
 
-  const activePadX = Math.round(9 * pillScale);
   // Smaller than the idle bar's button, so the gap around it sits closer to the bot's side padding
   const activeChevPx = Math.round(7 * pillScale) * 2;
   const activeControlsRightInset = (pillBarH - activeChevPx) / 2;
@@ -423,7 +458,7 @@ export function PillApp() {
   const activeControlsCount = isAway ? 1 : isOvertime || isBreak || isBreakDone ? 3 : 2;
   const activeControlsWidth =
     3 + activeChevPx + (activeControlsCount - 1) * (btnPx + 2);
-  const activeClockRightInset = isExpanded
+  const activeClockRightInset = showControls
     ? activeControlsRightInset + activeControlsWidth + Math.round(6 * pillScale)
     : activePadX;
   const targetActiveLayoutW = viewKey === "active" ? targetWidth : sc(184, 28).width;
@@ -837,15 +872,16 @@ export function PillApp() {
                   </div>
 
                   {/* Round dots: stay mounted in pomodoro mode and fade, so phase changes never cut them */}
-                  {snapshot?.mode === "pomodoro" && (
+                  {isPomodoro && (
                     <div
+                      ref={finishDotsRef}
                       style={{
-                        left: activePadX + glyphSlotPx + Math.round(7 * pillScale),
-                        opacity: showPomodoroDots && isExpanded ? 1 : 0,
+                        left: dotsLeft,
+                        opacity: showDots ? 1 : 0,
                         transform: "translate3d(0, 0, 0)",
                         willChange: "opacity",
                         transition:
-                          showPomodoroDots && isExpanded
+                          showDots
                             ? `opacity 170ms ${FADE_EASE_CSS} ${reducedMotion ? 0 : 60}ms`
                             : `opacity 90ms ${FADE_EASE_CSS}`,
                       }}
@@ -854,18 +890,30 @@ export function PillApp() {
                       {roundsTotal <= 6 ? (
                         Array.from({ length: roundsTotal }).map((_, i) => {
                           const n = i + 1;
-                          const dotClass = isBreakDone
+                          // The current round stays dim until its session ends
+                          const isCurrent = n === roundIdx;
+                          const dotClass = finish
+                            ? n <= roundIdx
+                              ? `bg-focus ${isCurrent ? "round-done" : ""}`
+                              : "bg-white/20"
+                            : isBreakDone
                             ? n < roundIdx
                               ? "bg-white/65"
-                              : n === roundIdx
+                              : isCurrent
                                 ? "bg-break break-done-breathe"
                                 : "bg-white/20"
                             : n <= roundIdx
                               ? isPaused
-                                ? "bg-white/45"
+                                ? isCurrent
+                                  ? "bg-white/30"
+                                  : "bg-white/55"
                                 : isDistracted
-                                  ? "bg-distract"
-                                  : "bg-focus"
+                                  ? isCurrent
+                                    ? "bg-distract/45"
+                                    : "bg-distract"
+                                  : isCurrent
+                                    ? "bg-focus/45"
+                                    : "bg-focus"
                               : "bg-white/20";
                           return (
                             <span
@@ -879,7 +927,9 @@ export function PillApp() {
                         <span
                           style={{ fontSize: +(10.5 * pillScale).toFixed(1) }}
                           className={`font-medium tabular whitespace-nowrap transition-colors duration-200 ${
-                            isBreakDone
+                            finish
+                              ? "text-focus"
+                              : isBreakDone
                               ? "text-break"
                               : isPaused
                                 ? "text-white/45"
@@ -894,6 +944,34 @@ export function PillApp() {
                     </div>
                   )}
 
+                  {/* How the session went, for a few seconds after it ends */}
+                  <AnimatePresence initial={false}>
+                    {finishLayout && (
+                      <motion.div
+                        key="finish"
+                        ref={finishTextRef}
+                        role="status"
+                        initial={{ opacity: 0 }}
+                        animate={{
+                          opacity: 1,
+                          transition: { duration: 0.2, delay: reducedMotion ? 0 : 0.12, ease: EASE_OUT_CUBIC },
+                        }}
+                        exit={swapMotion.exit}
+                        style={{
+                          left: finishLayout.left,
+                          gap: Math.round(6 * pillScale),
+                          fontSize: labelFontPx,
+                          transform: "translate3d(0, 0, 0)",
+                          willChange: "opacity",
+                        }}
+                        className="pointer-events-none absolute top-0 bottom-0 flex items-center whitespace-nowrap leading-none font-medium tracking-tight select-none"
+                      >
+                        <span className="text-white/90">{finishLayout.main}</span>
+                        {finishLayout.detail && <span className="text-white/55">{finishLayout.detail}</span>}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
                   {/* Clock — positioned in center-relative screen space on the exact same RAF tick as shell width */}
                   <div
                     ref={activeClockRef}
@@ -907,7 +985,7 @@ export function PillApp() {
                     className="pointer-events-none"
                   >
                     <AnimatePresence initial={false}>
-                      {isAway ? (
+                      {finish ? null : isAway ? (
                         <motion.span
                           key="away"
                           initial={swapMotion.initial}
@@ -967,11 +1045,11 @@ export function PillApp() {
                   <div
                     style={{
                       right: activeControlsRightInset,
-                      opacity: isExpanded ? 1 : 0,
+                      opacity: showControls ? 1 : 0,
                       transform: "translate3d(0, 0, 0)",
                       willChange: "opacity",
-                      pointerEvents: isExpanded ? "auto" : "none",
-                      transition: isExpanded
+                      pointerEvents: showControls ? "auto" : "none",
+                      transition: showControls
                         ? `opacity 170ms ${FADE_EASE_CSS} ${reducedMotion ? 0 : 60}ms`
                         : `opacity 80ms ${FADE_EASE_CSS}`,
                     }}

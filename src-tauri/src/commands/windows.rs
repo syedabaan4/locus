@@ -344,7 +344,8 @@ pub fn apply_pill_menu_choice(app: &AppHandle, id: &str) {
 }
 
 #[tauri::command]
-pub fn set_pill_hit_width(state: State<'_, AppState>, width: i32) {
+pub fn set_pill_hit_width(state: State<'_, AppState>, width: i32, held_open: bool) {
+    state.pill_held_open.store(held_open, Ordering::Relaxed);
     state
         .pill_hit_width
         .store(width.clamp(20, 320), Ordering::Relaxed);
