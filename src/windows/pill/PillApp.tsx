@@ -170,22 +170,22 @@ export function PillApp() {
       return scNotch(40, 7);
     }
     if (isOvertime) {
-      return isExpanded ? sc(196, 28) : sc(108, 28);
+      return isExpanded ? sc(192, 28) : sc(108, 28);
     }
     if (isBreak) {
-      return isExpanded ? sc(184, 28) : sc(100, 28);
+      return isExpanded ? sc(180, 28) : sc(100, 28);
     }
     if (isBreakDone) {
-      return isExpanded ? sc(showPomodoroDots ? 204 : 176, 28) : sc(104, 28);
+      return isExpanded ? sc(showPomodoroDots ? 200 : 172, 28) : sc(104, 28);
     }
     if (isAway) {
-      return isExpanded ? sc(162, 28) : sc(96, 28);
+      return isExpanded ? sc(158, 28) : sc(96, 28);
     }
     if (isPaused) {
-      return isExpanded ? sc(showPomodoroDots ? 188 : 162, 28) : sc(100, 28);
+      return isExpanded ? sc(showPomodoroDots ? 184 : 158, 28) : sc(100, 28);
     }
     // runningFocus
-    return isExpanded ? sc(showPomodoroDots ? 188 : 162, 28) : sc(100, 28);
+    return isExpanded ? sc(showPomodoroDots ? 184 : 158, 28) : sc(100, 28);
   })();
 
   const targetRadius = targetHeight / 2;
@@ -416,14 +416,17 @@ export function PillApp() {
   const targetDormantW = popoverOpen ? dormantOpenW : dormantHoverW;
 
   const activePadX = Math.round(9 * pillScale);
-  const activeControlsRightInset = Math.max(2, (pillBarH - chevBtnPx) / 2);
+  // Smaller than the idle bar's button, so the gap around it sits closer to the bot's side padding
+  const activeChevPx = Math.round(7 * pillScale) * 2;
+  const activeControlsRightInset = (pillBarH - activeChevPx) / 2;
+  const activeChevIconPx = Math.round(activeChevPx * 0.35) * 2;
   const activeControlsCount = isAway ? 1 : isOvertime || isBreak || isBreakDone ? 3 : 2;
   const activeControlsWidth =
-    3 + activeControlsCount * btnPx + (activeControlsCount - 1) * 2;
+    3 + activeChevPx + (activeControlsCount - 1) * (btnPx + 2);
   const activeClockRightInset = isExpanded
     ? activeControlsRightInset + activeControlsWidth + Math.round(6 * pillScale)
     : activePadX;
-  const targetActiveLayoutW = viewKey === "active" ? targetWidth : sc(188, 28).width;
+  const targetActiveLayoutW = viewKey === "active" ? targetWidth : sc(184, 28).width;
   // Clock right edge relative to pill center: stays almost stationary on focus expand (+41 -> +42)
   // and glides cleanly on phase switches without fighting shell width expansion.
   const targetClockRightX = targetActiveLayoutW / 2 - activeClockRightInset;
@@ -1124,19 +1127,19 @@ export function PillApp() {
                     </AnimatePresence>
 
                     <span
-                      style={{ width: chevBtnPx, height: chevBtnPx }}
-                      className="rounded-full bg-white/[0.11] hover:bg-white/[0.2] flex items-center justify-center text-white/90 transition-colors"
+                      style={{ width: activeChevPx, height: activeChevPx }}
+                      className="shrink-0 rounded-full bg-white/[0.11] hover:bg-white/[0.2] flex items-center justify-center text-white/90 transition-colors"
                     >
                       <span
                         style={{
-                          width: iconMdPx,
-                          height: iconMdPx,
+                          width: activeChevIconPx,
+                          height: activeChevIconPx,
                           transform: popoverOpen ? "rotate(180deg) translateZ(0)" : "rotate(0deg) translateZ(0)",
                           willChange: "transform",
                         }}
                         className="flex items-center justify-center transition-transform duration-200 ease-[var(--ease-out)]"
                       >
-                        <ChevronDown aria-hidden="true" strokeWidth={1.75} style={{ width: iconMdPx, height: iconMdPx }} />
+                        <ChevronDown aria-hidden="true" strokeWidth={2.5} style={{ width: activeChevIconPx, height: activeChevIconPx }} />
                       </span>
                     </span>
                   </div>
