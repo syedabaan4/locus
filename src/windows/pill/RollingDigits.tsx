@@ -27,11 +27,13 @@ export function RollingDigits({
   const hasDigits = chars.some((c) => DIGIT_RE.test(c));
   const dir = direction === "down" ? 1 : -1;
 
+  // w-max: the sign's 1fr slot has a min-content width of 0, so a shrink-to-fit parent would leave
+  // it out of the box and the digits would spill past the right edge.
   return (
     <span
       dir="ltr"
       style={{ transform: "translate3d(0, 0, 0)" }}
-      className={`inline-flex items-baseline whitespace-nowrap leading-[inherit] tabular-nums select-none ${className}`}
+      className={`inline-flex w-max items-baseline whitespace-nowrap leading-[inherit] tabular-nums select-none ${className}`}
       aria-label={value}
     >
       {/* Persistent grid slot for leading sign so it never snaps when switching px -> auto */}
