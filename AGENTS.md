@@ -127,16 +127,20 @@ The pill shows a bot from [`bot-avatars`](https://libraries.dev/bots) (MIT, no d
 - **Where it shows.** `IdleBot` sits in the idle orb (21 px × `pillScale`) and the idle hover bar (16 px). `ActiveBot` sits in the active pill's glyph slot (17 px) and replaced the old progress ring and phase glyphs. The collapsed notch has no bot.
 - **How it's drawn.** `PillBot.tsx` does not use the `<BotAvatar>` component. It runs the library's `BotAvatarSim` and calls `drawBotAvatarFrame` itself, so it can change the pose before every frame. The canvas is larger than the bot, with negative margins, so the body stays centred in its `box` while it moves. The library stacks 17 fills per body, which destroys edge antialiasing at pill size, so each frame is drawn 8× larger (4× on high-density screens, `supersampleFor`) and scaled down by halves, never in one step (WebView2 can skip pixels there, though the browser preview doesn't). Keep the visible canvas a whole number of device pixels, on whole-pixel positions (`canvasLayout`, `box`), or the bot turns soft.
 - **The look.** A `circle` body in `crisp` shading, pearl `#DCE2F2` (the app icon's ring), `saturation` 1 so colours stay as given, and `theme: "dark"`. The pill window never applies the light theme, so don't let the library fall back to the OS colour scheme. Pearl is a deliberate exception to "colour carries meaning". The only meaningful colour on the bot is red for distraction.
-- **Moods.** Each mood is a `Motion` record: `state`, `speed`, `lift`, `jumpEvery`, `jumpHeight`, `turn` and `glare`. `PillApp` maps the timer phase to a mood:
+- **Moods.** Each mood is a `Motion` record: `state`, `speed`, `lift`, `jumpEvery`, `jumpHeight`, `turn`, `gaze` and `glare`. `useBotMood.ts` maps the timer to a mood, and holds the timings, because the bot unmounts whenever the pill is a notch:
 
   | Phase | Mood | What it does |
   | --- | --- | --- |
   | Idle | `IDLE` | Looks around; a small hop and flip about every 12 s |
-  | Focus, Flow | `working` | Library `working` state at speed 0.75, hops scaled to a bob |
+  | Focus, Flow: first 6 s, and after a pause | `working` | Library `working` state at speed 0.75, hops scaled to a bob |
+  | Focus, Flow: the rest | `settled` | Breathes, blinks, small looks around; no hops, so it doesn't pull the eye |
   | Overtime | `hurrying` | Same as working, speed 0.95 |
   | Break | `resting` | Library `sleeping` state |
   | Paused, Away, Break done | `waiting` | Idle look-around, no hops |
-  | Distracting app in front (focus) | `ANGRY` | Red, narrowed eyes, head down and a fixed stare, puffed up, shakes when it starts and about every 3 s after |
+  | Distracting app in front (focus) | `ANGRY` | Red, narrowed eyes, head down and a fixed stare, puffed up, one shake as it starts |
+
+- **Reactions.** One-off `BotCue`s play over the mood (`applyCue`): a nod when focus starts (not on resume), a stretch upwards with wide eyes when the last minute begins (not in Flow or while distracted), and a stretch and hop when a break ends. A bot that mounts more than 600 ms later skips the cue. Don't make any of them repeat.
+- **Eyes.** `FACE_SCALE` draws the face 1.28× the library's size. At this size only the eyes' position and height read, so poses move both the head and the eyes the same way.
 
 - **Things to know when tuning.**
   - The library's `working` hops have a fixed height (18 body units, and 26 on every third hop, which also spins). `jumpHeight` doesn't affect them. `lift` scales the vertical travel, and `WORKING_SETTLE` (6 units, weighted by the working blend `pose.w[1]`) moves the bob back down so its *average* position matches the resting position. If you change the working `lift` or `speed`, re-measure that offset: sample the silhouette's vertical centre over a few seconds and compare it with the paused state.

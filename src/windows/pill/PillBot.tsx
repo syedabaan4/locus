@@ -47,6 +47,8 @@ function canvasLayout(size: number, box: number, dpr: number) {
 const PEARL = "#DCE2F2";
 const TYPE = "circle";
 const preset = botAvatarPresets[TYPE];
+/** Larger than the library's face: the eyes carry every mood, and are only a few pixels here. */
+const FACE_SCALE = preset.faceScale * 1.28;
 
 let cachedBodyPath: Path2D | null = null;
 function getBodyPath(): Path2D {
@@ -66,8 +68,67 @@ interface Motion {
   jumpHeight: number;
   /** How far the head turns while looking around, 0–2. */
   turn: number;
+  /** How much of the library's looking around to keep, 0–1. */
+  gaze: number;
   /** 0–1: narrowed eyes, a lowered head and a fixed stare. */
   glare: number;
+}
+
+/** A one-off reaction, played over whatever the bot is doing. */
+export interface BotCue {
+  kind: "nod" | "perk" | "wake";
+  /** performance.now() when it happened; a bot that mounts later skips it. */
+  at: number;
+}
+
+const CUE_S: Record<BotCue["kind"], number> = { nod: 0.9, perk: 1.3, wake: 1.7 };
+const CUE_STALE_MS = 600;
+
+const smooth = (t: number) => {
+  const c = Math.min(1, Math.max(0, t));
+  return c * c * (3 - 2 * c);
+};
+/** 0 to 1 and back over `from`–`to`, rounded at both ends. */
+const bump = (p: number, from: number, to: number) => {
+  const t = (p - from) / (to - from);
+  return t <= 0 || t >= 1 ? 0 : Math.sin(Math.PI * t) ** 2;
+};
+
+/** Adds a reaction to the pose at progress `p`, and returns how much wider the eyes are. */
+function applyCue(pose: BotAvatarPose, kind: BotCue["kind"], p: number): number {
+  // Face forward while it plays, so it reads the same wherever the bot was looking.
+  const hold = smooth(p / 0.12) * smooth((1 - p) / 0.2);
+  pose.yaw *= 1 - 0.85 * hold;
+  pose.lookX *= 1 - 0.85 * hold;
+
+  if (kind === "nod") {
+    // Two dips, the second smaller.
+    const dip = bump(p, 0, 0.55) + 0.6 * bump(p, 0.5, 1);
+    pose.pitch -= 0.5 * dip;
+    pose.y += 4 * dip;
+    return 0;
+  }
+  if (kind === "perk") {
+    const up = smooth(p / 0.14) * smooth((1 - p) / 0.35);
+    pose.sy *= 1 + 0.1 * up;
+    pose.sx *= 1 - 0.05 * up;
+    pose.y -= 7 * up;
+    pose.pitch += 0.1 * up;
+    pose.blinkL *= 1 - up;
+    pose.blinkR *= 1 - up;
+    return 0.2 * up;
+  }
+  // wake: a long stretch with the eyes shut, then a hop.
+  const stretch = bump(p, 0, 0.55);
+  const crouch = bump(p, 0.48, 0.66) + bump(p, 0.86, 1);
+  const hop = p > 0.6 && p < 0.9 ? Math.sin((Math.PI * (p - 0.6)) / 0.3) : 0;
+  pose.sy *= 1 + 0.17 * stretch - 0.12 * crouch + 0.05 * hop;
+  pose.sx *= 1 - 0.09 * stretch + 0.09 * crouch - 0.03 * hop;
+  pose.y -= 15 * hop;
+  pose.pitch += 0.16 * stretch;
+  pose.blinkL = Math.max(pose.blinkL, stretch);
+  pose.blinkR = Math.max(pose.blinkR, stretch);
+  return 0.12 * hop;
 }
 
 function drawConfig(color: string): BotAvatarDrawConfig {
@@ -76,7 +137,7 @@ function drawConfig(color: string): BotAvatarDrawConfig {
     face: "eyes",
     faceX: preset.faceX,
     faceY: preset.faceY,
-    faceScale: preset.faceScale,
+    faceScale: FACE_SCALE,
     color,
     ink: autoInk(color),
     shading: "crisp",
@@ -86,8 +147,6 @@ function drawConfig(color: string): BotAvatarDrawConfig {
   };
 }
 
-/** Seconds between the small fuming shakes while the bot glares. */
-const FUME_EVERY_S = 3;
 /** Drop stale pointer tracking if no move arrives (Windows WS_EX_TRANSPARENT can skip pointerleave). */
 const POINTER_STALE_MS = 1800;
 
@@ -108,6 +167,7 @@ function Bot({
   motion,
   color,
   colorTweenMs = 0,
+  cue = null,
 }: {
   size: number;
   /**
@@ -118,6 +178,7 @@ function Bot({
   motion: Motion;
   color: string;
   colorTweenMs?: number;
+  cue?: BotCue | null;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const reducedMotion = useReducedMotion();
@@ -131,6 +192,8 @@ function Bot({
   colorRef.current = color;
   const colorTweenMsRef = useRef(colorTweenMs);
   colorTweenMsRef.current = colorTweenMs;
+  const cueRef = useRef(cue);
+  cueRef.current = cue;
 
   useEffect(() => {
     const sim = simRef.current!;
@@ -146,9 +209,12 @@ function Bot({
     const sim = simRef.current!;
     const pose: BotAvatarPose = { ...restPose("default") };
     let cfg: BotAvatarDrawConfig | null = null;
-    let glare = motionRef.current.glare;
+    let { glare, gaze } = motionRef.current;
     let shakeT = -1;
-    let shakeAmp = 5;
+    let eyesWider = 0;
+    let playing: BotCue | null = null;
+    let lastCue: BotCue | null = null;
+    let cueT = 0;
     let pointer: { x: number; y: number } | null = null;
     let lastPointerAt = 0;
     let cachedRect: DOMRect | null = null;
@@ -191,6 +257,7 @@ function Bot({
         cfg.color = hex;
         cfg.ink = autoInk(hex);
       }
+      cfg.faceScale = FACE_SCALE * (1 + eyesWider);
       const [largeCtx] = steps;
       if (!largeCtx) return;
       const large = largeCtx.canvas;
@@ -219,25 +286,41 @@ function Bot({
     }
 
     // The mood, layered over the simulated pose.
-    let fumeAt = 0;
-    const shape = (dt: number) => {
+    let shaken = glare > 0.5;
+    const shape = (dt: number, now: number, pointerPull: number) => {
       const m = motionRef.current;
-      // A shake as the glare sets in, then a smaller one now and then while it lasts.
-      if (m.glare > 0.5 && glare <= 0.5) {
-        shakeT = 0;
-        shakeAmp = 5;
-        fumeAt = FUME_EVERY_S;
-      } else if (m.glare > 0.5 && shakeT < 0 && (fumeAt -= dt) <= 0) {
-        shakeT = 0;
-        shakeAmp = 3;
-        fumeAt = FUME_EVERY_S * (0.8 + Math.random() * 0.4);
-      }
+      // One shake as the glare sets in. It isn't repeated: that would be a distraction too.
+      if (m.glare > 0.5 && !shaken) shakeT = 0;
+      shaken = m.glare > 0.5;
       glare += (m.glare - glare) * Math.min(1, dt * 10);
+      gaze += (m.gaze - gaze) * Math.min(1, dt * 3);
       Object.assign(pose, sim.pose);
       pose.y *= m.lift;
+      // A pointer nearby still gets the bot's full attention.
+      const look = Math.max(gaze, pointerPull);
+      pose.yaw *= look;
+      pose.pitch *= look;
+      pose.roll *= look;
+      pose.lookX *= look;
+      pose.lookY *= look;
       // Even scaled down, the working bob lifts the body ~6 units on average (measured); settle it
       // back by that much, in step with the state's blend weight, so it reads as centred.
       pose.y += WORKING_SETTLE * pose.w[1];
+
+      eyesWider = 0;
+      const next = cueRef.current;
+      if (next !== lastCue) {
+        lastCue = next;
+        playing = next && now - next.at < CUE_STALE_MS ? next : null;
+        cueT = 0;
+      }
+      if (playing) {
+        cueT += dt;
+        const p = cueT / CUE_S[playing.kind];
+        if (p >= 1) playing = null;
+        else eyesWider = applyCue(pose, playing.kind, p);
+      }
+
       if (glare > 0.001) {
         applyGlare(pose, glare);
         // Head lowered a little and turned to face you, eyes fixed and looking up from under it.
@@ -252,7 +335,7 @@ function Bot({
       if (shakeT >= 0) {
         shakeT += dt;
         const decay = Math.max(0, 1 - shakeT / 0.42);
-        pose.x += Math.sin(shakeT * 55) * shakeAmp * decay;
+        pose.x += Math.sin(shakeT * 55) * 5 * decay;
         if (decay === 0) shakeT = -1;
       }
     };
@@ -305,6 +388,7 @@ function Bot({
         pointer = null;
         cachedRect = null;
       }
+      let pull = 0;
       if (pointer) {
         if (rectDirty || !cachedRect) {
           cachedRect = canvas.getBoundingClientRect();
@@ -314,13 +398,13 @@ function Bot({
         const dx = (pointer.x - (r.left + r.width / 2)) / size;
         const dy = (pointer.y - (r.top + r.height / 2)) / size;
         const d = Math.hypot(dx, dy);
-        const pull = d < 1 ? 1 : d > 3 ? 0 : 1 - (d - 1) / 2;
-        sim.setPointer(dx / Math.max(1, d), dy / Math.max(1, d), pull * (1 - motionRef.current.glare));
+        pull = (d < 1 ? 1 : d > 3 ? 0 : 1 - (d - 1) / 2) * (1 - motionRef.current.glare);
+        sim.setPointer(dx / Math.max(1, d), dy / Math.max(1, d), pull);
       } else {
         sim.setPointer(0, 0, 0);
       }
       sim.update(dt * motionRef.current.speed);
-      shape(dt);
+      shape(dt, now, pull);
       draw(activeHex);
       raf = requestAnimationFrame(tick);
     };
@@ -373,6 +457,7 @@ const IDLE: Motion = {
   // Low enough that the 26px orb never clips the flip.
   jumpHeight: 14,
   turn: 1,
+  gaze: 1,
   glare: 0,
 };
 
@@ -383,36 +468,47 @@ export function IdleBot({ size = "orb", scale = 1 }: { size?: "orb" | "compact";
   return <Bot size={px} box={Math.round(px / 2) * 2} motion={IDLE} color={PEARL} />;
 }
 
-export type ActiveBotMood = "working" | "hurrying" | "resting" | "waiting";
+export type ActiveBotMood = "working" | "settled" | "hurrying" | "resting" | "waiting";
 
 // The library's working hops have a fixed height; `lift` brings them down to a bob.
 const WORKING_SETTLE = 6;
-const WORKING: Motion = { state: "working", speed: 0.75, lift: 0.35, jumpEvery: 0, jumpHeight: 14, turn: 1, glare: 0 };
+const WORKING: Motion = {
+  ...IDLE,
+  state: "working",
+  speed: 0.75,
+  lift: 0.35,
+  jumpEvery: 0,
+};
 
 const MOODS: Record<ActiveBotMood, Motion> = {
   working: WORKING,
+  // Most of a session: breathing, blinking and the odd small look around. Same lift as the bob, so
+  // a hop that is still finishing doesn't jump.
+  settled: { ...WORKING, state: "default", speed: 0.7, gaze: 0.3 },
   hurrying: { ...WORKING, speed: 0.95 },
   resting: { ...WORKING, state: "sleeping", speed: 1, lift: 1 },
   waiting: { ...IDLE, jumpEvery: 0 },
 };
 
-const ANGRY: Motion = { state: "default", speed: 0.9, lift: 1, jumpEvery: 0, jumpHeight: 14, turn: 0, glare: 1 };
+const ANGRY: Motion = { ...MOODS.settled, speed: 0.9, turn: 0, glare: 1 };
 
 /**
  * Active sessions: one bot stays mounted through every phase, so a change of mood is the
  * simulator's own cross-animation rather than a swap. While a distracting app is in front it
- * turns red and glares, as the old progress ring turned red.
+ * turns red and glares. `useBotMood` decides the rest.
  */
 export function ActiveBot({
   mood,
   box,
-  distracted = false,
+  distracted,
+  cue,
   scale = 1,
 }: {
   mood: ActiveBotMood;
   /** The glyph slot it sits in, in px. */
   box: number;
-  distracted?: boolean;
+  distracted: boolean;
+  cue: BotCue | null;
   scale?: number;
 }) {
   const px = Math.round(17 * clampScale(scale));
@@ -423,6 +519,7 @@ export function ActiveBot({
       size={px}
       box={box}
       motion={distracted ? ANGRY : MOODS[mood]}
+      cue={cue}
       color={targetColor}
       colorTweenMs={reducedMotion ? 0 : 220}
     />

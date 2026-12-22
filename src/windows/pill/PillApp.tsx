@@ -14,7 +14,7 @@ import { getOverallDeadlineUrgency } from "@/lib/deadlines";
 import { formatClockFlat } from "@/lib/format";
 import type { AppSettings, Preset, TaskItem, TimerPhase } from "@/lib/types";
 import { useTimerStore } from "@/stores/useTimerStore";
-import { ActiveBot, type ActiveBotMood, IdleBot } from "./PillBot";
+import { ActiveBot, IdleBot } from "./PillBot";
 import { RollingDigits } from "./RollingDigits";
 import {
   FADE_EASE as EASE_OUT_CUBIC,
@@ -27,6 +27,7 @@ import {
   snapSpring,
   stepSpring,
 } from "./pillMotion";
+import { useBotMood } from "./useBotMood";
 
 type PillViewKey = "notch" | "dormant-orb" | "dormant-bar" | "active";
 
@@ -124,6 +125,7 @@ export function PillApp() {
   const isFocus = phase === "runningFocus";
   const isExpanded = isHovered || popoverOpen;
   const isDistracted = isFocus && snapshot?.currentAppClassification === "distracting";
+  const bot = useBotMood(snapshot, isDistracted);
   const dimmed = snapshot?.fullscreenDimmed ?? false;
 
   const pillScale = Math.min(1.4, Math.max(0.85, settings?.pillScale ?? 1));
@@ -272,14 +274,6 @@ export function PillApp() {
     if (isDistracted) return "text-distract";
     return "text-focus";
   })();
-
-  const botMood: ActiveBotMood = isBreak
-    ? "resting"
-    : isOvertime
-      ? "hurrying"
-      : isPaused || isAway || isBreakDone
-        ? "waiting"
-        : "working";
 
   // Single persistent "active" viewKey for all active floating states so Pause/Resume/Overtime
   // never unmounts or remounts the clock, chevron, glyph, or dots
@@ -829,7 +823,7 @@ export function PillApp() {
                     style={{ width: glyphSlotPx, height: glyphSlotPx }}
                     className="relative flex items-center justify-center shrink-0"
                   >
-                    <ActiveBot mood={botMood} box={glyphSlotPx} distracted={isDistracted} scale={pillScale} />
+                    <ActiveBot {...bot} distracted={isDistracted} box={glyphSlotPx} scale={pillScale} />
                     {deadlineDotClass && (
                       <span
                         aria-hidden="true"
