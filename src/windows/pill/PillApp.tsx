@@ -233,22 +233,22 @@ export function PillApp() {
       return scNotch(40, 7);
     }
     if (isOvertime) {
-      return isExpanded ? sc(212, 28) : sc(108, 28);
+      return isExpanded ? sc(220, 28) : sc(108, 28);
     }
     if (isBreak) {
-      return isExpanded ? sc(200, 28) : sc(100, 28);
+      return isExpanded ? sc(208, 28) : sc(100, 28);
     }
     if (isBreakDone) {
-      return isExpanded ? sc(showPomodoroDots ? 220 : 192, 28) : sc(104, 28);
+      return isExpanded ? sc(showPomodoroDots ? 228 : 200, 28) : sc(104, 28);
     }
     if (isAway) {
-      return isExpanded ? sc(178, 28) : sc(96, 28);
+      return isExpanded ? sc(186, 28) : sc(96, 28);
     }
     if (isPaused) {
-      return isExpanded ? sc(showPomodoroDots ? 214 : 188, 28) : sc(100, 28);
+      return isExpanded ? sc(showPomodoroDots ? 222 : 196, 28) : sc(100, 28);
     }
     // runningFocus
-    return isExpanded ? sc(showPomodoroDots ? 214 : 188, 28) : sc(100, 28);
+    return isExpanded ? sc(showPomodoroDots ? 222 : 196, 28) : sc(100, 28);
   })();
 
   const targetRadius = targetHeight / 2;
@@ -496,12 +496,14 @@ export function PillApp() {
   const pencilTuckL = isOvertime || isBreak || isBreakDone ? Math.round(btnPx * 0.13) : 0;
   const pencilTuckR = isAway || isBreakDone ? 0 : Math.round(btnPx * 0.25);
   const activeControlsWidth =
-    3 + activeChevPx + (activeControlsCount - 1) * (btnPx + 2) - pencilTuckL - pencilTuckR;
+    5 + activeChevPx + (activeControlsCount - 1) * (btnPx + 2) - pencilTuckL - pencilTuckR;
+  // The divider's margin plus the empty edge of the button after it, so it sits midway
+  const dividerGap = 4 + (btnPx - iconSmPx) / 2;
   const activeClockRightInset = showControls
-    ? activeControlsRightInset + activeControlsWidth + Math.round(6 * pillScale)
+    ? activeControlsRightInset + activeControlsWidth + dividerGap
     : activePadX;
-  const targetActiveLayoutW = viewKey === "active" ? targetWidth : sc(214, 28).width;
-  // Clock right edge relative to pill center: stays almost stationary on focus expand (+41 -> +38)
+  const targetActiveLayoutW = viewKey === "active" ? targetWidth : sc(222, 28).width;
+  // Clock right edge relative to pill center: stays almost stationary on focus expand (+41 -> +42)
   // and glides cleanly on phase switches without fighting shell width expansion.
   const targetClockRightX = targetActiveLayoutW / 2 - activeClockRightInset;
 
