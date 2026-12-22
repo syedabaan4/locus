@@ -121,10 +121,18 @@ export type TimerPhase =
   | "paused"
   | "awayPrompt";
 
-/** The popover panel's height in CSS px on the current screen, and the tallest it can be there. */
-export interface PopoverHeight {
+/**
+ * The popover panel's size on the current screen, and how far it can be resized there. Heights are
+ * CSS px; scales are relative to the size the screen gives the popover by default.
+ */
+export interface PopoverSize {
   height: number;
+  /** The height the user asked for, which may not fit at this scale. */
+  preferredHeight: number;
   maxHeight: number;
+  scale: number;
+  minScale: number;
+  maxScale: number;
 }
 
 export interface TimerSnapshot {

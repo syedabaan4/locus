@@ -5,6 +5,7 @@ import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/
 import { toast } from "sonner";
 import { Hint } from "@/components/locus/hint";
 import { Button } from "@/components/ui/button";
+import { CollisionBoundaryContext } from "@/components/ui/collision-boundary";
 import { Toaster } from "@/components/ui/sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -12,7 +13,7 @@ import { api, onActivityChanged, onPopoverVisibility, onPresetsChanged, onRemind
 import { defaultDeadlineDraft, taskToDeadlineDraft, type DeadlineDraft } from "@/lib/deadlines";
 import { formatClock, formatDuration } from "@/lib/format";
 import { isTypingTarget } from "@/lib/keyboard";
-import type { AppSettings, PopoverHeight, Preset, SyncStatus, TaskItem, TodayActivitySummary } from "@/lib/types";
+import type { AppSettings, PopoverSize, Preset, SyncStatus, TaskItem, TodayActivitySummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useTimerStore } from "@/stores/useTimerStore";
 import { CadenceMenu } from "./CadenceMenu";
@@ -20,6 +21,7 @@ import { DeadlineSheet } from "./DeadlineSheet";
 import { PulseTab } from "./PulseTab";
 import { SessionTab } from "./SessionTab";
 import { POPOVER_MIN_HEIGHT, PopoverResizeHandle } from "./PopoverResizeHandle";
+import { PopoverScaleHandles, usePopoverScale } from "./PopoverScaleHandles";
 import { TasksTab } from "./TasksTab";
 
 type PopoverTab = "session" | "tasks" | "analytics";
@@ -32,10 +34,16 @@ export function PopoverApp() {
   const [hiddenTaskId, setHiddenTaskId] = useState<string | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
-  const [panelSize, setPanelSize] = useState<PopoverHeight>({
+  const [panelSize, setPanelSize] = useState<PopoverSize>({
     height: POPOVER_MIN_HEIGHT,
+    preferredHeight: POPOVER_MIN_HEIGHT,
     maxHeight: POPOVER_MIN_HEIGHT,
+    scale: 1,
+    minScale: 1,
+    maxScale: 1,
   });
+  const scaling = usePopoverScale(panelSize, setPanelSize);
+  const [visibleArea, setVisibleArea] = useState<HTMLDivElement | null>(null);
   const [activity, setActivity] = useState<TodayActivitySummary | null>(null);
   const [sessionActivity, setSessionActivity] = useState<TodayActivitySummary | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -134,7 +142,7 @@ export function PopoverApp() {
 
     track(init());
     void reloadAll();
-    void api.getPopoverHeight().then(setPanelSize).catch(() => undefined);
+    void api.getPopoverSize().then(setPanelSize).catch(() => undefined);
     track(onTasksChanged(() => void api.getTasks().then(setTasks)));
     track(onPresetsChanged(() => void api.listPresets().then(setPresets)));
     track(onActivityChanged(() => void refreshActivity()));
@@ -173,8 +181,8 @@ export function PopoverApp() {
       onPopoverVisibility((ev) => {
         visibilitySeen.current = true;
         setVisible(ev.open);
-        // The screen may have changed since last time, and with it the height that fits.
-        if (ev.open) void api.getPopoverHeight().then(setPanelSize).catch(() => undefined);
+        // The screen may have changed since last time, and with it the size that fits.
+        if (ev.open) void api.getPopoverSize().then(setPanelSize).catch(() => undefined);
         setInstant(ev.instant);
         if (!ev.open) {
           setMenusOpenKey((k) => k + 1); // closes any open menus
@@ -310,11 +318,27 @@ export function PopoverApp() {
   return (
     <MotionConfig reducedMotion="user">
       <TooltipProvider>
-        <div className="flex size-full items-start justify-center bg-transparent pt-[14px]">
-          <div data-open={visible} data-instant={instant} className="popover-surface">
+        <CollisionBoundaryContext value={visibleArea}>
+        <div
+          className="flex size-full items-start justify-center bg-transparent"
+          style={{ paddingTop: scaling.topGutter }}
+        >
+          {/* The part of the window that shows; Rust clips the rest off either side. */}
+          <div
+            ref={setVisibleArea}
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-y-0 left-1/2 w-[448px] -translate-x-1/2"
+          />
+          <div
+            ref={scaling.panelRef}
+            data-open={visible}
+            data-instant={instant}
+            className="popover-surface relative"
+            style={{ scale: scaling.panelScale }}
+          >
             <div
               className="hud-surface relative flex w-[400px] flex-col overflow-hidden rounded-[22px]"
-              style={{ height: panelSize.height }}
+              style={{ height: scaling.height }}
             >
               <h1 className="sr-only">Locus focus timer</h1>
 
@@ -745,8 +769,10 @@ export function PopoverApp() {
               <Toaster position="bottom-center" />
               <PopoverResizeHandle size={panelSize} onSize={setPanelSize} />
             </div>
+            <PopoverScaleHandles size={panelSize} scaling={scaling} />
           </div>
         </div>
+        </CollisionBoundaryContext>
       </TooltipProvider>
     </MotionConfig>
   );

@@ -1,5 +1,5 @@
-use crate::db::queries::{get_settings, save_popover_height, save_settings};
-use crate::models::PopoverHeight;
+use crate::db::queries::{get_settings, save_popover_height, save_popover_scale, save_settings};
+use crate::models::PopoverSize;
 use crate::state::AppState;
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -155,26 +155,41 @@ pub fn set_pill_offset(
     Ok(snapped)
 }
 
-fn current_popover_height(state: &AppState) -> PopoverHeight {
+fn current_popover_size(state: &AppState) -> PopoverSize {
     #[cfg(target_os = "windows")]
     {
         let pill_scale = state.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
-        let (height, max_height) = overlay::popover_panel_height(pill_scale);
-        PopoverHeight { height, max_height }
+        overlay::popover_size(pill_scale)
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = state;
-        PopoverHeight {
+        PopoverSize {
             height: 528,
+            preferred_height: 528,
             max_height: 528,
+            scale: 1.0,
+            min_scale: 1.0,
+            max_scale: 1.0,
         }
     }
 }
 
 #[tauri::command]
-pub fn get_popover_height(state: State<'_, AppState>) -> PopoverHeight {
-    current_popover_height(&state)
+pub fn get_popover_size(state: State<'_, AppState>) -> PopoverSize {
+    current_popover_size(&state)
+}
+
+fn reposition_popover(app: &AppHandle, state: &AppState) {
+    if let Some(popover) = app.get_webview_window("popover") {
+        let _ = (&popover, state);
+        #[cfg(target_os = "windows")]
+        {
+            let offset = state.pill_offset_x.load(Ordering::Relaxed);
+            let pill_scale = state.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
+            overlay::position_popover_window(&popover, offset, pill_scale);
+        }
+    }
 }
 
 /// Resizes the popover panel to `height` CSS px, clamped to what fits on this screen. While
@@ -186,20 +201,11 @@ pub fn set_popover_height(
     state: State<'_, AppState>,
     height: i32,
     persist: bool,
-) -> Result<PopoverHeight, String> {
+) -> Result<PopoverSize, String> {
     #[cfg(target_os = "windows")]
     overlay::set_popover_panel_height(height);
-    let result = current_popover_height(&state);
-
-    if let Some(popover) = app.get_webview_window("popover") {
-        let _ = &popover;
-        #[cfg(target_os = "windows")]
-        {
-            let offset = state.pill_offset_x.load(Ordering::Relaxed);
-            let pill_scale = state.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
-            overlay::position_popover_window(&popover, offset, pill_scale);
-        }
-    }
+    let result = current_popover_size(&state);
+    reposition_popover(&app, &state);
 
     if persist {
         // Save what fits here, so a drag past the bottom doesn't store a height no screen has.
@@ -207,6 +213,39 @@ pub fn set_popover_height(
         overlay::set_popover_panel_height(result.height);
         save_popover_height(&state.db, result.height)?;
     }
+    Ok(result)
+}
+
+/// Makes room around the popover for a corner drag, which scales the panel inside the page.
+#[tauri::command]
+pub fn begin_popover_scale(app: AppHandle, state: State<'_, AppState>) {
+    if let Some(popover) = app.get_webview_window("popover") {
+        let _ = (&popover, &state);
+        #[cfg(target_os = "windows")]
+        {
+            let pill_scale = state.pill_scale_pct.load(Ordering::Relaxed) as f64 / 100.0;
+            overlay::open_popover_scale_stage(&popover, pill_scale);
+        }
+    }
+}
+
+/// Scales the whole popover, clamped to what fits on this screen, and saves it.
+#[tauri::command]
+pub fn set_popover_scale(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scale: f64,
+) -> Result<PopoverSize, String> {
+    #[cfg(target_os = "windows")]
+    overlay::set_popover_user_scale(scale);
+    #[cfg(not(target_os = "windows"))]
+    let _ = scale;
+    let result = current_popover_size(&state);
+    reposition_popover(&app, &state);
+    // Save what fits here, as with the height.
+    #[cfg(target_os = "windows")]
+    overlay::set_popover_user_scale(result.scale);
+    save_popover_scale(&state.db, result.scale)?;
     Ok(result)
 }
 

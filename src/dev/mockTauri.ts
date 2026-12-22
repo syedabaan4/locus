@@ -99,7 +99,13 @@ let settings: AppSettings = {
 
 // The browser can't resize its window, so the panel just grows inside the page.
 let popoverHeight = 528;
+let popoverScale = 1;
 const POPOVER_MAX_HEIGHT = 760;
+const PAGE_DPR = window.devicePixelRatio;
+const popoverSize = (height = popoverHeight) => {
+  const maxHeight = Math.max(528, Math.floor((POPOVER_MAX_HEIGHT + 64) / popoverScale) - 64);
+  return { height: Math.min(Math.max(height, 528), maxHeight), preferredHeight: popoverHeight, maxHeight, scale: popoverScale, minScale: 0.75, maxScale: 1.39 };
+};
 
 let rules: AppRule[] = [
   { id: 1, appExe: "code.exe", titlePattern: null, displayLabel: "VS Code", classification: "focused", priority: 60 },
@@ -820,13 +826,22 @@ mockIPC(
         return null;
       case "set_pill_offset":
         return a.offsetX;
-      case "get_popover_height":
-        return { height: popoverHeight, maxHeight: POPOVER_MAX_HEIGHT };
+      case "get_popover_size":
+        return popoverSize();
       case "set_popover_height": {
-        const height = Math.min(Math.max(a.height as number, 528), POPOVER_MAX_HEIGHT);
-        if (a.persist) popoverHeight = height;
-        return { height, maxHeight: POPOVER_MAX_HEIGHT };
+        const size = popoverSize(a.height as number);
+        if (a.persist) popoverHeight = size.height;
+        return size;
       }
+      case "begin_popover_scale":
+        return null;
+      case "set_popover_scale":
+        popoverScale = Math.min(Math.max(a.scale as number, 0.75), 1.39);
+        // Stands in for the webview zoom, which also changes devicePixelRatio.
+        document.documentElement.style.zoom = String(popoverScale);
+        Object.defineProperty(window, "devicePixelRatio", { value: PAGE_DPR * popoverScale, configurable: true });
+        window.dispatchEvent(new Event("resize"));
+        return popoverSize();
       case "get_dashboard_tab":
         return params.get("tab") ?? "daily";
       case "get_app_version":

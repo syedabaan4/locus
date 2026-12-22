@@ -658,10 +658,16 @@ pub struct ApplyDeltaResult {
     pub settings_changed: bool,
 }
 
-/// The popover panel's height in CSS px on the current screen, and the tallest it can be there.
+/// The popover panel's size on the current screen, and how far it can be resized there. Heights
+/// are CSS px; scales are relative to the size the screen gives the popover by default.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PopoverHeight {
+pub struct PopoverSize {
     pub height: i32,
+    /// The height the user asked for, which may not fit at this scale.
+    pub preferred_height: i32,
     pub max_height: i32,
+    pub scale: f64,
+    pub min_scale: f64,
+    pub max_scale: f64,
 }

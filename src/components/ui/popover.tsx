@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { cn } from "@/lib/utils"
+import { useCollisionBoundary } from "@/components/ui/collision-boundary"
 import { Popover as PopoverPrimitive } from "@animate-ui/react/primitives/radix-ui"
 
 function Popover({
@@ -22,10 +23,12 @@ function PopoverContent({
   sideOffset = 4,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
+  const collisionBoundary = useCollisionBoundary()
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
         data-slot="popover-content"
+        collisionBoundary={collisionBoundary}
         align={align}
         sideOffset={sideOffset}
         className={cn(

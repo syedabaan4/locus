@@ -31,7 +31,7 @@ export class ErrorBoundary extends Component<Props, State> {
         role="alert"
         className={cn(
           "flex flex-col items-center justify-center p-6 text-center",
-          hud ? "hud-surface size-full rounded-2xl" : "min-h-screen bg-background",
+          hud ? "hud-surface mx-auto size-full max-w-[448px] rounded-2xl" : "min-h-screen bg-background",
         )}
       >
         <div className="flex max-w-sm flex-col items-center gap-3">

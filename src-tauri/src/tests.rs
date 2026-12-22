@@ -738,6 +738,36 @@ fn popover_zoom_keeps_the_reference_screen_share() {
 
 #[cfg(target_os = "windows")]
 #[test]
+fn popover_scale_range_stays_readable_and_on_screen() {
+    use crate::platform::windows::overlay::popover_zoom_range;
+
+    // Plenty of room: the full 75-160% range.
+    assert_eq!(popover_zoom_range(1.0, 2.0), (0.75, 1.6));
+    // The largest is what fits, rounded down so it never spills over.
+    assert_eq!(popover_zoom_range(1.0, 1.459), (0.75, 1.45));
+    // A small screen is already near the readable minimum.
+    assert_eq!(popover_zoom_range(0.65, 1.03), (0.6, 1.03));
+    // No room at all still leaves the screen's own zoom.
+    assert_eq!(popover_zoom_range(0.6, 0.4), (0.6, 0.6));
+}
+
+#[test]
+fn popover_scale_and_height_are_saved_separately() {
+    use crate::db::queries::{
+        get_popover_height, get_popover_scale, save_popover_height, save_popover_scale,
+    };
+
+    let db = Database::open_in_memory().unwrap();
+    assert_eq!(get_popover_scale(&db), None);
+    save_popover_height(&db, 640).unwrap();
+    save_popover_scale(&db, 1.25).unwrap();
+    save_popover_scale(&db, 1.1).unwrap();
+    assert_eq!(get_popover_scale(&db), Some(1.1));
+    assert_eq!(get_popover_height(&db), Some(640));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
 fn popover_panel_never_drags_shorter_than_default_or_past_the_screen() {
     use crate::platform::windows::overlay::{popover_max_panel_height, POPOVER_PANEL_MIN_HEIGHT};
 

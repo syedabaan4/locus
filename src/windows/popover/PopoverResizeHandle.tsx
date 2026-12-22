@@ -1,6 +1,6 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { api } from "@/lib/api";
-import type { PopoverHeight } from "@/lib/types";
+import type { PopoverSize } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 /** The default panel height, and the shortest it can be dragged to. Mirrors Rust. */
@@ -20,14 +20,15 @@ interface Drag {
 
 /**
  * The popover's bottom edge. Dragging it makes the panel taller, up to what fits on the screen,
- * and the height is kept for next time. Double-click or Home goes back to the default.
+ * and the height is kept for next time. Double-click or Home goes back to the default. The corners
+ * scale the whole panel instead (PopoverScaleHandles).
  */
 export function PopoverResizeHandle({
   size,
   onSize,
 }: {
-  size: PopoverHeight;
-  onSize: (size: PopoverHeight) => void;
+  size: PopoverSize;
+  onSize: (size: PopoverSize) => void;
 }) {
   const drag = useRef<Drag | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -65,7 +66,7 @@ export function PopoverResizeHandle({
     const d = drag.current;
     if (!d) return;
     d.height = Math.min(Math.max(d.startHeight + e.clientY - d.startY, POPOVER_MIN_HEIGHT), d.maxHeight);
-    onSize({ height: d.height, maxHeight: d.maxHeight });
+    onSize({ ...size, height: d.height, maxHeight: d.maxHeight });
   };
 
   const endDrag = async () => {

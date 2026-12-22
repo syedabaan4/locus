@@ -1,9 +1,10 @@
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use crate::models::PopoverSize;
 use tauri::WebviewWindow;
 use windows::Win32::Foundation::{BOOL, HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    CreateRectRgn, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
@@ -56,10 +57,44 @@ pub fn popover_max_panel_height(available_window_height: f64) -> i32 {
     (available_window_height.floor() as i32 - POPOVER_WINDOW_EXTRA_HEIGHT).max(POPOVER_PANEL_MIN_HEIGHT)
 }
 
+/// How far the user can scale the popover from the size its screen gives it. The smallest is also
+/// held at `POPOVER_MIN_ZOOM`, and the largest at what fits below the pill.
+pub const POPOVER_MIN_USER_SCALE: f64 = 0.75;
+pub const POPOVER_MAX_USER_SCALE: f64 = 1.6;
+
+/// The scale the user chose by dragging a corner, as `f32` bits. It multiplies the screen zoom.
+static POPOVER_USER_SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
+
+pub fn set_popover_user_scale(scale: f64) {
+    let scale = if scale.is_finite() {
+        scale.clamp(POPOVER_MIN_USER_SCALE, POPOVER_MAX_USER_SCALE)
+    } else {
+        1.0
+    };
+    POPOVER_USER_SCALE.store((scale as f32).to_bits(), Ordering::Relaxed);
+}
+
+/// The smallest and largest zoom the user can scale to, given the screen's own zoom and the zoom
+/// at which the default panel just fits. Whole percents, and never excluding the screen's own.
+pub fn popover_zoom_range(screen_zoom: f64, fit_zoom: f64) -> (f64, f64) {
+    let min = (screen_zoom * POPOVER_MIN_USER_SCALE).max(POPOVER_MIN_ZOOM);
+    let max = (screen_zoom * POPOVER_MAX_USER_SCALE).min(fit_zoom);
+    (
+        ((min * 100.0).round() / 100.0).min(screen_zoom),
+        ((max * 100.0).floor() / 100.0).max(screen_zoom),
+    )
+}
+
 struct PopoverLayout {
     work: RECT,
     scale: f64,
+    /// The zoom this screen gets before the user's scale.
+    screen_zoom: f64,
+    /// The zoom in use: `screen_zoom` times the user's scale, within `zoom_range`.
     zoom: f64,
+    zoom_range: (f64, f64),
+    /// Lowest physical px the window may reach.
+    bottom: i32,
     /// Window top in physical px, before any clamping to the screen.
     top: i32,
     max_panel: i32,
@@ -71,29 +106,46 @@ fn popover_layout(pill_scale: f64) -> PopoverLayout {
 
     // Smaller screens get a proportionally smaller popover: the webview zooms its content and
     // the window shrinks by the same factor, so the page still lays out at its CSS size.
-    let zoom = popover_zoom_for((work.bottom - work.top) as f64 / scale);
+    let screen_zoom = popover_zoom_for((work.bottom - work.top) as f64 / scale);
 
     let pill_top_gutter = (PILL_TOP_GUTTER_LOGICAL as f64 * scale).round() as i32;
     let pill_visual_h = (PILL_VISUAL_HEIGHT_LOGICAL as f64 * ps * scale).round() as i32;
-    // The gutter is inside the popover window, so it shrinks with the zoom.
-    let pop_top_gutter = (POPOVER_TOP_GUTTER_LOGICAL as f64 * scale * zoom).round() as i32;
+    // The gutter is inside the popover window, so it shrinks with the screen zoom. The page
+    // cancels the user's scale out of it, so a bigger popover doesn't creep up over the pill.
+    let pop_top_gutter = (POPOVER_TOP_GUTTER_LOGICAL as f64 * scale * screen_zoom).round() as i32;
     let top_margin = (TOP_MARGIN_LOGICAL as f64 * scale).round() as i32;
     let gap = (POPOVER_GAP_LOGICAL as f64 * scale).round() as i32;
     let top = work.top + top_margin + pill_top_gutter + pill_visual_h + gap - pop_top_gutter;
 
     let bottom = work.bottom - (POPOVER_BOTTOM_MARGIN_LOGICAL as f64 * scale).round() as i32;
+
+    let fit_h = (bottom - top) as f64 / (POPOVER_HEIGHT_LOGICAL as f64 * scale);
+    let fit_w = (work.right - work.left - 16) as f64 / (POPOVER_WIDTH_LOGICAL as f64 * scale);
+    let zoom_range = popover_zoom_range(screen_zoom, fit_h.min(fit_w));
+    let user_scale = f32::from_bits(POPOVER_USER_SCALE.load(Ordering::Relaxed)) as f64;
+    let zoom = ((screen_zoom * user_scale * 100.0).round() / 100.0).clamp(zoom_range.0, zoom_range.1);
     let max_panel = popover_max_panel_height((bottom - top) as f64 / (scale * zoom));
 
     PopoverLayout {
         work,
         scale,
+        screen_zoom,
         zoom,
+        zoom_range,
+        bottom,
         top,
         max_panel,
     }
 }
 
 impl PopoverLayout {
+    /// The window's width in physical px: what the largest scale needs, rounded up to even so the
+    /// panel is centred on a whole pixel.
+    fn stage_width(&self) -> i32 {
+        let w = POPOVER_WIDTH_LOGICAL as f64 * self.scale * self.zoom_range.1;
+        (w / 2.0).ceil() as i32 * 2
+    }
+
     fn panel_height(&self) -> i32 {
         POPOVER_PANEL_HEIGHT
             .load(Ordering::Relaxed)
@@ -101,10 +153,17 @@ impl PopoverLayout {
     }
 }
 
-/// The panel height in use on the current screen, and the tallest it can go there.
-pub fn popover_panel_height(pill_scale: f64) -> (i32, i32) {
+/// The panel's height and scale in use on the current screen, and how far each can go there.
+pub fn popover_size(pill_scale: f64) -> PopoverSize {
     let layout = popover_layout(pill_scale);
-    (layout.panel_height(), layout.max_panel)
+    PopoverSize {
+        height: layout.panel_height(),
+        preferred_height: POPOVER_PANEL_HEIGHT.load(Ordering::Relaxed),
+        max_height: layout.max_panel,
+        scale: layout.zoom / layout.screen_zoom,
+        min_scale: layout.zoom_range.0 / layout.screen_zoom,
+        max_scale: layout.zoom_range.1 / layout.screen_zoom,
+    }
 }
 
 fn to_win_hwnd(window: &WebviewWindow) -> Option<HWND> {
@@ -338,7 +397,44 @@ pub fn position_popover_window(window: &WebviewWindow, offset_x: i32, pill_scale
         let x = (center_x - pw / 2).clamp(min_x, max_x);
         let y = layout.top.min(work.bottom - ph - 8).max(work.top + 8);
 
-        set_window_rect_exact(hwnd, x, y, pw, ph);
+        // The window is always as wide as the largest scale needs, centred on the panel, and
+        // clipped to the panel's own width. Widening it only for a drag would move its left edge,
+        // and Windows shows the page at the old offset for a frame when that happens. Clicks on
+        // the clipped sides go to whatever is behind them.
+        let stage_w = layout.stage_width().max(pw);
+        let stage_x = x + pw / 2 - stage_w / 2;
+        let side = (stage_w - pw) / 2;
+        clip_window_sides(hwnd, side, stage_w - side);
+        set_window_rect_exact(hwnd, stage_x, y, stage_w, ph);
+    }
+}
+
+/// Shows only the part of the window between `left` and `right`, in px from its left edge.
+unsafe fn clip_window_sides(hwnd: HWND, left: i32, right: i32) {
+    // Taller than any window, so the height can change without a new region. Windows owns the
+    // region from here on.
+    let region = CreateRectRgn(left, 0, right, i16::MAX as i32);
+    let _ = SetWindowRgn(hwnd, region, true);
+}
+
+/// Opens the window to the largest the popover can be scaled to, without zooming or moving the
+/// panel in it, so the page can scale the panel under the pointer while a corner is dragged.
+/// `position_popover_window` puts the window back around the panel.
+pub fn open_popover_scale_stage(window: &WebviewWindow, pill_scale: f64) {
+    let Some(hwnd) = to_win_hwnd(window) else {
+        return;
+    };
+    let layout = popover_layout(pill_scale);
+    unsafe {
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return;
+        }
+        // Only the bottom edge moves, so the panel stays still.
+        let w = rect.right - rect.left;
+        let h = (layout.bottom - rect.top).max(rect.bottom - rect.top);
+        clip_window_sides(hwnd, 0, w);
+        set_window_rect_exact(hwnd, rect.left, rect.top, w, h);
     }
 }
 

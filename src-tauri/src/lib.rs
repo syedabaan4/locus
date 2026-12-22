@@ -196,8 +196,10 @@ pub fn run() {
             commands::windows::set_pill_offset,
             commands::windows::set_pill_hit_width,
             commands::windows::show_pill_menu,
-            commands::windows::get_popover_height,
+            commands::windows::get_popover_size,
             commands::windows::set_popover_height,
+            commands::windows::begin_popover_scale,
+            commands::windows::set_popover_scale,
             commands::windows::set_pill_dragging,
             commands::windows::get_dashboard_tab,
             commands::windows::open_dashboard,
@@ -248,6 +250,10 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             if let Some(height) = db::queries::get_popover_height(&app_state.db) {
                 overlay::set_popover_panel_height(height);
+            }
+            #[cfg(target_os = "windows")]
+            if let Some(scale) = db::queries::get_popover_scale(&app_state.db) {
+                overlay::set_popover_user_scale(scale);
             }
 
             if let Some(popover) = app.get_webview_window("popover") {

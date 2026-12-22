@@ -929,14 +929,31 @@ pub fn get_settings(db: &Database) -> Result<AppSettings, String> {
     })
 }
 
-/// The popover panel height the user dragged to. Stored apart from `AppSettings`: it is a
-/// per-device window size, not a preference to sync, and a whole-settings save from a window
-/// holding an older copy must not undo a drag.
+/// The popover panel height the user dragged to. Stored apart from `AppSettings`, like the
+/// scale: they are a per-device window size, not a preference to sync, and a whole-settings save
+/// from a window holding an older copy must not undo a drag.
 pub fn get_popover_height(db: &Database) -> Option<i32> {
+    get_window_value(db, "popover_height")
+}
+
+pub fn save_popover_height(db: &Database, height: i32) -> Result<(), String> {
+    save_window_value(db, "popover_height", height.to_string())
+}
+
+/// The popover scale the user dragged to, relative to the size its screen gives it.
+pub fn get_popover_scale(db: &Database) -> Option<f64> {
+    get_window_value(db, "popover_scale")
+}
+
+pub fn save_popover_scale(db: &Database, scale: f64) -> Result<(), String> {
+    save_window_value(db, "popover_scale", scale.to_string())
+}
+
+fn get_window_value<T: std::str::FromStr>(db: &Database, key: &str) -> Option<T> {
     db.with_conn(|conn| {
         conn.query_row(
-            "SELECT value FROM settings WHERE key = 'popover_height'",
-            [],
+            "SELECT value FROM settings WHERE key = ?1",
+            params![key],
             |r| r.get::<_, String>(0),
         )
         .optional()
@@ -947,11 +964,11 @@ pub fn get_popover_height(db: &Database) -> Option<i32> {
     .and_then(|v| v.parse().ok())
 }
 
-pub fn save_popover_height(db: &Database, height: i32) -> Result<(), String> {
+fn save_window_value(db: &Database, key: &str, value: String) -> Result<(), String> {
     db.with_conn(|conn| {
         conn.execute(
-            "INSERT INTO settings (key, value) VALUES ('popover_height', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![height.to_string()],
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
         )
         .map(|_| ())
         .map_err(|e| e.to_string())
