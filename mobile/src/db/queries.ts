@@ -2,7 +2,6 @@ import {
   computeReminderOffsetsSec,
   generateId,
   localDateStr,
-  shiftDateStr,
 } from "../format";
 import {
   DEFAULT_SETTINGS,
@@ -14,11 +13,7 @@ import {
   type ApplyDeltaResult,
   type Classification,
   type DailyAnalytics,
-  type MonthlyAnalytics,
-  type MonthlyDayPoint,
   type PairedDeviceInfo,
-  type PatternAnalytics,
-  type PatternInsight,
   type Preset,
   type ReminderMode,
   type SessionKind,
@@ -37,8 +32,6 @@ import {
   type TaskStatus,
   type ThemeMode,
   type TimerMode,
-  type WeeklyAnalytics,
-  type WeeklyDayPoint,
 } from "../types";
 import { getDb } from "./schema";
 
@@ -1594,168 +1587,6 @@ export function getDailyAnalytics(
     distractedSec: rollup?.distracted_sec ?? 0,
     sessions,
     activity: getActivityForDate(dateStr, liveEvents, rules, overrides),
-  };
-}
-
-export function getWeeklyAnalytics(weekStart: string): WeeklyAnalytics {
-  const db = getDb();
-  const weekEnd = shiftDateStr(weekStart, 6);
-  const rows = db.getAllSync<{
-    local_date: string;
-    focus_sec: number;
-    deep_sec: number;
-    avg_quality: number | null;
-  }>("SELECT local_date, focus_sec, deep_sec, avg_quality FROM daily_rollups WHERE local_date BETWEEN ? AND ?", [
-    weekStart,
-    weekEnd,
-  ]);
-  const map = new Map(rows.map((r) => [r.local_date, r]));
-  const labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-  const days: WeeklyDayPoint[] = labels.map((dayLabel, idx) => {
-    const date = shiftDateStr(weekStart, idx);
-    const r = map.get(date);
-    const focusSec = r?.focus_sec ?? 0;
-    const deepSec = r?.deep_sec ?? 0;
-    return {
-      date,
-      dayLabel,
-      focusSec,
-      deepSec,
-      fragmentedSec: Math.max(0, focusSec - deepSec),
-      avgQuality: r?.avg_quality ?? null,
-    };
-  });
-
-  const totalFocusSec = days.reduce((a, d) => a + d.focusSec, 0);
-  const totalDeepSec = days.reduce((a, d) => a + d.deepSec, 0);
-  const qualDays = days.filter((d) => d.avgQuality != null);
-  const avgQuality =
-    qualDays.length > 0
-      ? qualDays.reduce((a, d) => a + (d.avgQuality ?? 0), 0) / qualDays.length
-      : null;
-
-  return { weekStart, weekEnd, totalFocusSec, totalDeepSec, avgQuality, days };
-}
-
-export function getMonthlyAnalytics(yearMonth: string): MonthlyAnalytics {
-  const db = getDb();
-  const [y, m] = yearMonth.split("-").map(Number);
-  const daysInMonth = new Date(y, m, 0).getDate();
-  const rows = db.getAllSync<{
-    local_date: string;
-    focus_sec: number;
-    deep_sec: number;
-    avg_quality: number | null;
-  }>("SELECT local_date, focus_sec, deep_sec, avg_quality FROM daily_rollups WHERE local_date LIKE ?", [
-    `${yearMonth}-%`,
-  ]);
-  const map = new Map(rows.map((r) => [r.local_date, r]));
-  const days: MonthlyDayPoint[] = [];
-  let totalFocusSec = 0;
-  let totalDeepSec = 0;
-  let activeDays = 0;
-  let qualSum = 0;
-  let qualCount = 0;
-
-  for (let d = 1; d <= daysInMonth; d++) {
-    const date = `${yearMonth}-${String(d).padStart(2, "0")}`;
-    const r = map.get(date);
-    const focusSec = r?.focus_sec ?? 0;
-    const deepSec = r?.deep_sec ?? 0;
-    totalFocusSec += focusSec;
-    totalDeepSec += deepSec;
-    if (focusSec > 0) activeDays++;
-    if (r?.avg_quality != null) {
-      qualSum += r.avg_quality;
-      qualCount++;
-    }
-    days.push({ date, dayNum: d, focusSec, deepSec });
-  }
-
-  return {
-    yearMonth,
-    totalFocusSec,
-    totalDeepSec,
-    activeDays,
-    avgQuality: qualCount > 0 ? qualSum / qualCount : null,
-    days,
-  };
-}
-
-export function getPatternAnalytics(): PatternAnalytics {
-  const db = getDb();
-  const focusRows = db.getAllSync<{
-    active_sec: number;
-    overtime_sec: number;
-    local_hour: number;
-    quality_score: number | null;
-  }>("SELECT active_sec, overtime_sec, local_hour, quality_score FROM sessions WHERE kind = 'focus'");
-
-  const totalFocusSessions = focusRows.length;
-  const durations = focusRows.map((r) => r.active_sec + r.overtime_sec).sort((a, b) => a - b);
-  const medianSessionSec =
-    durations.length > 0 ? durations[Math.floor(durations.length / 2)] : 0;
-
-  const hourStats = new Map<number, { count: number; totalSec: number }>();
-  for (const r of focusRows) {
-    const prev = hourStats.get(r.local_hour) ?? { count: 0, totalSec: 0 };
-    prev.count += 1;
-    prev.totalSec += r.active_sec + r.overtime_sec;
-    hourStats.set(r.local_hour, prev);
-  }
-  let peakHour: number | null = null;
-  let peakSec = 0;
-  for (const [h, st] of hourStats) {
-    if (st.totalSec > peakSec) {
-      peakSec = st.totalSec;
-      peakHour = h;
-    }
-  }
-  const peakHourLabel =
-    peakHour != null
-      ? `${String(peakHour).padStart(2, "0")}:00–${String((peakHour + 1) % 24).padStart(2, "0")}:00`
-      : null;
-
-  const topDistractions = db.getAllSync<{
-    appName: string;
-    appExe: string;
-    count: number;
-    totalSec: number;
-  }>(
-    `SELECT app_name as appName, app_exe as appExe, COUNT(*) as count, SUM(duration_sec) as totalSec
-     FROM activity_events
-     WHERE classification = 'distracting'
-     GROUP BY app_exe, app_name
-     ORDER BY totalSec DESC
-     LIMIT 5`,
-  );
-
-  const insights: PatternInsight[] = [];
-  if (totalFocusSessions >= 5 && peakHourLabel) {
-    insights.push({
-      id: "peak-window",
-      title: `Most focus happens around ${peakHourLabel}`,
-      body: "Protect this window for your highest-priority task.",
-      metric: peakHourLabel,
-    });
-  }
-  if (topDistractions.length > 0) {
-    const top = topDistractions[0];
-    insights.push({
-      id: "top-distraction",
-      title: `${top.appName} is your most frequent interruption`,
-      body: `Opened ${top.count} times during focus sessions.`,
-      metric: `${top.count}x`,
-    });
-  }
-
-  return {
-    totalFocusSessions,
-    minSessionsRequired: 5,
-    medianSessionSec,
-    peakHourLabel,
-    topDistractions,
-    insights,
   };
 }
 

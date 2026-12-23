@@ -181,45 +181,11 @@ export interface WeeklyDayPoint {
   avgQuality: number | null;
 }
 
-export interface WeeklyAnalytics {
-  weekStart: string;
-  weekEnd: string;
-  totalFocusSec: number;
-  totalDeepSec: number;
-  avgQuality: number | null;
-  days: WeeklyDayPoint[];
-}
-
 export interface MonthlyDayPoint {
   date: string;
   dayNum: number;
   focusSec: number;
   deepSec: number;
-}
-
-export interface MonthlyAnalytics {
-  yearMonth: string;
-  totalFocusSec: number;
-  totalDeepSec: number;
-  activeDays: number;
-  avgQuality: number | null;
-  days: MonthlyDayPoint[];
-}
-
-export interface PatternInsight {
-  id: string;
-  title: string;
-  body: string;
-  metric: string;
-}
-
-export interface PatternAnalytics {
-  totalFocusSessions: number;
-  minSessionsRequired: number;
-  medianSessionSec: number;
-  peakHourLabel: string | null;
-  topDistractions: { appName: string; appExe: string; count: number; totalSec: number }[];
-  insights: PatternInsight[];
 }
 
 export interface AndroidPermissionsStatus {
