@@ -207,11 +207,25 @@ function wrapSocketWithEarlyQueue(
   };
 }
 
+/**
+ * True for an IPv4 address or a host name. The computer only listens on IPv4, and React Native's
+ * WebSocket crashes the whole app on a URL it can't parse, so check a host before connecting to it.
+ */
+function isUsableHost(host: string): boolean {
+  return (
+    host.length <= 253 &&
+    host.split(".").every((label) => /^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$/i.test(label))
+  );
+}
+
 function connectSocket(
   host: string,
   port: number,
   timeoutMs: number,
 ): Promise<ConnectedSocket> {
+  if (!isUsableHost(host)) {
+    return Promise.reject(new Error("Enter a valid desktop IP address or hostname."));
+  }
   return new Promise<ConnectedSocket>((resolve, reject) => {
     let settled = false;
     const url = `ws://${host}:${port}/sync`;
@@ -522,7 +536,7 @@ export class LocusSyncClient {
     await this.ensureIdentity();
     const cleanHost = host.trim();
     const cleanCode = code.trim();
-    if (!cleanHost) {
+    if (!isUsableHost(cleanHost)) {
       throw new Error("Enter a valid desktop IP address or hostname.");
     }
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -902,7 +916,7 @@ export class LocusSyncClient {
       throw new Error("No paired desktop device.");
     }
     const cleanHost = host.trim();
-    if (!cleanHost) {
+    if (!isUsableHost(cleanHost)) {
       throw new Error("Enter a valid desktop IP address or hostname.");
     }
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -1433,7 +1447,7 @@ export class LocusSyncClient {
       this.nsdResolve = finish;
 
       this.nsdUnsub = locusNative.onDesktopDiscovered((ev) => {
-        if (ev.deviceId === targetDeviceId && ev.host && ev.port > 0) {
+        if (ev.deviceId === targetDeviceId && isUsableHost(ev.host) && ev.port > 0) {
           finish({ host: ev.host, port: ev.port });
         }
       });

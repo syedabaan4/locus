@@ -44,6 +44,7 @@ import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.net.Inet4Address
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -1350,8 +1351,11 @@ class LocusNativeModule : Module() {
                 nsdEpoch == epoch && (nsdState == NsdState.STARTING || nsdState == NsdState.DISCOVERING)
               }
               if (stillCurrent) {
+                // The computer only listens on IPv4, but older versions advertise IPv6 as well.
                 @Suppress("DEPRECATION")
-                val host = resolved.host?.hostAddress
+                val addresses =
+                  if (Build.VERSION.SDK_INT >= 34) resolved.hostAddresses else listOfNotNull(resolved.host)
+                val host = addresses.firstOrNull { it is Inet4Address }?.hostAddress
                 val port = resolved.port
                 if (!host.isNullOrBlank() && port > 0) {
                   val attrs = try {

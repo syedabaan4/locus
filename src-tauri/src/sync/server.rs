@@ -21,7 +21,7 @@ use crate::sync::protocol::{
     HandshakeClientMsg, HandshakeServerMsg, LiveTimerSyncState, QrPairPayload, SyncMessage,
 };
 use futures_util::{SinkExt, StreamExt};
-use mdns_sd::{ServiceDaemon, ServiceInfo};
+use mdns_sd::{IfKind, ServiceDaemon, ServiceInfo};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener as StdTcpListener};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, Ordering};
@@ -1887,6 +1887,10 @@ fn register_mdns(inner: &Arc<SyncInner>, port: u16, ips: &[String]) -> Result<()
         .collect();
 
     let daemon = ServiceDaemon::new().map_err(|e| format!("Failed creating mDNS daemon: {e}"))?;
+    // The server only listens on IPv4, so don't advertise addresses that nothing answers on.
+    daemon
+        .disable_interface(IfKind::IPv6)
+        .map_err(|e| format!("Failed limiting mDNS to IPv4: {e}"))?;
     let props: [(&str, &str); 3] = [
         ("id", device_id.as_str()),
         ("name", device_name.as_str()),
