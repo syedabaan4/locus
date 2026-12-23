@@ -72,6 +72,7 @@ src-tauri/src/
   3. Add a wrapper in `api.ts`.
   4. Add a handler in `src/dev/mockTauri.ts`, or the browser preview will throw for that command.
 - Schema changes go in `db/migrations.rs`. Add a new `migrate_vN`, bump `LATEST_VERSION` (currently `6`), and gate the step on `PRAGMA user_version`. Never edit an existing migration.
+- Sync keeps the row with the later `updated_at_utc` and ignores a tie, and times are whole seconds. Every local edit of a synced row, here and in `mobile/src/db/queries.ts`, therefore writes `MAX(now, updated_at_utc + 1)`; with a plain `now`, a second edit within the same second never reaches the other device.
 - Built-in cadences (`preset_free`, `preset_25_5`, `preset_50_10`, `preset_90_20`) are protected from deletion in both Rust and the UI. Only custom cadences can be deleted (with undo).
 - `src-tauri/tauri.conf.json` enforces a local-only CSP (no external network origins).
 

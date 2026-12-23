@@ -99,6 +99,9 @@ pub fn get_default_preset(db: &Database) -> Result<Preset, String> {
         .ok_or_else(|| "No presets found in database".to_string())
 }
 
+// Sync keeps the row with the later `updated_at_utc` and ignores a tie, and times are whole seconds.
+// So every local edit writes `MAX(now, updated_at_utc + 1)`, or a second edit within the same second
+// would never reach the other device. A delete is likewise never timed before the last edit.
 pub fn upsert_preset(db: &Database, mut preset: Preset) -> Result<Preset, String> {
     preset.rounds_before_long = preset.rounds_before_long.clamp(2, 12);
     let now = chrono::Utc::now().timestamp();
@@ -111,7 +114,7 @@ pub fn upsert_preset(db: &Database, mut preset: Preset) -> Result<Preset, String
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         if preset.is_default {
             tx.execute(
-                "UPDATE presets SET is_default = 0, updated_at_utc = ?1 WHERE is_default = 1",
+                "UPDATE presets SET is_default = 0, updated_at_utc = MAX(?1, updated_at_utc + 1) WHERE is_default = 1",
                 params![now],
             )
             .map_err(|e| e.to_string())?;
@@ -132,7 +135,7 @@ pub fn upsert_preset(db: &Database, mut preset: Preset) -> Result<Preset, String
                 allow_overtime = excluded.allow_overtime,
                 is_default = excluded.is_default,
                 sort_order = excluded.sort_order,
-                updated_at_utc = excluded.updated_at_utc
+                updated_at_utc = MAX(excluded.updated_at_utc, presets.updated_at_utc + 1)
             ",
             params![
                 id,
@@ -184,20 +187,17 @@ pub fn delete_preset(db: &Database, id: &str) -> Result<(), String> {
         if is_default == Some(1) {
             return Err("Default cadence cannot be deleted".to_string());
         }
-        let deleted = tx
-            .execute("DELETE FROM presets WHERE id = ?1", params![id])
+        let device_id = get_or_create_device_id_conn(&tx)?;
+        tx.execute(
+            "
+            INSERT OR REPLACE INTO sync_tombstones (entity_type, entity_id, deleted_at_utc, device_id)
+            SELECT 'preset', id, MAX(?2, updated_at_utc), ?3 FROM presets WHERE id = ?1
+            ",
+            params![id, now, device_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM presets WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
-        if deleted > 0 {
-            let device_id = get_or_create_device_id_conn(&tx)?;
-            tx.execute(
-                "
-                INSERT OR REPLACE INTO sync_tombstones (entity_type, entity_id, deleted_at_utc, device_id)
-                VALUES ('preset', ?1, ?2, ?3)
-                ",
-                params![id, now, device_id],
-            )
-            .map_err(|e| e.to_string())?;
-        }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     })
@@ -525,7 +525,7 @@ pub fn set_task_deadline(
                 reminder_spacing_sec = ?5,
                 remind_at_due = ?6,
                 reminder_offsets_json = ?7,
-                updated_at_utc = ?8
+                updated_at_utc = MAX(?8, updated_at_utc + 1)
             WHERE id = ?1
             ",
             params![
@@ -706,7 +706,7 @@ pub fn update_task(
         tx.execute(
             "
             UPDATE tasks
-            SET title = ?2, notes = ?3, tag = ?4, estimated_sec = ?5, status = ?6, completed_at_utc = ?7, updated_at_utc = ?8
+            SET title = ?2, notes = ?3, tag = ?4, estimated_sec = ?5, status = ?6, completed_at_utc = ?7, updated_at_utc = MAX(?8, updated_at_utc + 1)
             WHERE id = ?1
             ",
             params![id, new_title, new_notes, new_tag, new_est, new_status, completed_at, now],
@@ -748,7 +748,7 @@ pub fn reorder_tasks(db: &Database, ordered_ids: &[String]) -> Result<(), String
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         for (idx, id) in ordered_ids.iter().enumerate() {
             tx.execute(
-                "UPDATE tasks SET sort_order = ?2, updated_at_utc = ?3 WHERE id = ?1",
+                "UPDATE tasks SET sort_order = ?2, updated_at_utc = MAX(?3, updated_at_utc + 1) WHERE id = ?1",
                 params![id, idx as i64, now],
             )
             .map_err(|e| e.to_string())?;
@@ -762,20 +762,17 @@ pub fn delete_task(db: &Database, id: &str) -> Result<(), String> {
     let now = chrono::Utc::now().timestamp();
     db.with_conn(|conn| {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        let deleted = tx
-            .execute("DELETE FROM tasks WHERE id = ?1", params![id])
+        let device_id = get_or_create_device_id_conn(&tx)?;
+        tx.execute(
+            "
+            INSERT OR REPLACE INTO sync_tombstones (entity_type, entity_id, deleted_at_utc, device_id)
+            SELECT 'task', id, MAX(?2, updated_at_utc), ?3 FROM tasks WHERE id = ?1
+            ",
+            params![id, now, device_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM tasks WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
-        if deleted > 0 {
-            let device_id = get_or_create_device_id_conn(&tx)?;
-            tx.execute(
-                "
-                INSERT OR REPLACE INTO sync_tombstones (entity_type, entity_id, deleted_at_utc, device_id)
-                VALUES ('task', ?1, ?2, ?3)
-                ",
-                params![id, now, device_id],
-            )
-            .map_err(|e| e.to_string())?;
-        }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     })
@@ -1062,7 +1059,7 @@ pub fn save_settings(db: &Database, s: &AppSettings) -> Result<(), String> {
                         "
                         INSERT INTO sync_setting_timestamps (key, updated_at_utc)
                         VALUES (?1, ?2)
-                        ON CONFLICT(key) DO UPDATE SET updated_at_utc = excluded.updated_at_utc
+                        ON CONFLICT(key) DO UPDATE SET updated_at_utc = MAX(excluded.updated_at_utc, sync_setting_timestamps.updated_at_utc + 1)
                         ",
                         params![k, now],
                     )
@@ -1409,18 +1406,18 @@ pub fn delete_session(db: &Database, session_id: &str) -> Result<Option<String>,
             return Ok(None);
         };
 
-        tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
-            .map_err(|e| format!("Failed deleting session: {e}"))?;
-
         let device_id = get_or_create_device_id_conn(&tx)?;
         tx.execute(
             "
             INSERT OR REPLACE INTO sync_tombstones (entity_type, entity_id, deleted_at_utc, device_id)
-            VALUES ('session', ?1, ?2, ?3)
+            SELECT 'session', id, MAX(?2, updated_at_utc), ?3 FROM sessions WHERE id = ?1
             ",
             params![session_id, now, device_id],
         )
         .map_err(|e| e.to_string())?;
+
+        tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
+            .map_err(|e| format!("Failed deleting session: {e}"))?;
 
         recompute_daily_rollup_tx(&tx, &date)?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -1622,7 +1619,7 @@ pub fn set_session_subjective_feel(
     let now = chrono::Utc::now().timestamp();
     db.with_conn(|conn| {
         conn.execute(
-            "UPDATE sessions SET subjective_feel = ?2, updated_at_utc = ?3 WHERE id = ?1",
+            "UPDATE sessions SET subjective_feel = ?2, updated_at_utc = MAX(?3, updated_at_utc + 1) WHERE id = ?1",
             params![session_id, feel, now],
         )
         .map_err(|e| e.to_string())?;

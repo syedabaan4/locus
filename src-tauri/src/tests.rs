@@ -2212,3 +2212,28 @@ fn session_finish_sums_up_focus_but_not_breaks_short_sessions_or_restarts() {
         .unwrap();
     assert!(finishes(&fx).is_empty());
 }
+
+#[test]
+fn sync_carries_edits_and_deletes_made_within_the_same_second() {
+    use crate::db::queries::{
+        apply_delta_batch, collect_delta_since, delete_task, get_task_by_id, update_task,
+    };
+
+    let a = Database::open_in_memory().unwrap();
+    let b = Database::open_in_memory().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let send = || apply_delta_batch(&b, &collect_delta_since(&a, 0).unwrap(), now).unwrap();
+    let task = create_task(&a, "Plan the week", None, None, None).unwrap();
+    send();
+
+    // "+ Today", Undo, "+ Today": each change arrives, however fast they follow each other
+    for status in ["today", "backlog", "today"] {
+        update_task(&a, &task.id, None, None, None, None, Some(status.to_string())).unwrap();
+        send();
+        assert_eq!(get_task_by_id(&b, &task.id).unwrap().unwrap().status, status);
+    }
+
+    delete_task(&a, &task.id).unwrap();
+    send();
+    assert!(get_task_by_id(&b, &task.id).unwrap().is_none());
+}

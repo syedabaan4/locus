@@ -167,7 +167,8 @@ export function saveSettings(s: AppSettings): AppSettings {
         db.runSync(
           `INSERT INTO sync_setting_timestamps (key, updated_at_utc)
            VALUES (?, ?)
-           ON CONFLICT(key) DO UPDATE SET updated_at_utc = excluded.updated_at_utc`,
+           ON CONFLICT(key) DO UPDATE SET
+             updated_at_utc = MAX(excluded.updated_at_utc, sync_setting_timestamps.updated_at_utc + 1)`,
           [k, nowUtc],
         );
       }
@@ -206,6 +207,9 @@ export function listPresets(): Preset[] {
   }));
 }
 
+// Sync keeps the row with the later `updated_at_utc` and ignores a tie, and times are whole seconds.
+// So every local edit writes `MAX(now, updated_at_utc + 1)`, or a second edit within the same second
+// would never reach the computer. A delete is likewise never timed before the last edit.
 export function savePreset(preset: Preset): Preset {
   const db = getDb();
   const id = preset.id || `preset_${generateId().slice(0, 8)}`;
@@ -213,7 +217,7 @@ export function savePreset(preset: Preset): Preset {
   const nowUtc = Math.floor(Date.now() / 1000);
   db.withTransactionSync(() => {
     if (preset.isDefault) {
-      db.runSync("UPDATE presets SET is_default = 0, updated_at_utc = ? WHERE is_default = 1 AND id != ?", [
+      db.runSync("UPDATE presets SET is_default = 0, updated_at_utc = MAX(?, updated_at_utc + 1) WHERE is_default = 1 AND id != ?", [
         nowUtc,
         id,
       ]);
@@ -231,7 +235,7 @@ export function savePreset(preset: Preset): Preset {
          allow_overtime = excluded.allow_overtime,
          is_default = excluded.is_default,
          sort_order = excluded.sort_order,
-         updated_at_utc = excluded.updated_at_utc`,
+         updated_at_utc = MAX(excluded.updated_at_utc, presets.updated_at_utc + 1)`,
       [
         id,
         preset.name.trim() || "Custom",
@@ -266,9 +270,13 @@ export function deletePreset(id: string): void {
   const nowUtc = Math.floor(Date.now() / 1000);
   const deviceId = getOrCreateDeviceId();
   db.withTransactionSync(() => {
-    const res = db.runSync("DELETE FROM presets WHERE id = ?", [id]);
-    if (res.changes > 0) {
-      recordTombstoneTx(db, "preset", id, nowUtc, deviceId);
+    const last = db.getFirstSync<{ updated_at_utc: number }>(
+      "SELECT updated_at_utc FROM presets WHERE id = ?",
+      [id],
+    );
+    if (last) {
+      db.runSync("DELETE FROM presets WHERE id = ?", [id]);
+      recordTombstoneTx(db, "preset", id, Math.max(nowUtc, last.updated_at_utc), deviceId);
     }
   });
 }
@@ -380,7 +388,7 @@ export function updateTask(
   db.withTransactionSync(() => {
     let touched = false;
     if (patch.title !== undefined) {
-      db.runSync("UPDATE tasks SET title = ?, updated_at_utc = ? WHERE id = ?", [
+      db.runSync("UPDATE tasks SET title = ?, updated_at_utc = MAX(?, updated_at_utc + 1) WHERE id = ?", [
         patch.title.trim(),
         nowUtc,
         id,
@@ -388,7 +396,7 @@ export function updateTask(
       touched = true;
     }
     if (patch.notes !== undefined) {
-      db.runSync("UPDATE tasks SET notes = ?, updated_at_utc = ? WHERE id = ?", [
+      db.runSync("UPDATE tasks SET notes = ?, updated_at_utc = MAX(?, updated_at_utc + 1) WHERE id = ?", [
         patch.notes,
         nowUtc,
         id,
@@ -397,7 +405,7 @@ export function updateTask(
     }
     if (patch.status !== undefined) {
       const completedAt = patch.status === "done" ? nowUtc : null;
-      db.runSync("UPDATE tasks SET status = ?, completed_at_utc = ?, updated_at_utc = ? WHERE id = ?", [
+      db.runSync("UPDATE tasks SET status = ?, completed_at_utc = ?, updated_at_utc = MAX(?, updated_at_utc + 1) WHERE id = ?", [
         patch.status,
         completedAt,
         nowUtc,
@@ -508,7 +516,7 @@ export function setTaskDeadline(
   db.withTransactionSync(() => {
     db.runSync(
       `UPDATE tasks
-       SET due_at_utc = ?, reminder_mode = ?, reminder_count = ?, reminder_spacing_sec = ?, remind_at_due = ?, reminder_offsets_json = ?, updated_at_utc = ?
+       SET due_at_utc = ?, reminder_mode = ?, reminder_count = ?, reminder_spacing_sec = ?, remind_at_due = ?, reminder_offsets_json = ?, updated_at_utc = MAX(?, updated_at_utc + 1)
        WHERE id = ?`,
       [
         dueAtUtc,
@@ -557,9 +565,13 @@ export function deleteTask(id: string): void {
   const nowUtc = Math.floor(Date.now() / 1000);
   const deviceId = getOrCreateDeviceId();
   db.withTransactionSync(() => {
-    const res = db.runSync("DELETE FROM tasks WHERE id = ?", [id]);
-    if (res.changes > 0) {
-      recordTombstoneTx(db, "task", id, nowUtc, deviceId);
+    const last = db.getFirstSync<{ updated_at_utc: number }>(
+      "SELECT updated_at_utc FROM tasks WHERE id = ?",
+      [id],
+    );
+    if (last) {
+      db.runSync("DELETE FROM tasks WHERE id = ?", [id]);
+      recordTombstoneTx(db, "task", id, Math.max(nowUtc, last.updated_at_utc), deviceId);
     }
   });
 }
@@ -1152,7 +1164,7 @@ export function commitSession(params: {
 
 export function setSessionSubjectiveFeel(sessionId: string, feel: 1 | 2 | 3): void {
   const nowUtc = Math.floor(Date.now() / 1000);
-  getDb().runSync("UPDATE sessions SET subjective_feel = ?, updated_at_utc = ? WHERE id = ?", [
+  getDb().runSync("UPDATE sessions SET subjective_feel = ?, updated_at_utc = MAX(?, updated_at_utc + 1) WHERE id = ?", [
     feel,
     nowUtc,
     sessionId,
@@ -1168,9 +1180,13 @@ export function deleteSession(sessionId: string): void {
     [sessionId],
   );
   db.withTransactionSync(() => {
-    const res = db.runSync("DELETE FROM sessions WHERE id = ?", [sessionId]);
-    if (res.changes > 0) {
-      recordTombstoneTx(db, "session", sessionId, nowUtc, deviceId);
+    const last = db.getFirstSync<{ updated_at_utc: number }>(
+      "SELECT updated_at_utc FROM sessions WHERE id = ?",
+      [sessionId],
+    );
+    if (last) {
+      db.runSync("DELETE FROM sessions WHERE id = ?", [sessionId]);
+      recordTombstoneTx(db, "session", sessionId, Math.max(nowUtc, last.updated_at_utc), deviceId);
     }
     if (row) recomputeDailyRollupTx(db, row.local_date);
   });
