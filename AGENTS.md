@@ -135,6 +135,14 @@ When a focus session of 5 minutes or more ends, the pill opens for 4.2 seconds a
 - **Round dots.** The current round's dot stays dim on the pill until its session ends.
 - **Preview.** `__locus.finish({ longestToday: true })` in the browser console plays it.
 
+## How a session felt
+
+After a focus session of 5 minutes or more, the popover asks "How did that feel?": Locked in (3), Okay (2) or Scattered (1), saved as `sessions.subjective_feel`. The phone asks the same about sessions it ran itself. It is asked only there, never on the pill.
+
+- **How long it stays.** Until it is answered, the break ends or the next focus session starts. With no break it stays 5 minutes (`FEEL_PROMPT_IDLE_SEC`, in `timer.rs` and `useLocusStore.ts`).
+- **Never scored.** The answer doesn't change quality, which is measured only. A session without app tracking gets a fixed value for the fifth of its score the answer once had, so new scores stay comparable with saved ones.
+- **Where it shows.** Two Patterns cards: time of day, and app switching when scattered against locked in. They need 10 answers, 3 in each group and a clear difference. `feel_insights` in `insights.rs` and `feelInsights` in the phone's `insights.ts` must stay the same.
+
 ## Saving a thought
 
 The pill turns into a one-line box that saves to Backlog, without opening the popover or touching the timer. It opens from the pencil shown on hover, "Save a thought" in the right-click menu, or `Ctrl+Alt+N`.

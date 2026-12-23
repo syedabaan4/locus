@@ -301,6 +301,8 @@ const guardSentDurations = new Map<string, number>();
 const DISTRACTION_NOTIF_ID = 4060;
 const DISTRACTION_ALERT_COOLDOWN_MS = 30_000;
 const PHONE_DISTRACTION_MIN_SEC = 3;
+/** How long "How did that session feel?" stays when no break follows. */
+const FEEL_PROMPT_IDLE_SEC = 300;
 
 let usageSyncInFlight = false;
 let lastTickAtMs = 0;
@@ -1097,6 +1099,7 @@ function applyRemoteMirror(
     pauseStartMs,
     sessionStartedUtc,
     breakComplete: remote.breakComplete,
+    feelPromptUntilUtc: null,
     segments: [],
     currentSegmentStartUtc: 0,
     currentSegmentType: "active",
@@ -1998,8 +2001,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     lastTickAtMs = nowMs;
     const nowUtc = Math.floor(nowMs / 1000);
 
-    // Expire feel prompt after 12 seconds
-    if (s.feelPromptUntilUtc != null && nowUtc > s.feelPromptUntilUtc) {
+    // During a break the question stays until the break ends
+    if (s.phase === "idle" && s.feelPromptUntilUtc != null && nowUtc > s.feelPromptUntilUtc) {
       set({ feelPromptUntilUtc: null });
     }
 
@@ -2169,6 +2172,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
           phase: "idle",
           prePausePhase: null,
           breakComplete: true,
+          feelPromptUntilUtc: null,
           kind: "focus",
           sessionId: null,
           roundIndex: nextRound,
@@ -2408,7 +2412,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
     const shouldPersist = snapKind === "focus" ? totalWork >= 15 : activeSec >= 5;
-    const finishedId = snapKind === "focus" && totalWork >= 120 ? snapSessionId : null;
+    const finishedId = snapKind === "focus" && totalWork >= FINISH_MIN_SEC ? snapSessionId : null;
 
     set({
       phase: "idle",
@@ -2434,7 +2438,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       remainingSec: idlePlanned,
       overtimeSec: 0,
       lastFinishedSessionId: finishedId,
-      feelPromptUntilUtc: finishedId ? nowUtc + 10 : null,
+      feelPromptUntilUtc: finishedId ? nowUtc + FEEL_PROMPT_IDLE_SEC : null,
       breakComplete: false,
     });
     pushTimerNotification(get(), nowMs);
@@ -2644,7 +2648,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     clearActiveDistractionAlert();
 
     const shouldPersist = totalWork >= 15;
-    const finishedId = snapKind === "focus" && totalWork >= 120 ? snapSessionId : null;
+    const finishedId = snapKind === "focus" && totalWork >= FINISH_MIN_SEC ? snapSessionId : null;
 
     const isLong = s.roundIndex >= s.roundsBeforeLong;
     const breakKind: SessionKind = isLong ? "long_break" : "short_break";
@@ -2677,7 +2681,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       overtimeSec: 0,
       breakComplete: false,
       lastFinishedSessionId: finishedId,
-      feelPromptUntilUtc: finishedId ? nowUtc + 10 : null,
+      feelPromptUntilUtc: finishedId ? nowUtc + FEEL_PROMPT_IDLE_SEC : null,
     });
     persistCheckpointFromState(get(), nowMs);
     pushTimerNotification(get(), nowMs);

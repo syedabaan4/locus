@@ -37,7 +37,6 @@ import { formatClock, formatDuration } from "@/format";
 import { finishSummary } from "@/lib/session-finish";
 import { useSessionFinish } from "@/lib/use-session-finish";
 import { cn } from "@/lib/utils";
-import { useNowSec } from "@/lib/use-now";
 import { locusNative } from "@/native/locusNative";
 import { useShallow } from "zustand/react/shallow";
 import { useLocusStore } from "@/store/useLocusStore";
@@ -190,9 +189,8 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
     : isIdle || !plannedSec
       ? 0
       : Math.min(1, elapsedSec / Math.max(1, plannedSec));
-  const nowUtc = useNowSec(5_000);
   const showFeel =
-    !isBreakDone && feelPromptUntilUtc != null && nowUtc <= feelPromptUntilUtc && lastFinishedSessionId != null;
+    !isFocusSession && !isBreakDone && feelPromptUntilUtc != null && lastFinishedSessionId != null;
 
   const showingSession = isFocusSession && activityScope === "session";
   const shownActivity = showingSession ? sessionActivity : todayActivity;
@@ -552,8 +550,8 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           <View className="flex-row gap-2">
             {(
               [
-                [3, "Flow"],
-                [2, "Steady"],
+                [3, "Locked in"],
+                [2, "Okay"],
                 [1, "Scattered"],
               ] as const
             ).map(([val, label]) => (

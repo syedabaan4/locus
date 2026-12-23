@@ -1,6 +1,6 @@
 use crate::db::queries::{
     classify_window, classify_window_with_url, create_task, delete_session, get_presets,
-    list_app_rules, load_checkpoint, set_session_subjective_feel, upsert_app_rule,
+    list_app_rules, load_checkpoint, upsert_app_rule,
 };
 use crate::db::Database;
 use crate::engine::analytics::{
@@ -151,7 +151,7 @@ fn focus_quality_and_deep_span_calculations_work_with_and_without_tracking() {
         },
     ];
 
-    let tracked = compute_session_stats(Some(1500), 1500, 0, 0, "completed", None, &segs, &acts);
+    let tracked = compute_session_stats(Some(1500), 1500, 0, 0, "completed", &segs, &acts);
     assert!(tracked.breakdown.used_app_tracking);
     assert_eq!(tracked.longest_span_sec, 1300);
     assert_eq!(tracked.deep_sec, 1300);
@@ -160,10 +160,10 @@ fn focus_quality_and_deep_span_calculations_work_with_and_without_tracking() {
 
     // Without app tracking (tracking disabled)
     let untracked =
-        compute_session_stats(Some(1500), 1500, 0, 0, "completed", Some(3), &segs, &[]);
+        compute_session_stats(Some(1500), 1500, 0, 0, "completed", &segs, &[]);
     assert!(!untracked.breakdown.used_app_tracking);
     assert_eq!(untracked.deep_sec, 1500);
-    assert_eq!(untracked.breakdown.score, 100.0);
+    assert_eq!(untracked.breakdown.score, 96.0);
     assert!(DEEP_SPAN_MIN_SEC == 1200);
 }
 
@@ -197,7 +197,6 @@ fn kaplan_meier_and_pattern_analytics_gate_properly_and_compute_metrics() {
     assert_eq!(weekly.days.len(), 7);
     let monthly = get_monthly_analytics(&db, &ym).unwrap();
     assert!(!monthly.days.is_empty());
-    let _ = set_session_subjective_feel;
 }
 
 #[test]
@@ -2407,4 +2406,104 @@ fn focus_runs_cover_the_whole_session_after_pauses_and_a_restart() {
         engine.focus_runs(),
         vec![(t0, Some(t0 + 100)), (t0 + 200, Some(t0 + 300)), (t0 + 400, None)]
     );
+}
+
+#[test]
+fn feel_prompt_lasts_through_the_break() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    let t0 = noon_yesterday();
+    let asks = |e: &TimerEngine, ms: u64, utc: i64| e.snapshot(ms, utc).show_feel_prompt;
+
+    // Under 5 minutes it isn't asked
+    engine.start_focus(&db, None, None, 1_000, t0).unwrap();
+    engine.stop_and_commit(&db, 241_000, t0 + 240, false).unwrap();
+    assert!(!asks(&engine, 241_000, t0 + 240));
+
+    // Through a whole 5-minute break, then gone
+    let t1 = t0 + 1_000;
+    engine.start_focus(&db, None, None, 1_000_000, t1).unwrap();
+    engine.start_break(&db, false, 1_400_000, t1 + 400).unwrap();
+    assert!(asks(&engine, 1_400_000, t1 + 400));
+    let break_sec = engine.planned_sec.unwrap();
+    let almost = break_sec - 1;
+    engine.tick(&db, 1_400_000 + almost as u64 * 1000, t1 + 400 + almost, 0).unwrap();
+    assert!(asks(&engine, 1_400_000 + almost as u64 * 1000, t1 + 400 + almost));
+    engine.tick(&db, 1_400_000 + break_sec as u64 * 1000, t1 + 400 + break_sec, 0).unwrap();
+    assert_eq!(engine.phase, TimerPhase::Idle);
+    assert!(!asks(&engine, 1_400_000 + break_sec as u64 * 1000, t1 + 400 + break_sec));
+
+    // With no break it stays 5 minutes
+    let t2 = t1 + 5_000;
+    engine.start_focus(&db, None, None, 6_000_000, t2).unwrap();
+    engine.stop_and_commit(&db, 6_400_000, t2 + 400, false).unwrap();
+    engine.tick(&db, 6_700_000, t2 + 700, 0).unwrap();
+    assert!(asks(&engine, 6_700_000, t2 + 700));
+    engine.tick(&db, 6_701_000, t2 + 701, 0).unwrap();
+    assert!(!asks(&engine, 6_701_000, t2 + 701));
+
+    // The next focus session clears it
+    engine.start_focus(&db, None, None, 8_000_000, t2 + 2_000).unwrap();
+    engine.stop_and_commit(&db, 8_400_000, t2 + 2_400, false).unwrap();
+    assert!(asks(&engine, 8_400_000, t2 + 2_400));
+    engine.start_focus(&db, None, None, 8_410_000, t2 + 2_410).unwrap();
+    assert!(!asks(&engine, 8_410_000, t2 + 2_410));
+}
+
+#[test]
+fn feel_cards_need_enough_answers_and_a_clear_difference() {
+    let db = Database::open_in_memory().unwrap();
+    let add = |id: &str, hour: i64, feel: i64, switches: i64| {
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO sessions (id, kind, mode, planned_sec, active_sec, outcome, subjective_feel,
+                    quality_score, context_switches, started_at_utc, ended_at_utc, local_date, local_hour,
+                    local_dow, updated_at_utc)
+                 VALUES (?1, 'focus', 'pomodoro', 1800, 1800, 'completed', ?2, 90, ?3, 1000, 2800,
+                    '2026-01-05', ?4, 0, 1000)",
+                rusqlite::params![id, feel, switches, hour],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO activity_events (session_id, app_exe, app_name, classification, started_at_utc, duration_sec)
+                 VALUES (?1, 'code.exe', 'Code', 'focused', 1000, 1800)",
+                [id],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+    };
+    let feel_cards = || {
+        get_pattern_analytics(&db)
+            .unwrap()
+            .insights
+            .into_iter()
+            .filter(|c| c.category == "feel")
+            .collect::<Vec<_>>()
+    };
+
+    for i in 0..5 {
+        add(&format!("am{i}"), 9, if i < 4 { 3 } else { 2 }, 4);
+    }
+    for i in 0..4 {
+        add(&format!("pm{i}"), 15, 1, 14);
+    }
+    assert!(feel_cards().is_empty(), "nine answers are not enough");
+
+    add("pm4", 16, 3, 4);
+    let cards = feel_cards();
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0].title, "Mornings feel better");
+    assert_eq!(cards[0].body, "You felt locked in for 80% of sessions before noon, and 20% after.");
+    assert_eq!(cards[0].metric_badge, "80%");
+    assert_eq!(
+        cards[1].body,
+        "Sessions that felt scattered had 14 app switches every 30 minutes. Locked in ones had 4."
+    );
+
+    // No card without a clear difference
+    db.with_conn(|c| c.execute("UPDATE sessions SET subjective_feel = 2", []).map_err(|e| e.to_string()))
+        .unwrap();
+    assert!(feel_cards().is_empty());
 }

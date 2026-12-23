@@ -609,12 +609,12 @@ export function PopoverApp() {
                 {snapshot?.showFeelPrompt && snapshot.lastFinishedSessionId && !isAway && !isBreakDone && (
                   <Prompt key="feel">
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-sm font-medium">How did that session feel?</p>
+                      <p className="text-sm font-medium">How did that feel?</p>
                       <div className="flex gap-1">
                         {(
                           [
-                            [3, "Flow"],
-                            [2, "Steady"],
+                            [3, "Locked in"],
+                            [2, "Okay"],
                             [1, "Scattered"],
                           ] as const
                         ).map(([val, label]) => (

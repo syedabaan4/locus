@@ -7,6 +7,11 @@ use crate::models::{
 use std::collections::HashMap;
 
 const MIN_SESSIONS_PATTERN: i64 = 10;
+/// Answers to "How did that session feel?" before any card uses them, and in each group compared.
+const MIN_FEEL_ANSWERS: usize = 10;
+const MIN_FEEL_GROUP: usize = 3;
+const FEEL_SCATTERED: i64 = 1;
+const FEEL_LOCKED_IN: i64 = 3;
 
 pub fn get_pattern_analytics(db: &Database) -> Result<PatternAnalytics, String> {
     db.with_conn(|conn| {
@@ -397,6 +402,8 @@ pub fn get_pattern_analytics(db: &Database) -> Result<PatternAnalytics, String> 
                     confidence: "medium".to_string(),
                 });
             }
+
+            insights.extend(feel_insights(conn)?);
         }
 
         Ok(PatternAnalytics {
@@ -419,6 +426,107 @@ pub fn get_pattern_analytics(db: &Database) -> Result<PatternAnalytics, String> 
             insights,
         })
     })
+}
+
+struct FeltSession {
+    feel: i64,
+    hour: i64,
+    work_sec: i64,
+    switches: i64,
+    tracked: bool,
+}
+
+/// Cards from how sessions felt: the time of day, and app switching. Neither shows without a clear
+/// difference. `feelInsights` in the phone's `insights.ts` works the same way.
+fn feel_insights(conn: &rusqlite::Connection) -> Result<Vec<InsightCard>, String> {
+    let mut stmt = conn
+        .prepare(
+            "
+            SELECT subjective_feel, local_hour, active_sec + overtime_sec, context_switches,
+                   EXISTS (SELECT 1 FROM activity_events a WHERE a.session_id = s.id)
+            FROM sessions s
+            WHERE kind = 'focus' AND subjective_feel IS NOT NULL
+            ",
+        )
+        .map_err(|e| e.to_string())?;
+    let felt: Vec<FeltSession> = stmt
+        .query_map([], |r| {
+            Ok(FeltSession {
+                feel: r.get(0)?,
+                hour: r.get(1)?,
+                work_sec: r.get(2)?,
+                switches: r.get(3)?,
+                tracked: r.get(4)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let mut cards = Vec::new();
+    if felt.len() < MIN_FEEL_ANSWERS {
+        return Ok(cards);
+    }
+
+    let (morning, later): (Vec<&FeltSession>, Vec<&FeltSession>) =
+        felt.iter().partition(|s| s.hour < 12);
+    if morning.len() >= MIN_FEEL_GROUP && later.len() >= MIN_FEEL_GROUP {
+        let share = |list: &[&FeltSession]| {
+            list.iter().filter(|s| s.feel == FEEL_LOCKED_IN).count() as f64 / list.len() as f64 * 100.0
+        };
+        let (am, pm) = (share(&morning), share(&later));
+        if (am - pm).abs() >= 15.0 {
+            let (title, body) = if am > pm {
+                (
+                    "Mornings feel better",
+                    format!("You felt locked in for {am:.0}% of sessions before noon, and {pm:.0}% after."),
+                )
+            } else {
+                (
+                    "Later sessions feel better",
+                    format!("You felt locked in for {pm:.0}% of sessions after noon, and {am:.0}% before."),
+                )
+            };
+            cards.push(InsightCard {
+                id: "feel_time".to_string(),
+                category: "feel".to_string(),
+                title: title.to_string(),
+                body,
+                metric_badge: format!("{:.0}%", am.max(pm)),
+                sample_size: felt.len() as i64,
+                confidence: if felt.len() >= 25 { "high" } else { "medium" }.to_string(),
+            });
+        }
+    }
+
+    // Per half hour of focus, so long sessions don't look more scattered
+    let switching = |feel: i64| {
+        let list: Vec<&FeltSession> = felt
+            .iter()
+            .filter(|s| s.feel == feel && s.tracked && s.work_sec > 0)
+            .collect();
+        let work: i64 = list.iter().map(|s| s.work_sec).sum();
+        let switches: i64 = list.iter().map(|s| s.switches).sum();
+        (list.len() >= MIN_FEEL_GROUP).then(|| (switches as f64 * 1800.0 / work as f64, list.len()))
+    };
+    if let (Some((scattered, n1)), Some((locked, n2))) =
+        (switching(FEEL_SCATTERED), switching(FEEL_LOCKED_IN))
+    {
+        if scattered >= locked * 1.5 && scattered - locked >= 2.0 {
+            cards.push(InsightCard {
+                id: "feel_switching".to_string(),
+                category: "feel".to_string(),
+                title: "What scattered looks like".to_string(),
+                body: format!(
+                    "Sessions that felt scattered had {scattered:.0} app switches every 30 minutes. Locked in ones had {locked:.0}."
+                ),
+                metric_badge: format!("{scattered:.0} switches"),
+                sample_size: (n1 + n2) as i64,
+                confidence: "medium".to_string(),
+            });
+        }
+    }
+    Ok(cards)
 }
 
 pub fn find_peak_and_slump_windows(

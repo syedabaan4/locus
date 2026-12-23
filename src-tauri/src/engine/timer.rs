@@ -90,6 +90,9 @@ pub enum TimerSideEffect {
 
 /// Shorter sessions end without a finish on the pill, so it doesn't become noise.
 const FINISH_MIN_SEC: i64 = 300;
+/// How long "How did that session feel?" stays when no break follows. During a break it stays until
+/// the break ends.
+const FEEL_PROMPT_IDLE_SEC: i64 = 300;
 /// How much longer a session must be to count as the day's longest. Rounds of the same preset
 /// differ by a few seconds, which isn't worth pointing out.
 const LONGEST_MARGIN_SEC: i64 = 60;
@@ -850,7 +853,6 @@ impl TimerEngine {
                         overtime_sec,
                         self.pause_count,
                         &outcome,
-                        None,
                         &self.segments,
                         &self.activities,
                     );
@@ -903,14 +905,15 @@ impl TimerEngine {
 
             if self.kind == "focus" && total_work >= FINISH_MIN_SEC {
                 effects.push(TimerSideEffect::SessionFinished(self.session_finish(db, &record)));
-            }
-
-            if self.kind == "focus" && total_work >= 120 {
                 self.last_finished_session_id = Some(sid);
-                self.show_feel_prompt_until_utc = Some(now_utc + 10);
+                self.show_feel_prompt_until_utc = Some(now_utc + FEEL_PROMPT_IDLE_SEC);
             }
         } else {
             let _ = clear_checkpoint(db);
+        }
+
+        if self.kind != "focus" {
+            self.show_feel_prompt_until_utc = None;
         }
 
         if self.kind != "focus" && !skipped {
@@ -1160,7 +1163,7 @@ impl TimerEngine {
         self.idle_sec = (idle_ms / 1000) as i64;
 
         if let Some(until) = self.show_feel_prompt_until_utc {
-            if now_utc > until {
+            if self.phase == TimerPhase::Idle && now_utc > until {
                 self.show_feel_prompt_until_utc = None;
             }
         }
@@ -1389,10 +1392,8 @@ impl TimerEngine {
             0
         };
 
-        let show_feel_prompt = self
-            .show_feel_prompt_until_utc
-            .map(|u| now_utc <= u && self.last_finished_session_id.is_some())
-            .unwrap_or(false);
+        let show_feel_prompt =
+            self.show_feel_prompt_until_utc.is_some() && self.last_finished_session_id.is_some();
 
         TimerSnapshot {
             phase: self.phase,

@@ -25,7 +25,6 @@ pub fn compute_session_stats(
     overtime_sec: i64,
     pause_count: i64,
     outcome: &str,
-    subjective_feel: Option<i64>,
     segments: &[SessionSegmentRecord],
     activities: &[ActivityEventRecord],
 ) -> ComputedSessionStats {
@@ -146,13 +145,9 @@ pub fn compute_session_stats(
             + 0.25 * continuity_score
             + 0.15 * switching_score
     } else {
-        let feel_score = match subjective_feel {
-            Some(3) => 100.0,
-            Some(2) => 80.0,
-            Some(1) => 50.0,
-            _ => 80.0,
-        };
-        0.45 * completion_score + 0.35 * continuity_score + 0.20 * feel_score
+        // The last fifth is fixed, so scores stay comparable with the ones already saved. How the
+        // session felt is never scored; Patterns reports it separately.
+        0.45 * completion_score + 0.35 * continuity_score + 0.20 * 80.0
     };
 
     let score_rounded = (score.clamp(0.0, 100.0) * 10.0).round() / 10.0;
@@ -215,7 +210,7 @@ pub fn get_daily_analytics(
                 "
                 SELECT id, kind, outcome, active_sec, overtime_sec, paused_sec, pause_count,
                        planned_sec, quality_score, deep_sec, longest_span_sec, context_switches,
-                       subjective_feel, started_at_utc, ended_at_utc, source_platform, pickup_count
+                       started_at_utc, ended_at_utc, source_platform, pickup_count
                 FROM sessions
                 WHERE local_date = ?1
                 ORDER BY started_at_utc ASC
@@ -237,7 +232,6 @@ pub fn get_daily_analytics(
             i64,
             i64,
             i64,
-            Option<i64>,
             i64,
             i64,
             Option<String>,
@@ -261,7 +255,6 @@ pub fn get_daily_analytics(
                     row.get(13)?,
                     row.get(14)?,
                     row.get(15)?,
-                    row.get(16)?,
                 ))
             })
             .map_err(|e| e.to_string())?
@@ -293,7 +286,6 @@ pub fn get_daily_analytics(
             s_deep,
             _longest,
             _switches,
-            feel,
             started,
             ended,
             source_platform,
@@ -415,7 +407,6 @@ pub fn get_daily_analytics(
                     *overtime_sec,
                     *pause_count,
                     outcome,
-                    *feel,
                     &segs,
                     &acts,
                 );

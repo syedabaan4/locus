@@ -473,6 +473,8 @@ function patterns(): PatternAnalytics {
       { id: "i2", category: "cadence", title: "Try 40-minute blocks", body: "Your unbroken focus typically holds until around minute 42. A 40 / 8 cadence would end sessions before the drop-off.", metricBadge: "42m cliff", sampleSize: 86, confidence: "medium" },
       { id: "i3", category: "breaks", title: "Breaks pay for themselves", body: "Sessions that follow a real break average 12 quality points more than sessions where you skipped it.", metricBadge: "+12 pts", sampleSize: 19, confidence: "medium" },
       { id: "i4", category: "distraction", title: "YouTube creeps in mid-afternoon", body: "Most of your abandoned sessions this month started a switch to YouTube around 15:00.", metricBadge: "14 switches", sampleSize: 7, confidence: "calibrating" },
+      { id: "i5", category: "feel", title: "Mornings feel better", body: "You felt locked in for 64% of sessions before noon, and 28% after.", metricBadge: "64%", sampleSize: 41, confidence: "high" },
+      { id: "i6", category: "feel", title: "What scattered looks like", body: "Sessions that felt scattered had 14 app switches every 30 minutes. Locked in ones had 4.", metricBadge: "14 switches", sampleSize: 22, confidence: "medium" },
     ],
   };
 }

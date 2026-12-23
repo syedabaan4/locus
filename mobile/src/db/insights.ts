@@ -10,6 +10,11 @@ import type { SessionKind, SessionSummaryRow, WeeklyDayPoint } from "@/types";
 import { getDb } from "./schema";
 
 export const MIN_SESSIONS_PATTERN = 10;
+/** Answers to "How did that session feel?" before any card uses them, and in each group compared. */
+const MIN_FEEL_ANSWERS = 10;
+const MIN_FEEL_GROUP = 3;
+const FEEL_SCATTERED = 1;
+const FEEL_LOCKED_IN = 3;
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -133,6 +138,14 @@ interface PatternSessionRow {
   qualityScore: number | null;
   localHour: number;
   localDow: number;
+}
+
+interface FeltRow {
+  feel: number;
+  hour: number;
+  workSec: number;
+  switches: number;
+  tracked: number;
 }
 
 interface TriggerRow {
@@ -292,11 +305,59 @@ export function computeTriggers(rows: TriggerRow[]): DistractionTrigger[] {
     .map(({ appExe, appName, triggerCount, peakHour }) => ({ appExe, appName, triggerCount, peakHour }));
 }
 
+/** Cards from how sessions felt, worked out like `feel_insights` in the desktop's `insights.rs`. */
+export function feelInsights(felt: FeltRow[]): InsightCard[] {
+  const cards: InsightCard[] = [];
+  if (felt.length < MIN_FEEL_ANSWERS) return cards;
+
+  const morning = felt.filter((s) => s.hour < 12);
+  const later = felt.filter((s) => s.hour >= 12);
+  if (morning.length >= MIN_FEEL_GROUP && later.length >= MIN_FEEL_GROUP) {
+    const share = (list: FeltRow[]) => (list.filter((s) => s.feel === FEEL_LOCKED_IN).length / list.length) * 100;
+    const am = share(morning);
+    const pm = share(later);
+    if (Math.abs(am - pm) >= 15) {
+      cards.push({
+        id: "feel_time",
+        title: am > pm ? "Mornings feel better" : "Later sessions feel better",
+        body:
+          am > pm
+            ? `You felt locked in for ${fixed0(am)}% of sessions before noon, and ${fixed0(pm)}% after.`
+            : `You felt locked in for ${fixed0(pm)}% of sessions after noon, and ${fixed0(am)}% before.`,
+        metric: `${fixed0(Math.max(am, pm))}%`,
+        sampleSize: felt.length,
+        confidence: felt.length >= 25 ? "high" : "medium",
+      });
+    }
+  }
+
+  // Per half hour of focus, so long sessions don't look more scattered
+  const switching = (feel: number) => {
+    const list = felt.filter((s) => s.feel === feel && s.tracked && s.workSec > 0);
+    if (list.length < MIN_FEEL_GROUP) return null;
+    return { rate: (sum(list.map((s) => s.switches)) * 1800) / sum(list.map((s) => s.workSec)), count: list.length };
+  };
+  const scattered = switching(FEEL_SCATTERED);
+  const locked = switching(FEEL_LOCKED_IN);
+  if (scattered && locked && scattered.rate >= locked.rate * 1.5 && scattered.rate - locked.rate >= 2) {
+    cards.push({
+      id: "feel_switching",
+      title: "What scattered looks like",
+      body: `Sessions that felt scattered had ${fixed0(scattered.rate)} app switches every 30 minutes. Locked in ones had ${fixed0(locked.rate)}.`,
+      metric: `${fixed0(scattered.rate)} switches`,
+      sampleSize: scattered.count + locked.count,
+      confidence: "medium",
+    });
+  }
+  return cards;
+}
+
 export function computePatterns(input: {
   sessions: PatternSessionRow[];
   rollups: DayRollup[];
   triggerRows: TriggerRow[];
   breakImpact: BreakImpact;
+  felt: FeltRow[];
 }): Patterns {
   const { sessions, breakImpact } = input;
   const total = sessions.length;
@@ -425,6 +486,7 @@ export function computePatterns(input: {
         confidence: "medium",
       });
     }
+    insights.push(...feelInsights(input.felt));
   }
 
   return {
@@ -606,6 +668,13 @@ export function getPatterns(): Patterns {
        ORDER BY count DESC`,
     ),
     breakImpact: getBreakImpact(),
+    felt: db.getAllSync<FeltRow>(
+      `SELECT subjective_feel AS feel, local_hour AS hour, active_sec + overtime_sec AS workSec,
+              context_switches AS switches,
+              EXISTS (SELECT 1 FROM activity_events a WHERE a.session_id = s.id) AS tracked
+       FROM sessions s
+       WHERE kind = 'focus' AND subjective_feel IS NOT NULL`,
+    ),
   });
 }
 
