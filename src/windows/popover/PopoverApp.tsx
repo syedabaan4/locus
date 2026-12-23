@@ -119,7 +119,7 @@ export function PopoverApp() {
 
   const discardCurrentSession = useCallback(async () => {
     const label = isBreak ? "break" : "focus session";
-    const next = isAway ? await api.resolveAway("discard") : await api.discardSession();
+    const next = await api.discardSession();
     setSnapshot(next);
     void reloadAll();
     const clearPending = () => {
@@ -134,7 +134,7 @@ export function PopoverApp() {
       onDismiss: clearPending,
     });
     discardUndoRef.current = { toastId, active: true };
-  }, [isAway, isBreak, reloadAll, setSnapshot, undoDiscard]);
+  }, [isBreak, reloadAll, setSnapshot, undoDiscard]);
 
   useEffect(() => {
     const unsubs: Array<() => void> = [];
@@ -581,28 +581,16 @@ export function PopoverApp() {
               <AnimatePresence initial={false}>
                 {isAway && (
                   <Prompt key="away">
-                    <div className="space-y-0.5">
-                      <p className="text-sm font-medium">You were away for {formatDuration(snapshot?.awaySec ?? 0)}</p>
-                      <p className="text-xs text-muted-foreground">Resume leaves the away time out.</p>
-                    </div>
-                    <div className="mt-3 grid grid-cols-2 gap-2">
-                      <Button size="sm" onClick={async () => setSnapshot(await api.resolveAway("resume"))}>
-                        Resume
-                      </Button>
-                      <Button size="sm" variant="secondary" onClick={async () => setSnapshot(await api.resolveAway("count_offline"))}>
-                        Count it and resume
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={async () => setSnapshot(await api.resolveAway("keep_pre_lock"))}>
-                        End session
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                        onClick={() => void discardCurrentSession()}
-                      >
-                        Discard
-                      </Button>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-medium tabular">Away for {formatDuration(snapshot?.awaySec ?? 0)}</p>
+                      <div className="flex gap-1.5">
+                        <Button size="sm" onClick={async () => setSnapshot(await api.resolveAway("resume"))}>
+                          Leave it out
+                        </Button>
+                        <Button size="sm" variant="secondary" onClick={async () => setSnapshot(await api.resolveAway("count_offline"))}>
+                          Count it
+                        </Button>
+                      </div>
                     </div>
                   </Prompt>
                 )}

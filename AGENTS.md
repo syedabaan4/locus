@@ -155,6 +155,15 @@ The pill turns into a one-line box that saves to Backlog, without opening the po
 - **Bot.** Its eyes follow the text (`watch` on `ActiveBot`).
 - **Preview.** `__locus.capture()` in the browser console opens it.
 
+## Being away
+
+Focus pauses as Away after the idle threshold, or on unlock or wake after 2 minutes or more. The popover, and the phone for a session here, then ask one thing: "Leave it out" (`resume`) or "Count it" (`count_offline`). Both carry on with the session. Stopping and discarding are the normal buttons afterwards, so don't add them back to the prompt.
+
+- **The time shown** is `away_total_sec`, worked out live, and is exactly what "Count it" adds. The phone counts on from the number it was sent.
+- **Counting** more than the round had left makes the rest overtime (`count_as_focus`), and the next `tick` ends the round.
+- **Leaving out** idle time takes it from overtime first. Someone who left before the round was over gets the rest of the round back.
+- `keep_pre_lock` and `discard` remain in `resolve_away` only for phones that haven't been updated.
+
 ## Sessions led from the phone
 
 The paired phone starts and controls sessions here (`handle_remote_timer_command` in `sync/server.rs`), often with nobody at the computer. `TimerEngine::phone_led` is true from the phone's last command until the next keyboard or mouse input. While it is:

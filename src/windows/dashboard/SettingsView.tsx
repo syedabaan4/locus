@@ -243,7 +243,7 @@ export function SettingsView() {
         <SettingRow title="Gentle overtime" description="When time is up, chime softly and keep counting instead of interrupting you.">
           <Switch checked={settings.gentleOvertime} onCheckedChange={(v) => void update({ gentleOvertime: v })} aria-label="Gentle overtime" />
         </SettingRow>
-        <SettingRow title="Idle detection" description="Ask what to do with the time after you've been away from the keyboard.">
+        <SettingRow title="Idle detection" description="Pause when you're away from the keyboard, and ask whether to count it.">
           <Select value={String(settings.idleThresholdSec)} onValueChange={(v) => void update({ idleThresholdSec: Number(v) })}>
             <SelectTrigger className="w-40" aria-label="Idle detection threshold">
               <SelectValue />

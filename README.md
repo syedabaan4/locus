@@ -22,7 +22,7 @@ The Android app keeps you in the session when you're away from the keyboard. Pai
 
 - Top-edge notch or floating pill that stays out of the way, with an optional progress bar during sessions, independent pill and notch size sliders, and drag positioning along the top edge.
 - Built-in Pomodoro cadences (25/5, 50/10, 90/20), custom cadences with adjustable round counts, and an open-ended Flow mode.
-- Gentle overtime chimes softly and keeps counting past zero. Idle and sleep detection prompt you to keep, trim, or discard time spent away from the keyboard.
+- Gentle overtime chimes softly and keeps counting past zero. Idle and sleep detection pause the timer and ask whether time away from the keyboard counts.
 - Full-screen detection automatically hides or dims the pill when a game or video goes full screen.
 - The drop-down panel holds Today, Tasks, and Insights tabs, supports task deadlines with custom-spaced reminders, and uses undoable deletes (`Ctrl+Z`).
 - The analytics window breaks down Daily, Weekly, Monthly, and Patterns views, tracks foreground app distractions with custom rules, and exports to JSON or CSV.

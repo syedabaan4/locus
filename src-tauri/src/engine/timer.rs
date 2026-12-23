@@ -117,7 +117,6 @@ pub struct TimerEngine {
     pub run_start_utc: i64,
     pub pause_start_utc: Option<i64>,
     pub away_start_utc: Option<i64>,
-    pub away_sec: i64,
     pub idle_pending_trim_sec: i64,
     pub session_started_utc: i64,
     pub segments: Vec<SessionSegmentRecord>,
@@ -173,7 +172,6 @@ impl TimerEngine {
             run_start_utc: 0,
             pause_start_utc: None,
             away_start_utc: None,
-            away_sec: 0,
             idle_pending_trim_sec: 0,
             session_started_utc: 0,
             segments: Vec::new(),
@@ -521,7 +519,6 @@ impl TimerEngine {
         self.accumulated_paused_sec = 0;
         self.pause_count = 0;
         self.idle_trimmed_sec = 0;
-        self.away_sec = 0;
         self.away_start_utc = None;
         self.idle_pending_trim_sec = 0;
         self.pause_start_utc = None;
@@ -577,7 +574,6 @@ impl TimerEngine {
         self.accumulated_paused_sec = 0;
         self.pause_count = 0;
         self.idle_trimmed_sec = 0;
-        self.away_sec = 0;
         self.away_start_utc = None;
         self.idle_pending_trim_sec = 0;
         self.pause_start_utc = None;
@@ -676,7 +672,6 @@ impl TimerEngine {
             if let Some(away_start) = self.away_start_utc {
                 let away = (now_utc - away_start).max(0);
                 if away >= 120 && self.kind == "focus" {
-                    self.away_sec = away;
                     self.phase = TimerPhase::AwayPrompt;
                     return vec![TimerSideEffect::PhaseChanged(self.phase)];
                 } else {
@@ -691,67 +686,98 @@ impl TimerEngine {
     pub fn resolve_away(
         &mut self,
         db: &Database,
-        action: &str, // "keep_pre_lock" | "resume" | "count_offline"
+        action: &str, // "resume" | "count_offline"; older phones also send "keep_pre_lock" and "discard"
         now_unbiased_ms: u64,
         now_utc: i64,
     ) -> Result<Vec<TimerSideEffect>, String> {
         if self.phase != TimerPhase::AwayPrompt {
             return Ok(Vec::new());
         }
-        if action == "discard" {
-            return Ok(self.discard_session(db, now_unbiased_ms, now_utc));
-        }
-        let away = self.away_sec.max(0);
-        let trim = self.idle_pending_trim_sec.max(0);
-        self.away_start_utc = None;
-        self.away_sec = 0;
-        self.idle_pending_trim_sec = 0;
-
         match action {
+            "discard" => Ok(self.discard_session(db, now_unbiased_ms, now_utc)),
             "keep_pre_lock" => {
-                if trim > 0 {
-                    let trimmed = trim.min(self.accumulated_active_sec);
-                    self.accumulated_active_sec -= trimmed;
-                    self.idle_trimmed_sec += trimmed;
-                }
+                self.leave_out_idle();
                 self.phase = TimerPhase::Paused;
                 let res = self.stop_and_commit(db, now_unbiased_ms, now_utc, false);
                 self.session_overrides.clear();
                 res
             }
             "count_offline" => {
-                if let Some(p_start) = self.pause_start_utc.take() {
-                    let offline_sec = (now_utc - p_start).max(if trim > 0 { 0 } else { away });
-                    if offline_sec > 0 {
-                        self.accumulated_active_sec += offline_sec;
-                        self.segments.push(SessionSegmentRecord {
-                            id: None,
-                            session_id: self.session_id.clone().unwrap_or_default(),
-                            task_id: self.active_task_id.clone(),
-                            segment_type: "active".to_string(),
-                            started_at_utc: p_start,
-                            ended_at_utc: now_utc,
-                            duration_sec: offline_sec,
-                        });
-                    }
+                self.idle_pending_trim_sec = 0;
+                self.away_start_utc = None;
+                let target = self.pre_pause_phase.take().unwrap_or(TimerPhase::RunningFocus);
+                if let Some(start) = self.pause_start_utc.take() {
+                    self.count_as_focus(start, now_utc, target);
                 }
-                self.phase = self.pre_pause_phase.take().unwrap_or(TimerPhase::RunningFocus);
+                self.phase = target;
                 self.run_start_unbiased_ms = now_unbiased_ms;
                 self.run_start_utc = now_utc;
                 self.current_segment_start_utc = now_utc;
-                self.current_segment_type = "active".to_string();
+                self.current_segment_type = if target == TimerPhase::OvertimeFocus {
+                    "overtime".to_string()
+                } else {
+                    "active".to_string()
+                };
                 self.persist_checkpoint(db, now_unbiased_ms);
                 Ok(vec![TimerSideEffect::PhaseChanged(self.phase)])
             }
             _ => {
                 // "resume"
-                if trim > 0 {
-                    let trimmed = trim.min(self.accumulated_active_sec);
-                    self.accumulated_active_sec -= trimmed;
-                    self.idle_trimmed_sec += trimmed;
-                }
+                self.leave_out_idle();
                 self.phase = TimerPhase::Paused;
                 Ok(self.resume(db, now_unbiased_ms, now_utc))
+            }
+        }
+    }
+
+    /// How long the user has been away: the idle time before the pause, and everything since.
+    /// Counting the away time adds exactly this.
+    pub fn away_total_sec(&self, now_utc: i64) -> i64 {
+        if self.phase != TimerPhase::AwayPrompt {
+            return 0;
+        }
+        let since_pause = self.pause_start_utc.map_or(0, |p| (now_utc - p).max(0));
+        self.idle_pending_trim_sec.max(0) + since_pause
+    }
+
+    /// Takes out the idle time that was recorded before the away prompt came up, overtime first. If
+    /// the user left before the round was over, the round picks up where they left.
+    fn leave_out_idle(&mut self) {
+        let trim = std::mem::take(&mut self.idle_pending_trim_sec).max(0);
+        let from_overtime = trim.min(self.accumulated_overtime_sec);
+        let from_active = (trim - from_overtime).min(self.accumulated_active_sec);
+        self.accumulated_overtime_sec -= from_overtime;
+        self.accumulated_active_sec -= from_active;
+        self.idle_trimmed_sec += from_overtime + from_active;
+        if from_active > 0 && self.pre_pause_phase == Some(TimerPhase::OvertimeFocus) {
+            self.pre_pause_phase = Some(TimerPhase::RunningFocus);
+        }
+    }
+
+    /// Adds `start..end` as focus. What doesn't fit in the round is overtime; `tick` then ends the
+    /// round as usual.
+    fn count_as_focus(&mut self, start: i64, end: i64, phase: TimerPhase) {
+        let total = (end - start).max(0);
+        let active = match (phase, self.planned_sec) {
+            (TimerPhase::OvertimeFocus, _) => 0,
+            (_, Some(planned)) => total.min((planned - self.accumulated_active_sec).max(0)),
+            (_, None) => total,
+        };
+        self.accumulated_active_sec += active;
+        self.accumulated_overtime_sec += total - active;
+        for (segment_type, from, to) in
+            [("active", start, start + active), ("overtime", start + active, start + total)]
+        {
+            if to > from {
+                self.segments.push(SessionSegmentRecord {
+                    id: None,
+                    session_id: self.session_id.clone().unwrap_or_default(),
+                    task_id: self.active_task_id.clone(),
+                    segment_type: segment_type.to_string(),
+                    started_at_utc: from,
+                    ended_at_utc: to,
+                    duration_sec: to - from,
+                });
             }
         }
     }
@@ -1004,7 +1030,7 @@ impl TimerEngine {
         let original_phase = self.phase;
         let original_pre_pause = self.pre_pause_phase;
         let original_away_start = self.away_start_utc;
-        let original_away_sec = self.away_sec;
+        let original_away_sec = self.away_total_sec(now_utc);
         let original_idle_trim = self.idle_pending_trim_sec;
 
         self.flush_run_to_accumulated(now_unbiased_ms);
@@ -1014,7 +1040,10 @@ impl TimerEngine {
                 self.accumulated_paused_sec += (now_utc - p_start).max(0);
             }
         }
-        self.close_current_segment(now_utc);
+        // Undo asks about the away time again, so it isn't settled as paused here
+        if original_phase != TimerPhase::AwayPrompt {
+            self.close_current_segment(now_utc);
+        }
 
         if let Some(sid) = self.session_id.take() {
             self.last_discarded = Some(DiscardedSession {
@@ -1057,7 +1086,6 @@ impl TimerEngine {
         self.idle_trimmed_sec = 0;
         self.pause_start_utc = None;
         self.away_start_utc = None;
-        self.away_sec = 0;
         self.idle_pending_trim_sec = 0;
         self.current_activity = None;
         self.show_feel_prompt_until_utc = None;
@@ -1107,10 +1135,10 @@ impl TimerEngine {
                 self.phase = TimerPhase::AwayPrompt;
                 self.pre_pause_phase = d.pre_pause_phase;
                 self.away_start_utc = d.away_start_utc;
-                self.away_sec = d.away_sec;
                 self.idle_pending_trim_sec = d.idle_pending_trim_sec;
-                self.pause_start_utc = Some(now_utc);
-                self.current_segment_start_utc = now_utc;
+                let paused_at = now_utc - (d.away_sec - d.idle_pending_trim_sec).max(0);
+                self.pause_start_utc = Some(paused_at);
+                self.current_segment_start_utc = paused_at;
                 self.current_segment_type = "paused".to_string();
                 self.current_segment_task_id = None;
             }
@@ -1119,7 +1147,6 @@ impl TimerEngine {
                 self.pre_pause_phase = d.pre_pause_phase;
                 self.pause_start_utc = Some(now_utc);
                 self.away_start_utc = None;
-                self.away_sec = 0;
                 self.idle_pending_trim_sec = 0;
                 self.current_segment_start_utc = now_utc;
                 self.current_segment_type = "paused".to_string();
@@ -1130,7 +1157,6 @@ impl TimerEngine {
                 self.pre_pause_phase = None;
                 self.pause_start_utc = None;
                 self.away_start_utc = None;
-                self.away_sec = 0;
                 self.idle_pending_trim_sec = 0;
                 self.run_start_unbiased_ms = now_unbiased_ms;
                 self.run_start_utc = now_utc;
@@ -1179,13 +1205,14 @@ impl TimerEngine {
             self.close_current_activity(now_unbiased_ms, now_utc);
         }
 
+        // The computer may have been idle since before this stretch of focus began
+        let run_sec = self.focus_runs().last().map_or(0, |(start, _)| (now_utc - start).max(0));
+        let idle = self.idle_sec.min(run_sec);
         if self.settings.idle_threshold_sec > 0
             && !phone_led
-            && self.idle_sec >= self.settings.idle_threshold_sec
+            && idle >= self.settings.idle_threshold_sec
             && matches!(self.phase, TimerPhase::RunningFocus | TimerPhase::OvertimeFocus)
         {
-            let idle = self.idle_sec;
-            self.away_sec = idle;
             self.idle_pending_trim_sec = idle;
             self.pause(db, now_unbiased_ms, now_utc);
             self.phase = TimerPhase::AwayPrompt;
@@ -1414,7 +1441,7 @@ impl TimerEngine {
             paused_sec,
             pause_count: self.pause_count,
             break_at_local,
-            away_sec: self.away_sec,
+            away_sec: self.away_total_sec(now_utc),
             idle_sec: self.idle_sec,
             fullscreen_dimmed: self.fullscreen_dimmed,
             fullscreen_hidden: self.fullscreen_hidden,

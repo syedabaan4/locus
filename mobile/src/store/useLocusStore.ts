@@ -197,7 +197,7 @@ interface LocusState {
   setPhoneDistractionGuard: (enabled: boolean) => void;
   setStayConnected: (enabled: boolean) => void;
   detachMirroredTimer: () => void;
-  resolveRemoteAway: (action: "keep_pre_lock" | "resume" | "count_offline" | "discard") => void;
+  resolveRemoteAway: (action: "resume" | "count_offline") => void;
 
   // Timer actions
   startFocus: (presetId?: string | null, taskId?: string | null) => void;
@@ -798,7 +798,7 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
   const activeTask = s.tasks.find((t) => t.id === s.activeTaskId);
   const taskSuffix = activeTask ? ` · ${activeTask.title}` : "";
   const isMirrored = s.companion.kind === "mirroring";
-  const awaySec = s.companion.kind === "mirroring" ? s.companion.awaySec : null;
+  const awaySinceMs = s.companion.kind === "mirroring" ? s.companion.awaySinceMs : null;
   const ownerPrefix =
     s.companion.kind === "mirroring"
       ? `${s.companion.ownerName?.trim() || (s.companion.ownerPlatform === "windows" ? "Computer" : "Phone")} · `
@@ -870,13 +870,13 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
       showStop: true,
       monitorUsage: false,
     };
-  } else if (awaySec != null) {
+  } else if (awaySinceMs != null) {
     payload = {
       active: true,
-      title: `${ownerPrefix}Away · ${formatClock(awaySec).text}`,
-      subtitle: "Open Locus to decide whether it counts",
-      chronometerBaseMs: null,
-      countDown: true,
+      title: `${ownerPrefix}Away`,
+      subtitle: "Open Locus to choose whether it counts",
+      chronometerBaseMs: awaySinceMs,
+      countDown: false,
       showPause: false,
       showResume: false,
       showStartBreak: false,
@@ -904,7 +904,7 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
 
   const cycle = timerCycle(s, elapsedSec);
   payload.cycle = cycle;
-  if (s.phase === "paused") payload.chipText = awaySec != null ? "Away" : "Paused";
+  if (s.phase === "paused") payload.chipText = awaySinceMs != null ? "Away" : "Paused";
 
   // Whole seconds make the base wander by up to a second, which isn't worth a new notification
   const baseMs = payload.chronometerBaseMs;
@@ -913,7 +913,7 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
       ? Math.abs(baseMs - lastNotifBaseMs) < 3000
       : baseMs === lastNotifBaseMs;
   const cycleKey = cycle ? `${cycle.current}:${cycle.segments.map((seg) => seg.sec).join(",")}` : "";
-  const key = `${payload.active}|${payload.monitorUsage ? 1 : 0}|${isMirrored}|${awaySec != null}|${s.phase}|${payload.title}|${payload.subtitle}|${payload.countDown}|${cycleKey}`;
+  const key = `${payload.active}|${payload.monitorUsage ? 1 : 0}|${isMirrored}|${awaySinceMs != null}|${s.phase}|${payload.title}|${payload.subtitle}|${payload.countDown}|${cycleKey}`;
   if (!force && sameClock && key === lastNotifKey) return;
   lastNotifKey = key;
   lastNotifBaseMs = baseMs;
@@ -1078,7 +1078,7 @@ function applyRemoteMirror(
       ownerPlatform: remote.ownerPlatform,
       link: prev.syncStatus.connected ? "connected" : "grace",
       disconnectedSinceMs: prev.syncStatus.connected ? null : nowMs,
-      awaySec: remote.phase === "awayPrompt" ? Math.max(0, remote.awaySec) : null,
+      awaySinceMs: remote.phase === "awayPrompt" ? nowMs - Math.max(0, remote.awaySec) * 1000 : null,
       lastRemotePhase: remote.phase,
     },
     phase: mappedPhase,
@@ -2294,7 +2294,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
   pauseTimer: () => {
     const s = get();
     if (s.companion.kind === "mirroring") {
-      if (s.companion.awaySec != null) return;
+      if (s.companion.awaySinceMs != null) return;
       sendRemoteCommand(get, { command: "pause" });
       return;
     }
@@ -2331,7 +2331,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
   resumeTimer: () => {
     const s = get();
     if (s.companion.kind === "mirroring") {
-      if (s.companion.awaySec != null) return;
+      if (s.companion.awaySinceMs != null) return;
       sendRemoteCommand(get, { command: "resume" });
       return;
     }
@@ -2362,7 +2362,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
   togglePause: () => {
     const s = get();
     if (s.companion.kind === "mirroring") {
-      if (s.companion.awaySec != null) return;
+      if (s.companion.awaySinceMs != null) return;
       if (s.phase !== "idle") {
         sendRemoteCommand(get, { command: "toggle_pause" });
         return;

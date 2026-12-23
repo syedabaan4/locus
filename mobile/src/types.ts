@@ -220,7 +220,8 @@ export type CompanionState =
       ownerPlatform: SyncPlatform;
       link: "connected" | "grace" | "lost";
       disconnectedSinceMs: number | null;
-      awaySec: number | null;
+      /** When the user left the computer, on this phone's clock. Null unless it's waiting for an answer. */
+      awaySinceMs: number | null;
       lastRemotePhase: SyncTimerPhase | null;
     };
 

@@ -35,7 +35,7 @@ export const api = {
   startBreakNow: () => invoke<TimerSnapshot>("start_break_now"),
   skipBreak: () => invoke<TimerSnapshot>("skip_break"),
   dismissBreakComplete: () => invoke<TimerSnapshot>("dismiss_break_complete"),
-  resolveAway: (action: "keep_pre_lock" | "resume" | "count_offline" | "discard") =>
+  resolveAway: (action: "resume" | "count_offline") =>
     invoke<TimerSnapshot>("resolve_away", { action }),
   selectPreset: (presetId: string) => invoke<TimerSnapshot>("select_preset", { presetId }),
   setRounds: (rounds: number) => invoke<TimerSnapshot>("set_rounds", { rounds }),

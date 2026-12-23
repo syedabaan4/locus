@@ -621,7 +621,12 @@ mockIPC(
             lastFinishedSessionId: null,
           };
         } else {
-          snapshot = a.action === "resume" ? { ...snapshot, phase: "runningFocus", awaySec: 0 } : { ...snapshot, phase: "idle", awaySec: 0 };
+          const counted = a.action === "count_offline" ? snapshot.awaySec : 0;
+          const elapsedSec = snapshot.elapsedSec + counted;
+          const over = snapshot.plannedSec === null ? 0 : elapsedSec - snapshot.plannedSec;
+          snapshot = over > 0
+            ? { ...snapshot, phase: "overtimeFocus", elapsedSec: over, remainingSec: 0, overtimeSec: over, awaySec: 0 }
+            : { ...snapshot, phase: "runningFocus", elapsedSec, remainingSec: snapshot.plannedSec === null ? null : -over, awaySec: 0 };
         }
         push();
         void emit("locus:sessions-changed", null);

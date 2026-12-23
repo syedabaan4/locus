@@ -1818,7 +1818,7 @@ fn build_local_live_state(
         pause_start_utc_ms: guard.pause_start_utc.map(|s| s * 1000),
         session_started_utc: guard.session_started_utc,
         focus_runs: guard.focus_runs(),
-        away_sec: guard.away_sec,
+        away_sec: guard.away_total_sec(now_ms / 1000),
         break_complete: guard.phase == TimerPhase::Idle && guard.break_complete,
         host_idle_sec: guard.idle_sec,
         detached: false,

@@ -36,6 +36,7 @@ import { BUILTIN_PRESET_IDS } from "@/db/queries";
 import { formatClock, formatDuration } from "@/format";
 import { finishSummary } from "@/lib/session-finish";
 import { useSessionFinish } from "@/lib/use-session-finish";
+import { useNowSec } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { locusNative } from "@/native/locusNative";
 import { useShallow } from "zustand/react/shallow";
@@ -148,7 +149,9 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
   const remoteOwnerName = companion.kind === "mirroring" ? companion.ownerName : null;
   const ownerLabel = remoteOwnerName?.trim() || pairedDevice?.name || "your computer";
   const isMirrorLost = companion.kind === "mirroring" && companion.link === "lost";
-  const remoteAwaySec = companion.kind === "mirroring" ? companion.awaySec : null;
+  const awaySinceMs = companion.kind === "mirroring" ? companion.awaySinceMs : null;
+  const nowSec = useNowSec(5_000);
+  const remoteAwaySec = awaySinceMs != null ? Math.max(0, nowSec - Math.floor(awaySinceMs / 1000)) : null;
   const isAway = remoteAwaySec != null;
   const isStartingDesktop = companion.kind === "none" && companion.startingDesktopAtMs != null;
   const compactControls = isOvertime || (isBreak && !isPaused);
@@ -496,24 +499,15 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           exiting={FadeOut.duration(140)}
           className="mb-4 gap-3 rounded-xl border border-border bg-card p-3.5"
         >
-          <View className="gap-0.5">
-            <Text className="text-sm font-medium tabular-nums">
-              Away from {ownerLabel} for {formatDuration(remoteAwaySec)}
-            </Text>
-            <Text className="text-xs text-muted-foreground">Resume leaves the away time out.</Text>
-          </View>
-          <View className="flex-row flex-wrap gap-2">
-            <Button size="sm" variant="default" className="basis-[48%] grow" onPress={() => resolveRemoteAway("resume")}>
-              <Text>Resume</Text>
+          <Text className="text-sm font-medium tabular-nums">
+            Away from {ownerLabel} for {formatDuration(remoteAwaySec)}
+          </Text>
+          <View className="flex-row gap-2">
+            <Button size="sm" className="flex-1" onPress={() => resolveRemoteAway("resume")}>
+              <Text>Leave it out</Text>
             </Button>
-            <Button size="sm" variant="secondary" className="basis-[48%] grow" onPress={() => resolveRemoteAway("count_offline")}>
-              <Text>Count it and resume</Text>
-            </Button>
-            <Button size="sm" variant="ghost" className="basis-[48%] grow" onPress={() => resolveRemoteAway("keep_pre_lock")}>
-              <Text>End session</Text>
-            </Button>
-            <Button size="sm" variant="ghost" className="basis-[48%] grow" onPress={() => resolveRemoteAway("discard")}>
-              <Text className="text-destructive">Discard</Text>
+            <Button size="sm" variant="secondary" className="flex-1" onPress={() => resolveRemoteAway("count_offline")}>
+              <Text>Count it</Text>
             </Button>
           </View>
         </Animated.View>

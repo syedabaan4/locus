@@ -2507,3 +2507,103 @@ fn feel_cards_need_enough_answers_and_a_clear_difference() {
         .unwrap();
     assert!(feel_cards().is_empty());
 }
+
+/// 15 minutes of focus on a 25-minute round, then the user walks off for `away_min`.
+fn walk_off(db: &Database, away_min: i64) -> (TimerEngine, u64, i64) {
+    let mut engine = TimerEngine::new(db).unwrap();
+    engine.settings.idle_threshold_sec = 300;
+    engine.settings.gentle_overtime = true;
+    let t0 = noon_yesterday();
+    engine.start_focus(db, Some("preset_25_5".into()), None, 0, t0).unwrap();
+    engine.tick(db, 1_200_000, t0 + 1_200, 300_000).unwrap();
+    assert_eq!(engine.phase, TimerPhase::AwayPrompt);
+    let back = 900 + away_min * 60;
+    (engine, back as u64 * 1000, t0 + back)
+}
+
+#[test]
+fn away_time_keeps_growing_until_answered() {
+    let db = Database::open_in_memory().unwrap();
+    let (mut engine, ms, now) = walk_off(&db, 40);
+    assert_eq!(engine.snapshot(ms, now).away_sec, 2_400);
+
+    // Undoing a discard asks again, with the same time
+    engine.discard_session(&db, ms, now);
+    engine.restore_discarded_session(&db, ms, now + 3);
+    assert_eq!(engine.phase, TimerPhase::AwayPrompt);
+    assert_eq!(engine.snapshot(ms, now + 3).away_sec, 2_400);
+
+    engine.resolve_away(&db, "resume", ms, now + 3).unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningFocus);
+    let snap = engine.snapshot(ms, now + 3);
+    assert_eq!((snap.elapsed_sec, snap.away_sec), (900, 0), "only the time before leaving");
+}
+
+#[test]
+fn counted_away_time_past_the_round_becomes_overtime() {
+    // 10 minutes were left and 40 passed: the round is done, with 30 minutes of overtime
+    let db = Database::open_in_memory().unwrap();
+    let (mut engine, ms, now) = walk_off(&db, 40);
+    engine.resolve_away(&db, "count_offline", ms, now).unwrap();
+    let fx = engine.tick(&db, ms, now, 0).unwrap();
+    assert!(fx.contains(&TimerSideEffect::Chime("focus_done".to_string())));
+    assert_eq!(engine.phase, TimerPhase::OvertimeFocus);
+    assert_eq!(engine.accumulated_active_sec, 1_500);
+    assert_eq!(engine.snapshot(ms, now).overtime_sec, 1_800);
+    engine.stop_and_commit(&db, ms, now, false).unwrap();
+    let today = crate::db::queries::local_date_parts(now).0;
+    let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
+    assert_eq!(daily.total_focus_sec, 3_300);
+
+    // Without overtime the break starts, and nothing is lost
+    let db = Database::open_in_memory().unwrap();
+    let (mut engine, ms, now) = walk_off(&db, 40);
+    engine.settings.gentle_overtime = false;
+    engine.resolve_away(&db, "count_offline", ms, now).unwrap();
+    engine.tick(&db, ms, now, 0).unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningBreak);
+    let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
+    assert_eq!(daily.total_focus_sec, 3_300);
+
+    // Time that fits just carries on
+    let db = Database::open_in_memory().unwrap();
+    let (mut engine, ms, now) = walk_off(&db, 6);
+    engine.resolve_away(&db, "count_offline", ms, now).unwrap();
+    engine.tick(&db, ms, now, 0).unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningFocus);
+    assert_eq!(engine.snapshot(ms, now).elapsed_sec, 1_260);
+}
+
+#[test]
+fn leaving_out_away_time_reaches_back_into_the_round() {
+    // Left at 22 minutes; the round ended at 25 and the prompt came at 27
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    engine.settings.idle_threshold_sec = 300;
+    engine.settings.gentle_overtime = true;
+    let t0 = noon_yesterday();
+    engine.start_focus(&db, Some("preset_25_5".into()), None, 0, t0).unwrap();
+    engine.tick(&db, 1_500_000, t0 + 1_500, 180_000).unwrap();
+    assert_eq!(engine.phase, TimerPhase::OvertimeFocus);
+    engine.tick(&db, 1_620_000, t0 + 1_620, 300_000).unwrap();
+    assert_eq!(engine.phase, TimerPhase::AwayPrompt);
+    engine.resolve_away(&db, "resume", 2_000_000, t0 + 2_000).unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningFocus);
+    let snap = engine.snapshot(2_000_000, t0 + 2_000);
+    assert_eq!((snap.elapsed_sec, snap.remaining_sec, snap.overtime_sec), (1_320, Some(180), 0));
+}
+
+#[test]
+fn idle_time_from_before_the_session_is_not_away_time() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    engine.settings.idle_threshold_sec = 300;
+    let t0 = noon_yesterday();
+    engine.start_focus(&db, None, None, 0, t0).unwrap();
+    // Already idle for 20 minutes when it started
+    engine.tick(&db, 60_000, t0 + 60, 1_260_000).unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningFocus);
+    engine.tick(&db, 300_000, t0 + 300, 1_500_000).unwrap();
+    assert_eq!(engine.phase, TimerPhase::AwayPrompt);
+    assert_eq!(engine.snapshot(300_000, t0 + 300).away_sec, 300);
+}
