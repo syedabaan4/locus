@@ -12,7 +12,7 @@
 
 Locus runs as a small notch or pill at the top of your screen, with a drop-down panel for timer controls and tasks plus a separate window for session analytics. All data lives locally in SQLite with no accounts or telemetry. The desktop app is built with Tauri 2, Rust, and React 19.
 
-The Android app works on its own as a phone focus timer, or pairs with your computer over local Wi-Fi: it shows the computer's timer, keeps tasks and sessions in sync, and can count distracting phone apps against focus on the computer. It's built with Expo and React Native in [`mobile/`](mobile/).
+The Android app keeps you in the session when you're away from the keyboard. Paired with your computer over local Wi-Fi, it shows and controls the same timer, keeps tasks and sessions in sync, and can count distracting phone apps against your focus. Without a computer nearby, it runs the timer itself. It's built with Expo and React Native in [`mobile/`](mobile/).
 
 <p align="center">
   <img src="docs/demo.gif" width="1000" alt="Locus demo: the top-edge notch expands on hover, starts a focus session, turns red on a distracting app, counts into overtime, takes a break, opens the drop-down panel with Today, Tasks and Insights tabs, then the analytics window with Daily, Weekly, Patterns and Settings views" />

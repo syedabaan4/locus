@@ -29,9 +29,21 @@ Run lint and typecheck before declaring any task done.
 - Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
 - Docs: https://docs.expo.dev/router/introduction.md
 
+## What this app is for
+
+**The computer is where you focus. The phone keeps you in the session when you're not at the keyboard.** It's a companion, not a copy of the desktop app. Its jobs, in order:
+
+1. **See and control the session**: glance at the timer, pause, stop or start a break, mostly from the notification.
+2. **Catch things**: save a thought, plan tasks away from the desk.
+3. **Not be the distraction**: count distracting phone apps against focus on the computer. Only a phone app can do this.
+
+Looking back at the data matters too: the phone keeps the desktop's deeper analysis, not just a summary. It also has to work without a computer, for focus elsewhere, but as the fallback.
+
+Ask of any new feature: does it help away from the keyboard? If not, it belongs on the desktop. There is one session across both devices (see One session below).
+
 ## Locus specifics
 
-Locus mobile mirrors the desktop app in the repo root (see `../AGENTS.md` for its UI conventions: colour only for meaning, no glows, gradients, pulsing dots or decorative icons, sentence-case copy). Unlike the desktop note, mobile supports system, dark, and light themes (dark by default).
+The look follows the desktop app in the repo root (see `../AGENTS.md` for its UI conventions: colour only for meaning, no glows, gradients, pulsing dots or decorative icons, sentence-case copy). Unlike the desktop note, mobile supports system, dark, and light themes (dark by default).
 
 - **UI stack.** [React Native Reusables](https://reactnativereusables.com) (the shadcn port, built on `@rn-primitives`) styled with [Uniwind](https://uniwind.dev) (Tailwind v4). Add components from the Uniwind registry, `https://reactnativereusables.com/r/uniwind/<name>.json`, then move them into `src/components/ui/` and fix imports to `@/`.
 - **Tokens & themes.** `global.css` defines the dark and light oklch tokens under `@layer theme { :root { @variant dark { ... } @variant light { ... } } }` (`focus`, `break`, `overtime`, `distract`, …) — both variants must define the exact same variable set for Uniwind. `src/theme.ts` provides `DARK_COLORS`, `LIGHT_COLORS`, `useThemeColors()`, and `useResolvedTheme()` for props that cannot take a `className` (placeholder colours, SVG fills, native UI). Keep the two in step.
@@ -39,6 +51,16 @@ Locus mobile mirrors the desktop app in the repo root (see `../AGENTS.md` for it
 - **Routes.** `src/app/_layout.tsx` (startup, theme, toaster) and `src/app/(tabs)/` (Focus, Tasks, Insights, Settings)., plus `src/app/app-rules.tsx` pushed from Settings. Screens live in `src/screens/`.
 - **Saving a thought.** The pencil in the Focus header opens `ThoughtSheet`, the phone's version of the desktop pill's box. It saves to Backlog, never touches the timer, and keeps unfinished text when closed. Dates in the text are deliberately not parsed.
 - **Session finish.** When a focus session of 5 minutes or more ends, the task row on Focus gives way to one line such as "52m focused  44m deep" for 6 seconds. The rules and wording live in `src/lib/session-finish.ts` and match the desktop's `session_finish` (`timer.rs`) and `finishSummary`; change them together. The 6 seconds only run while the screen is in view, since rounds often end with the phone locked. Sessions mirrored from the computer don't show one.
+- **Staying connected.** With a paired computer, Locus keeps running in the background ("Stay connected in background", on by default, this phone only). `FocusTimerService` is the one foreground service: it shows the timer, or else a quiet "Connected to …" notice. Things to know:
+  - The connection lives in JS (`src/sync/client.ts`), and React Native pauses JS timers without a screen. So `FocusTimerService` decides when to check (Wi-Fi changes, screen on, every minute, or backing off to 5 minutes while the computer is away) and `BackgroundConnection.kt` runs the `KeepConnected` task in `src/background.ts`. Never rely on `setTimeout` or `setInterval` for background work outside that task.
+  - `index.ts` is the entry point so the task is registered even when no screen opens, as after a phone restart. The task calls the store's `init()` itself.
+  - Android refuses to start a foreground service from the background. Send commands through `FocusTimerService.deliver`, which hands them to the running service.
+  - Don't switch to React Native's `HeadlessJsTaskService`: it holds a wake lock for as long as it lives.
+- **One session.** Start on the phone runs on the computer when it's connected (`startOnComputer`), and on the phone otherwise (`startFocusHere`). Both are in `useLocusStore.ts`. Don't bring back separate timers or a screen that asks which one to keep.
+  - No answer within 3 seconds, or a lost connection, starts it on the phone, counted from when Start was pressed.
+  - A session started on the phone less than 15 seconds before the computer connects moves over. After that it stays on the phone until it ends.
+  - If both are running, the computer's focus wins and the phone's time is saved (`handOverToComputer`). A computer that's paused, away or on a break doesn't interrupt the phone; it shows up once the phone's session ends.
+  - A start passes the phone's cycle and round, so the next round keeps its number.
 - **Sync wording.** `src/sync/copy.ts` holds the phone's sync status lines and turns raw sync errors into plain ones. The phone calls the PC "your computer" (or its name), and the synced setting is "Count phone distractions". The desktop Sync settings and popover use the same words, so change both together.
 - **Fonts.** Geist and Geist Mono are embedded by the `expo-font` plugin (families `Geist` and `GeistMono`, so `fontWeight` works). Changing them needs a native rebuild.
 - **Gotchas.**

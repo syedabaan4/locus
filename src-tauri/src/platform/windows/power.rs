@@ -5,6 +5,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
 };
+use windows::Win32::System::Power::{SetThreadExecutionState, ES_SYSTEM_REQUIRED};
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -38,6 +39,14 @@ pub fn unbiased_now_ms() -> u64 {
         } else {
             GetTickCount() as u64
         }
+    }
+}
+
+/// Restarts Windows' countdown to sleep. The screen can still turn off. Call it repeatedly for as
+/// long as the computer should stay awake.
+pub fn keep_awake() {
+    unsafe {
+        SetThreadExecutionState(ES_SYSTEM_REQUIRED);
     }
 }
 

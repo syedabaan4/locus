@@ -85,8 +85,6 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
     reclassifyApp,
     updateSettings,
     companion,
-    resolveTimerConflict,
-    startFocusOnDesktop,
     detachMirroredTimer,
     resolveRemoteAway,
     syncNow,
@@ -94,7 +92,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
     phoneDistractionGuard,
     setPhoneDistractionGuard,
   } = useLocusStore(
-    useShallow((s) => ({ presets: s.presets, tasks: s.tasks, settings: s.settings, phase: s.phase, kind: s.kind, presetId: s.presetId, roundIndex: s.roundIndex, roundsBeforeLong: s.roundsBeforeLong, activeTaskId: s.activeTaskId, plannedSec: s.plannedSec, elapsedSec: s.elapsedSec, remainingSec: s.remainingSec, overtimeSec: s.overtimeSec, todayFocusSecCached: s.todayFocusSecCached, lastFinishedSessionId: s.lastFinishedSessionId, feelPromptUntilUtc: s.feelPromptUntilUtc, breakComplete: s.breakComplete, todayActivity: s.todayActivity, sessionActivity: s.sessionActivity, startFocus: s.startFocus, togglePause: s.togglePause, stopTimer: s.stopTimer, discardSession: s.discardSession, startBreakNow: s.startBreakNow, skipBreak: s.skipBreak, dismissBreakComplete: s.dismissBreakComplete, selectPreset: s.selectPreset, setRounds: s.setRounds, setActiveTask: s.setActiveTask, submitFeel: s.submitFeel, saveCustomPreset: s.saveCustomPreset, removeCustomPreset: s.removeCustomPreset, reclassifyApp: s.reclassifyApp, updateSettings: s.updateSettings, companion: s.companion, resolveTimerConflict: s.resolveTimerConflict, startFocusOnDesktop: s.startFocusOnDesktop, detachMirroredTimer: s.detachMirroredTimer, resolveRemoteAway: s.resolveRemoteAway, syncNow: s.syncNow, syncStatus: s.syncStatus, phoneDistractionGuard: s.phoneDistractionGuard, setPhoneDistractionGuard: s.setPhoneDistractionGuard })),
+    useShallow((s) => ({ presets: s.presets, tasks: s.tasks, settings: s.settings, phase: s.phase, kind: s.kind, presetId: s.presetId, roundIndex: s.roundIndex, roundsBeforeLong: s.roundsBeforeLong, activeTaskId: s.activeTaskId, plannedSec: s.plannedSec, elapsedSec: s.elapsedSec, remainingSec: s.remainingSec, overtimeSec: s.overtimeSec, todayFocusSecCached: s.todayFocusSecCached, lastFinishedSessionId: s.lastFinishedSessionId, feelPromptUntilUtc: s.feelPromptUntilUtc, breakComplete: s.breakComplete, todayActivity: s.todayActivity, sessionActivity: s.sessionActivity, startFocus: s.startFocus, togglePause: s.togglePause, stopTimer: s.stopTimer, discardSession: s.discardSession, startBreakNow: s.startBreakNow, skipBreak: s.skipBreak, dismissBreakComplete: s.dismissBreakComplete, selectPreset: s.selectPreset, setRounds: s.setRounds, setActiveTask: s.setActiveTask, submitFeel: s.submitFeel, saveCustomPreset: s.saveCustomPreset, removeCustomPreset: s.removeCustomPreset, reclassifyApp: s.reclassifyApp, updateSettings: s.updateSettings, companion: s.companion, detachMirroredTimer: s.detachMirroredTimer, resolveRemoteAway: s.resolveRemoteAway, syncNow: s.syncNow, syncStatus: s.syncStatus, phoneDistractionGuard: s.phoneDistractionGuard, setPhoneDistractionGuard: s.setPhoneDistractionGuard })),
   );
   const { width } = useWindowDimensions();
 
@@ -151,7 +149,6 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
   const isMirrorLost = companion.kind === "mirroring" && companion.link === "lost";
   const remoteAwaySec = companion.kind === "mirroring" ? companion.awaySec : null;
   const isAway = remoteAwaySec != null;
-  const timerConflict = companion.kind === "conflict" ? companion.conflict : null;
   const isStartingDesktop = companion.kind === "none" && companion.startingDesktopAtMs != null;
   const compactControls = isOvertime || (isBreak && !isPaused);
 
@@ -295,9 +292,9 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
             className={cn("flex-row items-center", compactControls ? "gap-1.5" : "gap-2")}
           >
             {isAway ? null : isIdle ? (
-              <Button size="lg" className="rounded-full px-5" disabled={isMirrorLost} onPress={() => startFocus()}>
+              <Button size="lg" className="rounded-full px-5" disabled={isMirrorLost || isStartingDesktop} onPress={() => startFocus()}>
                 <Icon as={Play} className="size-4" fill="currentColor" />
-                <Text>Start focus</Text>
+                <Text>{isStartingDesktop ? "Starting…" : "Start focus"}</Text>
               </Button>
             ) : (
               <>
@@ -442,7 +439,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           )}
         </View>
 
-        {isMirrored && !isMirrorLost && !isAway && !timerConflict && (
+        {isMirrored && !isMirrorLost && !isAway && (
           <View className="mt-2 gap-1">
             <View className="flex-row items-center justify-between gap-2">
               <Text className="min-w-0 flex-1 text-xs text-muted-foreground" numberOfLines={1}>
@@ -483,51 +480,15 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           </View>
         )}
 
-        {isIdle && !isBreakDone && !isMirrored && !timerConflict && syncStatus.connected && pairedDevice && (
-          <View className="mt-2 flex-row items-center justify-between gap-2">
-            <Text className="min-w-0 flex-1 text-xs text-muted-foreground" numberOfLines={1}>
-              Connected to {pairedDevice.name}
-            </Text>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="-mr-2 h-7 px-2.5"
-              disabled={isStartingDesktop}
-              onPress={startFocusOnDesktop}
-            >
-              <Text className="text-xs">{isStartingDesktop ? "Starting…" : "Start on computer"}</Text>
-            </Button>
-          </View>
+        {isIdle && !isBreakDone && !isMirrored && syncStatus.connected && pairedDevice && (
+          <Text className="mt-2 text-xs text-muted-foreground" numberOfLines={1}>
+            Starts on {pairedDevice.name}
+          </Text>
         )}
       </View>
 
-      {/* Timer conflict */}
-      {timerConflict && (
-        <Animated.View
-          entering={FadeIn.duration(200)}
-          exiting={FadeOut.duration(140)}
-          className="mb-4 gap-3 rounded-xl border border-border bg-card p-3.5"
-        >
-          <View className="gap-0.5">
-            <Text className="text-sm font-medium">{timerConflict.desktopOwnerName} is also running a timer</Text>
-            <Text className="text-xs text-muted-foreground tabular-nums">
-              {timerConflict.desktopOwnerName} {formatDuration(timerConflict.desktopElapsedSec)} · This phone {formatDuration(timerConflict.phoneElapsedSec)}
-            </Text>
-            <Text className="text-xs text-muted-foreground">Switching saves this phone&apos;s session and shows the computer&apos;s timer.</Text>
-          </View>
-          <View className="flex-row flex-wrap gap-2">
-            <Button size="sm" variant="default" onPress={() => resolveTimerConflict("switch_to_desktop")}>
-              <Text>Switch to computer</Text>
-            </Button>
-            <Button size="sm" variant="secondary" onPress={() => resolveTimerConflict("run_separately")}>
-              <Text>Keep both</Text>
-            </Button>
-          </View>
-        </Animated.View>
-      )}
-
       {/* Remote away prompt */}
-      {isMirrored && remoteAwaySec != null && !timerConflict && (
+      {isMirrored && remoteAwaySec != null && (
         <Animated.View
           entering={FadeIn.duration(200)}
           exiting={FadeOut.duration(140)}
@@ -557,7 +518,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
       )}
 
       {/* Mirror disconnected */}
-      {isMirrored && isMirrorLost && !timerConflict && !isAway && (
+      {isMirrored && isMirrorLost && !isAway && (
         <Animated.View
           entering={FadeIn.duration(200)}
           exiting={FadeOut.duration(140)}
@@ -602,7 +563,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
             <Button size="sm" variant="ghost" disabled={isMirrorLost} onPress={dismissBreakComplete}>
               <Text className="text-muted-foreground">Dismiss</Text>
             </Button>
-            <Button size="sm" disabled={isMirrorLost} onPress={() => startFocus()}>
+            <Button size="sm" disabled={isMirrorLost || isStartingDesktop} onPress={() => startFocus()}>
               <Text>{preset?.mode === "pomodoro" && roundIndex > 1 ? `Round ${roundIndex}` : "Start"}</Text>
             </Button>
           </View>

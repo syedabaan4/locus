@@ -475,12 +475,17 @@ pub fn run() {
                             match ev {
                                 power::PowerEvent::Suspended | power::PowerEvent::SessionLocked => {
                                     let fx = if let Ok(mut g) = power_state.timer.lock() {
-                                        g.on_power_suspend_or_lock(&power_state.db, now_u, now_utc)
+                                        if matches!(ev, power::PowerEvent::SessionLocked) {
+                                            g.on_lock(&power_state.db, now_u, now_utc)
+                                        } else {
+                                            g.on_power_suspend_or_lock(&power_state.db, now_u, now_utc)
+                                        }
                                     } else {
                                         Vec::new()
                                     };
                                     power_state.handle_side_effects(&power_app, fx);
                                     power_state.emit_snapshot(&power_app);
+                                    power_state.sync.broadcast_local_timer_state(false);
                                 }
                                 power::PowerEvent::Resumed | power::PowerEvent::SessionUnlocked => {
                                     let fx = if let Ok(mut g) = power_state.timer.lock() {
@@ -494,6 +499,7 @@ pub fn run() {
                                     };
                                     power_state.handle_side_effects(&power_app, fx);
                                     power_state.emit_snapshot(&power_app);
+                                    power_state.sync.broadcast_local_timer_state(false);
                                     sync_overlays(&power_app, &power_state);
                                 }
                                 power::PowerEvent::DisplayChanged => {
@@ -760,11 +766,7 @@ pub fn run() {
                         }
 
                         #[cfg(target_os = "windows")]
-                        let idle_ms = if tick_count % 5 == 0 {
-                            power::idle_time_ms()
-                        } else {
-                            0
-                        };
+                        let idle_ms = power::idle_time_ms();
                         #[cfg(not(target_os = "windows"))]
                         let idle_ms = 0;
 
@@ -807,7 +809,7 @@ pub fn run() {
                             .sync
                             .check_sync_housekeeping_tick(chrono::Utc::now().timestamp_millis());
 
-                        let (fx, should_emit, emit_activity, phase_changed, session_committed) =
+                        let (fx, should_emit, emit_activity, phase_changed, session_committed, keep_awake) =
                             if let Ok(mut guard) = tick_state.timer.lock() {
                                 let prev_phase = guard.phase;
                                 let fx = guard
@@ -830,10 +832,23 @@ pub fn run() {
                                         guard.phase,
                                         TimerPhase::RunningFocus | TimerPhase::OvertimeFocus
                                     );
-                                (fx, active, act_ping, phase_changed, session_committed)
+                                // Nobody is typing, but the phone's session runs here.
+                                let keep_awake = guard.phone_led(now_utc)
+                                    && matches!(
+                                        guard.phase,
+                                        TimerPhase::RunningFocus
+                                            | TimerPhase::OvertimeFocus
+                                            | TimerPhase::RunningBreak
+                                    );
+                                (fx, active, act_ping, phase_changed, session_committed, keep_awake)
                             } else {
-                                (Vec::new(), false, false, false, false)
+                                (Vec::new(), false, false, false, false, false)
                             };
+
+                        #[cfg(target_os = "windows")]
+                        if keep_awake {
+                            power::keep_awake();
+                        }
 
                         let had_fx = !fx.is_empty();
                         if had_fx {

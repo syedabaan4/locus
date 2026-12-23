@@ -2033,6 +2033,7 @@ fn remote_start_focus_command_deserializes_with_preset_task_and_rounds() {
             task_id,
             rounds,
             away_action,
+            ..
         } => (command, preset_id, task_id, rounds, away_action),
         other => panic!("Expected TimerCommand, got {other:?}"),
     };
@@ -2054,6 +2055,65 @@ fn remote_start_focus_command_deserializes_with_preset_task_and_rounds() {
     assert_eq!(engine.preset.id, "preset_50_10");
     assert_eq!(engine.active_task_id.as_deref(), Some(task.id.as_str()));
     assert_eq!(engine.preset.rounds_before_long, 6);
+}
+
+#[test]
+fn phone_led_session_ignores_an_idle_computer_until_someone_uses_it() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    engine.settings.idle_threshold_sec = 300;
+    engine.settings.app_tracking_enabled = true;
+    let t0 = chrono::Utc::now().timestamp() - 3600;
+
+    // The computer has been idle for 20 minutes when the phone starts a session on it.
+    engine.phone_control_utc = Some(t0);
+    engine.start_focus(&db, None, None, 1_000, t0).unwrap();
+    engine.tick(&db, 2_000, t0 + 1, 1_201_000).unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningFocus);
+    assert!(!engine.on_foreground_change("game.exe", "Left open", 2_000, t0 + 1));
+    assert!(engine.on_lock(&db, 2_000, t0 + 1).is_empty(), "the screen locked by itself");
+    engine.tick(&db, 601_000, t0 + 600, 1_800_000).unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningFocus);
+    assert!(engine.activities.is_empty());
+
+    // Back at the computer: tracking, idling and locking work as usual again.
+    engine.tick(&db, 611_000, t0 + 610, 0).unwrap();
+    assert!(engine.on_foreground_change("code.exe", "Work", 611_000, t0 + 610));
+    engine.tick(&db, 921_000, t0 + 920, 310_000).unwrap();
+    assert_eq!(engine.phase, TimerPhase::AwayPrompt);
+
+    // Resuming from the phone doesn't bring the Away prompt straight back.
+    engine.phone_control_utc = Some(t0 + 930);
+    engine.resolve_away(&db, "resume", 931_000, t0 + 930).unwrap();
+    engine.tick(&db, 932_000, t0 + 931, 321_000).unwrap();
+    assert_eq!(engine.phase, TimerPhase::RunningFocus);
+}
+
+#[test]
+fn phone_cycle_continues_here_with_its_round() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    let t0 = chrono::Utc::now().timestamp();
+
+    engine
+        .continue_phone_cycle(&db, Some("preset_50_10"), "phone_cycle".into(), 3)
+        .unwrap();
+    engine
+        .start_focus(&db, Some("preset_50_10".into()), None, 1_000, t0)
+        .unwrap();
+    assert_eq!(engine.cycle_group_id.as_deref(), Some("phone_cycle"));
+    assert_eq!(engine.round_index, 3);
+
+    // Never changes a session that is already running.
+    engine
+        .continue_phone_cycle(&db, Some("preset_25_5"), "other".into(), 1)
+        .unwrap();
+    assert_eq!(engine.preset.id, "preset_50_10");
+    assert_eq!(engine.round_index, 3);
+
+    // Older phones send neither field.
+    let old = r#"{"type":"timer_command","command":"pause","presetId":null,"taskId":null,"rounds":null,"awayAction":null}"#;
+    assert!(serde_json::from_str::<crate::sync::protocol::SyncMessage>(old).is_ok());
 }
 
 #[test]

@@ -40,6 +40,14 @@ const RECONNECT_BACKOFF_MS = [2000, 5000, 15_000, 30_000] as const;
 const WIFI_POLL_MS = 10_000;
 const DELTA_SYNC_SAFETY_TIMEOUT_MS = 15_000;
 const MAX_OFFLINE_QUEUE = 50;
+/** The computer sends something every 15 s, so silence for longer is worth a check. */
+const BACKGROUND_QUIET_MS = 25_000;
+const PROBE_TIMEOUT_MS = 4000;
+
+async function waitUntil(done: () => boolean, timeoutMs: number): Promise<void> {
+  const endMs = Date.now() + timeoutMs;
+  while (!done() && Date.now() < endMs) await new Promise((r) => setTimeout(r, 100));
+}
 
 export interface SyncClientHandlers {
   onStatusChanged?: (status: SyncStatus) => void;
@@ -600,6 +608,30 @@ export class LocusSyncClient {
   async startAutoReconnect(): Promise<void> {
     this.autoReconnectEnabled = true;
     await this.connectNow();
+  }
+
+  /**
+   * Run by the background task (`src/background.ts`), because timers here pause without a screen.
+   * Checks that the connection still works and reconnects if not, then lets the first sync finish.
+   */
+  async keepConnected(networkChanged: boolean): Promise<void> {
+    await this.ensureIdentity();
+    this.pairedDevice = getPrimaryPairedDevice();
+    if (!this.pairedDevice) return;
+    this.autoReconnectEnabled = true;
+
+    if (this.isConnected()) {
+      if (!networkChanged && Date.now() - this.lastActivityAtMs < BACKGROUND_QUIET_MS) return;
+      const askedAtMs = Date.now();
+      await this.enqueueEncryptedSend({ type: "ping", tsMs: askedAtMs }, false);
+      await waitUntil(() => this.lastActivityAtMs >= askedAtMs || !this.isConnected(), PROBE_TIMEOUT_MS);
+      if (this.isConnected() && this.lastActivityAtMs >= askedAtMs) return;
+      if (this.isConnected()) this.handleSocketClosed("Sync connection timed out");
+    }
+
+    this.clearReconnectTimer();
+    await this.connectNow();
+    await waitUntil(() => !this.isSyncing(), PROBE_TIMEOUT_MS);
   }
 
   async connectNow(): Promise<void> {

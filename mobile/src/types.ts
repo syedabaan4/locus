@@ -211,6 +211,7 @@ export interface AndroidPermissionsStatus {
   usageAccess: boolean;
   notifications: boolean;
   exactAlarms: boolean;
+  batteryExempt: boolean;
 }
 
 export interface DeadlineDraft {
@@ -227,18 +228,11 @@ export interface DeadlineDraft {
 export type SyncPlatform = "windows" | "android";
 export type SyncTimerPhase = TimerPhase | "awayPrompt";
 
-export type MobileConflictResolution = "switch_to_desktop" | "run_separately";
-
 export type CompanionState =
   | {
       kind: "none";
-      detachedKey: string | null;
+      /** When Start was pressed, while waiting for the computer to answer. */
       startingDesktopAtMs: number | null;
-    }
-  | {
-      kind: "conflict";
-      remote: LiveTimerSyncState;
-      conflict: TimerConflictInfo;
     }
   | {
       kind: "mirroring";
@@ -249,20 +243,6 @@ export type CompanionState =
       awaySec: number | null;
       lastRemotePhase: SyncTimerPhase | null;
     };
-
-export interface TimerConflictInfo {
-  desktopSessionId: string;
-  desktopOwnerName: string;
-  desktopLabel: string;
-  desktopElapsedSec: number;
-  desktopTaskTitle: string | null;
-  desktopPhase: string;
-  phoneSessionId: string;
-  phoneLabel: string;
-  phoneElapsedSec: number;
-  phoneTaskTitle: string | null;
-  phonePhase: string;
-}
 
 export interface PairedDeviceInfo {
   deviceId: string;

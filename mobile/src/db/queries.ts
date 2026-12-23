@@ -1773,6 +1773,19 @@ export function setSyncDeviceName(name: string): string {
   return clean;
 }
 
+/** Whether to keep the computer's connection open in the background. This phone only, so not synced. */
+export function getStayConnected(): boolean {
+  const row = getDb().getFirstSync<{ value: string }>("SELECT value FROM sync_meta WHERE key = 'stay_connected'");
+  return row?.value !== "0";
+}
+
+export function setStayConnected(enabled: boolean): void {
+  getDb().runSync(
+    "INSERT INTO sync_meta (key, value) VALUES ('stay_connected', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    [enabled ? "1" : "0"],
+  );
+}
+
 export function getPhoneDistractionGuard(): boolean {
   const fromSetting = getDb().getFirstSync<{ value: string }>(
     "SELECT value FROM settings WHERE key = 'phone_distraction_guard'",

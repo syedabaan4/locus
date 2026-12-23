@@ -92,6 +92,8 @@ interface LocusNativeSpec {
   openUsageAccessSettings(): Promise<void>;
   openExactAlarmSettings(): Promise<void>;
   updateTimerNotification(payloadJson: string): Promise<void>;
+  setBackgroundConnection(enabled: boolean, connected: boolean, title: string): Promise<void>;
+  requestBatteryExemption(): Promise<void>;
   notifyAlert(payloadJson: string): Promise<void>;
   cancelNotification(notifId: number): Promise<void>;
   queryUsageIntervals(startMs: number, endMs: number, cachedPackagesJson: string): Promise<string>;
@@ -167,12 +169,12 @@ export const locusNative = {
   hasInstalledAppsApi: Boolean(nativeMod && typeof nativeMod.listInstalledApps === "function"),
 
   async getPermissions(): Promise<AndroidPermissionsStatus> {
-    if (!nativeMod) return { usageAccess: false, notifications: true, exactAlarms: true };
+    if (!nativeMod) return { usageAccess: false, notifications: true, exactAlarms: true, batteryExempt: true };
     return nativeMod.getPermissions();
   },
 
   async requestNotificationPermission(): Promise<AndroidPermissionsStatus> {
-    if (!nativeMod) return { usageAccess: false, notifications: true, exactAlarms: true };
+    if (!nativeMod) return { usageAccess: false, notifications: true, exactAlarms: true, batteryExempt: true };
     return nativeMod.requestNotificationPermission();
   },
 
@@ -189,6 +191,18 @@ export const locusNative = {
   async updateTimerNotification(payload: TimerNotificationPayload): Promise<void> {
     if (!nativeMod) return;
     await nativeMod.updateTimerNotification(JSON.stringify(payload));
+  },
+
+  /** Keeps the app running for the paired computer while no screen is open. `title` is the notification's text. */
+  async setBackgroundConnection(enabled: boolean, connected: boolean, title: string): Promise<void> {
+    if (!nativeMod || typeof nativeMod.setBackgroundConnection !== "function") return;
+    await nativeMod.setBackgroundConnection(enabled, connected, title);
+  },
+
+  /** Opens Android's own dialog for running without battery limits. */
+  async requestBatteryExemption(): Promise<void> {
+    if (!nativeMod || typeof nativeMod.requestBatteryExemption !== "function") return;
+    await nativeMod.requestBatteryExemption();
   },
 
   async notifyAlert(payload: {

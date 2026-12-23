@@ -133,6 +133,8 @@ pub struct TimerEngine {
     pub session_overrides: HashMap<(String, String), String>,
     pub last_discarded: Option<DiscardedSession>,
     pub break_complete: bool,
+    /// When the paired phone last controlled the timer. See [`TimerEngine::phone_led`].
+    pub phone_control_utc: Option<i64>,
 }
 
 impl TimerEngine {
@@ -185,6 +187,7 @@ impl TimerEngine {
             session_overrides: HashMap::new(),
             last_discarded: None,
             break_complete: false,
+            phone_control_utc: None,
         };
 
         engine.restore_from_checkpoint(db, chrono::Utc::now().timestamp());
@@ -249,6 +252,38 @@ impl TimerEngine {
         let today = Local::now().format("%Y-%m-%d").to_string();
         self.today_date_cached = today.clone();
         self.today_focus_sec_cached = get_today_focus_sec(db, &today).unwrap_or(0);
+    }
+
+    /// The phone controlled the timer and nobody has touched the computer since. The user is
+    /// focusing somewhere else, so an idle computer doesn't mean they're away, and whatever window
+    /// was left open isn't what they're doing.
+    pub fn phone_led(&self, now_utc: i64) -> bool {
+        self.phone_control_utc
+            .is_some_and(|t| now_utc - self.idle_sec <= t + 2)
+    }
+
+    /// Picks up a cycle the phone started on its own, so its next round here keeps its number.
+    pub fn continue_phone_cycle(
+        &mut self,
+        db: &Database,
+        preset_id: Option<&str>,
+        cycle_group_id: String,
+        round_index: i64,
+    ) -> Result<(), String> {
+        if self.phase != TimerPhase::Idle {
+            return Ok(());
+        }
+        if let Some(pid) = preset_id {
+            self.select_preset(db, pid)?;
+        }
+        if self.preset.mode == "pomodoro" {
+            if self.cycle_group_id.as_deref() != Some(cycle_group_id.as_str()) {
+                self.session_overrides.clear();
+            }
+            self.cycle_group_id = Some(cycle_group_id);
+            self.round_index = round_index.clamp(1, MAX_ROUNDS);
+        }
+        Ok(())
     }
 
     pub fn select_preset(&mut self, db: &Database, preset_id: &str) -> Result<(), String> {
@@ -580,6 +615,7 @@ impl TimerEngine {
         if self.phase != TimerPhase::Paused {
             return Vec::new();
         }
+        self.away_start_utc = None;
         if let Some(p_start) = self.pause_start_utc.take() {
             self.accumulated_paused_sec += (now_utc - p_start).max(0);
         }
@@ -602,6 +638,14 @@ impl TimerEngine {
         };
         self.persist_checkpoint(db, now_unbiased_ms);
         vec![TimerSideEffect::PhaseChanged(self.phase)]
+    }
+
+    pub fn on_lock(&mut self, db: &Database, now_unbiased_ms: u64, now_utc: i64) -> Vec<TimerSideEffect> {
+        // The screen locked by itself while the user is focusing with the phone.
+        if self.phone_led(now_utc) {
+            return Vec::new();
+        }
+        self.on_power_suspend_or_lock(db, now_unbiased_ms, now_utc)
     }
 
     pub fn on_power_suspend_or_lock(&mut self, db: &Database, now_unbiased_ms: u64, now_utc: i64) -> Vec<TimerSideEffect> {
@@ -1114,7 +1158,13 @@ impl TimerEngine {
             self.refresh_today_cache(db);
         }
 
+        let phone_led = self.phone_led(now_utc);
+        if phone_led {
+            self.close_current_activity(now_unbiased_ms, now_utc);
+        }
+
         if self.settings.idle_threshold_sec > 0
+            && !phone_led
             && self.idle_sec >= self.settings.idle_threshold_sec
             && matches!(self.phase, TimerPhase::RunningFocus | TimerPhase::OvertimeFocus)
         {
@@ -1211,7 +1261,7 @@ impl TimerEngine {
         now_unbiased_ms: u64,
         now_utc: i64,
     ) -> bool {
-        if !self.settings.app_tracking_enabled {
+        if !self.settings.app_tracking_enabled || self.phone_led(now_utc) {
             return false;
         }
         if !matches!(

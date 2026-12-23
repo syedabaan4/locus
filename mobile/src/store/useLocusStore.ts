@@ -30,16 +30,17 @@ import {
   saveSettings,
   setDefaultAppClassification,
   setPhoneDistractionGuard as dbSetPhoneDistractionGuard,
+  getStayConnected,
+  setStayConnected as dbSetStayConnected,
   setSessionSubjectiveFeel,
   setTaskDeadline as dbSetTaskDeadline,
   snoozeTaskReminder as dbSnoozeTaskReminder,
   summarizeActivities,
   updateTask as dbUpdateTask,
 } from "../db/queries";
-import { formatClock, generateId, localDateStr } from "../format";
+import { formatDuration, formatClock, generateId, localDateStr } from "../format";
 import { locusNative, type TimerNotificationPayload } from "../native/locusNative";
 import { locusSyncClient } from "../sync/client";
-import { buildDesktopConflictInfo } from "../sync/conflict";
 import {
   DEFAULT_SETTINGS,
   type ActivityEventRecord,
@@ -50,7 +51,6 @@ import {
   type CompanionState,
   type DeadlineDraft,
   type LiveTimerSyncState,
-  type MobileConflictResolution,
   type PairedDeviceInfo,
   type Preset,
   type SessionFinish,
@@ -167,6 +167,7 @@ interface LocusState {
   syncStatus: SyncStatus;
   companion: CompanionState;
   phoneDistractionGuard: boolean;
+  stayConnected: boolean;
 
   // Lifecycle & actions
   init: () => void;
@@ -176,7 +177,7 @@ interface LocusState {
   refreshActivity: () => void;
   syncUsageFromOs: () => Promise<ActivityEventRecord[]>;
 
-  // Sync & conflict actions
+  // Sync actions
   pairWithQr: (rawQr: string) => Promise<void>;
   pairWithManualCode: (host: string, port: number, code: string) => Promise<void>;
   unpairDevice: () => Promise<PairedDeviceInfo | null>;
@@ -184,8 +185,7 @@ interface LocusState {
   syncNow: () => Promise<void>;
   updateSyncManualHost: (host: string, port: number) => Promise<void>;
   setPhoneDistractionGuard: (enabled: boolean) => void;
-  resolveTimerConflict: (resolution: MobileConflictResolution) => void;
-  startFocusOnDesktop: () => void;
+  setStayConnected: (enabled: boolean) => void;
   detachMirroredTimer: () => void;
   resolveRemoteAway: (action: "keep_pre_lock" | "resume" | "count_offline" | "discard") => void;
 
@@ -254,53 +254,19 @@ type StoreGet = () => LocusState;
 
 const IDLE_COMPANION: CompanionState = {
   kind: "none",
-  detachedKey: null,
   startingDesktopAtMs: null,
 };
 
-function desktopSessionKey(remote: LiveTimerSyncState): string {
-  if (remote.sessionId) return `s:${remote.sessionId}`;
-  if (remote.breakComplete) {
-    return `bc:${remote.cycleGroupId ?? ""}:${remote.roundIndex}:${remote.presetId}`;
-  }
-  return "idle";
-}
+/** The computer's latest timer state, or null while it isn't connected. */
+let lastRemote: LiveTimerSyncState | null = null;
+/** What Start asked for, so this phone can run it if the computer doesn't answer. */
+let pendingStart: { presetId?: string | null; taskId?: string | null } | null = null;
+/** The phone session last offered to the computer, so each is only offered once. */
+let offeredSessionId: string | null = null;
 
-function companionSessionKey(s: LocusState): string | null {
-  if (s.sessionId) return `s:${s.sessionId}`;
-  if (s.breakComplete) {
-    return `bc:${s.cycleGroupId ?? ""}:${s.roundIndex}:${s.presetId}`;
-  }
-  return null;
-}
-
-function buildConflictSnapshot(
-  s: LocusState,
-  remote: LiveTimerSyncState,
-  nowMs: number,
-) {
-  const { activeSec, overtimeSec } = computeDisplayCounters(s, nowMs);
-  const preset = s.presets.find((p) => p.id === s.presetId) ?? s.presets[0];
-  const task = s.activeTaskId ? s.tasks.find((t) => t.id === s.activeTaskId) : null;
-  const label =
-    s.kind === "focus"
-      ? (preset?.name ?? "Focus")
-      : s.kind === "long_break"
-        ? "Long Break"
-        : "Break";
-  return buildDesktopConflictInfo(
-    {
-      sessionId: s.sessionId,
-      phase: s.phase,
-      elapsedSec: activeSec + overtimeSec,
-      taskTitle: task?.title ?? null,
-      label,
-    },
-    remote,
-    nowMs,
-    locusSyncClient.getClockOffsetMs(),
-  );
-}
+const COMPUTER_START_TIMEOUT_MS = 3000;
+/** A session this new hasn't recorded anything worth keeping, so it can still move. */
+const MOVE_TO_COMPUTER_MS = 15_000;
 
 function sendRemoteCommand(
   get: StoreGet,
@@ -841,10 +807,23 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
   void locusNative.updateTimerNotification(payload);
 }
 
+let lastConnectionKey: string | null = null;
+
+/** Tells the native side whether to keep running for the paired computer, and what to show meanwhile. */
+function updateBackgroundConnection(s: LocusState): void {
+  const { paired, pairedDevice, connected } = s.syncStatus;
+  const enabled = paired && s.stayConnected;
+  const name = pairedDevice?.name.trim() || "your computer";
+  const title = connected ? `Connected to ${name}` : `Waiting for ${name}`;
+  const key = `${enabled}|${title}`;
+  if (key === lastConnectionKey) return;
+  lastConnectionKey = key;
+  void locusNative.setBackgroundConnection(enabled, connected, title);
+}
+
 function clearMirrorToIdle(
   set: StoreSet,
   get: StoreGet,
-  detachedKey: string | null = null,
 ): void {
   const cur = get();
   const preset =
@@ -857,7 +836,7 @@ function clearMirrorToIdle(
   lastPhoneFgSent = null;
   clearActiveDistractionAlert({ clearRemoteSessionId: cur.sessionId });
   set({
-    companion: { kind: "none", detachedKey, startingDesktopAtMs: null },
+    companion: IDLE_COMPANION,
     phase: "idle",
     prePausePhase: null,
     sessionId: null,
@@ -995,86 +974,228 @@ function applyRemoteMirror(
   pushTimerNotification(get(), nowMs);
 }
 
+function isRemoteActive(remote: LiveTimerSyncState): boolean {
+  return !remote.detached && (remote.phase !== "idle" || remote.breakComplete);
+}
+
 function settleAfterLocalIdle(set: StoreSet, get: StoreGet): void {
-  const cur = get();
-  if (cur.companion.kind !== "conflict") return;
-  if (cur.syncStatus.connected) {
-    applyRemoteMirror(set, get, cur.companion.remote);
-  } else {
-    set({ companion: IDLE_COMPANION });
+  if (lastRemote && isRemoteActive(lastRemote) && get().syncStatus.connected) {
+    applyRemoteMirror(set, get, lastRemote);
   }
 }
 
-function applyConflictResolution(
+/** What to save when this phone's session ends to make way for another, or null if it's too short. */
+function endingSessionCommit(
+  s: LocusState,
+  nowMs: number,
+  onDone: () => void,
+): Parameters<typeof commitSessionAsync>[0] | null {
+  if (s.phase === "idle" || !s.sessionId) return null;
+  const nowUtc = Math.floor(nowMs / 1000);
+  const { activeSec, overtimeSec } = computeDisplayCounters(s, nowMs);
+  const shouldPersist = s.kind === "focus" ? activeSec + overtimeSec >= 15 : activeSec >= 5;
+  if (!shouldPersist) return null;
+  const preset = s.presets.find((p) => p.id === s.presetId);
+  const pausedDelta =
+    s.phase === "paused" && s.pauseStartMs
+      ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
+      : 0;
+  return {
+    id: s.sessionId,
+    kind: s.kind,
+    mode: preset?.mode ?? "pomodoro",
+    presetId: s.presetId,
+    cycleGroupId: s.cycleGroupId,
+    roundIndex: preset?.mode === "pomodoro" ? s.roundIndex : null,
+    plannedSec: s.plannedSec,
+    activeSec,
+    overtimeSec,
+    pausedSec: s.accumulatedPausedSec + pausedDelta,
+    pauseCount: s.pauseCount,
+    outcome: computeSessionOutcome(activeSec, overtimeSec, s.plannedSec),
+    startedAtUtc: s.sessionStartedUtc,
+    endedAtUtc: nowUtc,
+    nowMs,
+    taskId: s.kind === "focus" ? s.activeTaskId : null,
+    segments: closeSegmentToList(s, nowUtc),
+    fallbackActivities: buildLiveActivities(s.activities, s.currentActivity, nowMs),
+    rules: s.rules,
+    overrides: new Map(s.sessionOverrides),
+    trackingEnabled: s.settings.appTrackingEnabled,
+    onDone,
+  };
+}
+
+/** Both devices were running a timer. The computer's carries on and this phone's time is saved. */
+function handOverToComputer(set: StoreSet, get: StoreGet, remote: LiveTimerSyncState): void {
+  const s = get();
+  const commit = endingSessionCommit(s, Date.now(), () => {
+    get().refreshData();
+    triggerDeltaPush();
+  });
+  if (commit) {
+    void commitSessionAsync(commit);
+    if (commit.kind === "focus") {
+      const name = remote.ownerName.trim() || "your computer";
+      useToastStore
+        .getState()
+        .show(`Saved ${formatDuration(commit.activeSec + commit.overtimeSec)} from this phone. Now following ${name}`, {
+          durationMs: 5000,
+        });
+    }
+  } else {
+    clearCheckpoint();
+  }
+  discardedBackup = null;
+  pendingFeel = null;
+  lastDistractionAlertByPkg.clear();
+  clearActiveDistractionAlert();
+  applyRemoteMirror(set, get, remote);
+}
+
+/** Asks the computer to run the session. `startFocusHere` takes over if it doesn't answer. */
+function startOnComputer(
   set: StoreSet,
   get: StoreGet,
-  resolution: MobileConflictResolution,
+  presetId?: string | null,
+  taskId?: string | null,
 ): void {
   const s = get();
-  if (s.companion.kind !== "conflict") return;
-  const remote = s.companion.remote;
+  const preset = s.presets.find((p) => p.id === (presetId ?? s.presetId)) ?? s.presets[0];
+  const nextTaskId = taskId !== undefined ? taskId : s.activeTaskId;
+  const samePreset = preset?.id === s.presetId;
+  const isPomodoro = preset?.mode === "pomodoro";
+  pendingStart = { presetId, taskId };
+  offeredSessionId = s.sessionId;
+  set({ companion: { kind: "none", startingDesktopAtMs: Date.now() } });
+  // A start without a task keeps whichever one the computer had
+  if (!nextTaskId) sendRemoteCommand(get, { command: "set_active_task", taskId: null });
+  sendRemoteCommand(get, {
+    command: "start_focus",
+    presetId: preset?.id ?? s.presetId,
+    taskId: nextTaskId,
+    rounds: isPomodoro ? (samePreset ? s.roundsBeforeLong : preset.roundsBeforeLong) : null,
+    cycleGroupId: isPomodoro && samePreset ? s.cycleGroupId : null,
+    roundIndex: isPomodoro && samePreset && s.cycleGroupId ? s.roundIndex : null,
+  });
+}
 
-  if (resolution === "switch_to_desktop") {
-    const nowMs = Date.now();
-    const nowUtc = Math.floor(nowMs / 1000);
-    if (s.phase !== "idle" && s.sessionId) {
-      const { activeSec, overtimeSec } = computeDisplayCounters(s, nowMs);
-      const totalWork = activeSec + overtimeSec;
-      const shouldPersist = s.kind === "focus" ? totalWork >= 15 : activeSec >= 5;
-      if (shouldPersist) {
-        const curPreset = s.presets.find((p) => p.id === s.presetId);
-        const pausedDelta =
-          s.phase === "paused" && s.pauseStartMs
-            ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
-            : 0;
-        void commitSessionAsync({
-          id: s.sessionId,
-          kind: s.kind,
-          mode: curPreset?.mode ?? "pomodoro",
-          presetId: s.presetId,
-          cycleGroupId: s.cycleGroupId,
-          roundIndex: curPreset?.mode === "pomodoro" ? s.roundIndex : null,
-          plannedSec: s.plannedSec,
-          activeSec,
-          overtimeSec,
-          pausedSec: s.accumulatedPausedSec + pausedDelta,
-          pauseCount: s.pauseCount,
-          outcome: computeSessionOutcome(activeSec, overtimeSec, s.plannedSec),
-          startedAtUtc: s.sessionStartedUtc,
-          endedAtUtc: nowUtc,
-          nowMs,
-          taskId: s.kind === "focus" ? s.activeTaskId : null,
-          segments: closeSegmentToList(s, nowUtc),
-          fallbackActivities: buildLiveActivities(s.activities, s.currentActivity, nowMs),
-          rules: s.rules,
-          overrides: new Map(s.sessionOverrides),
-          trackingEnabled: s.settings.appTrackingEnabled,
-          onDone: () => {
-            get().refreshData();
-            triggerDeltaPush();
-          },
-        });
-      } else {
-        clearCheckpoint();
-      }
+/** The computer didn't answer, so run the session here, counting from when Start was pressed. */
+function startHereInstead(set: StoreSet, get: StoreGet): void {
+  const { companion } = get();
+  if (companion.kind !== "none" || companion.startingDesktopAtMs == null) return;
+  const request = pendingStart;
+  pendingStart = null;
+  set({ companion: IDLE_COMPANION });
+  // Start was pressed over a session that is already running here, so there is nothing to begin
+  if (!request) return;
+  startFocusHere(set, get, request.presetId, request.taskId, companion.startingDesktopAtMs);
+  // It had its chance while connected. After a lost connection it's worth offering again
+  if (get().syncStatus.connected) offeredSessionId = get().sessionId;
+}
+
+/** Starts focus on this phone. `startMs` is when Start was pressed. */
+function startFocusHere(
+  set: StoreSet,
+  get: StoreGet,
+  presetId?: string | null,
+  taskId?: string | null,
+  startMs: number = Date.now(),
+): void {
+  const s = get();
+  const nowMs = startMs;
+  const nowUtc = Math.floor(nowMs / 1000);
+
+  // Cleanly settle an existing active session before starting a new one (without resetting cycle)
+  const pendingCommit = endingSessionCommit(s, nowMs, () => {
+    if (get().phase !== "idle") {
+      persistCheckpointFromState(get(), Date.now());
     }
-    discardedBackup = null;
-    pendingFeel = null;
-    lastDistractionAlertByPkg.clear();
-    clearActiveDistractionAlert();
-    if (!remote.detached && (remote.phase !== "idle" || remote.breakComplete)) {
-      applyRemoteMirror(set, get, remote);
-    } else {
-      clearMirrorToIdle(set, get, null);
-    }
-  } else if (resolution === "run_separately") {
-    set({
-      companion: {
-        kind: "none",
-        detachedKey: desktopSessionKey(remote),
-        startingDesktopAtMs: null,
-      },
+    get().refreshData();
+    triggerDeltaPush();
+  });
+
+  const presetChanged = presetId != null && presetId !== s.presetId;
+  const targetPreset =
+    s.presets.find((p) => p.id === (presetChanged ? presetId : s.presetId)) ?? s.presets[0];
+  if (!targetPreset) return;
+
+  if (!notifPermRequested) {
+    notifPermRequested = true;
+    void locusNative.getPermissions().then((p) => {
+      if (!p.notifications) return locusNative.requestNotificationPermission();
+      return undefined;
     });
+  }
+
+  discardedBackup = null;
+  pendingFeel = null;
+  lastDistractionAlertByPkg.clear();
+  clearActiveDistractionAlert();
+
+  let nextRoundIndex = presetChanged ? 1 : s.roundIndex;
+  let nextCycleGroupId = presetChanged ? null : s.cycleGroupId;
+  const nextRoundsBeforeLong = presetChanged ? targetPreset.roundsBeforeLong : s.roundsBeforeLong;
+  const nextTaskId = taskId !== undefined ? taskId : s.activeTaskId;
+  const taskChanged = nextTaskId !== s.activeTaskId;
+  let nextOverrides =
+    presetChanged || taskChanged
+      ? new Map<string, Classification>()
+      : new Map(s.sessionOverrides);
+
+  if (targetPreset.mode === "pomodoro") {
+    if (!nextCycleGroupId) {
+      nextCycleGroupId = generateId();
+      nextRoundIndex = 1;
+      nextOverrides = new Map();
+    }
+  } else {
+    nextCycleGroupId = null;
+    nextRoundIndex = 1;
+    nextOverrides = new Map();
+  }
+
+  const plannedSec = targetPreset.mode === "pomodoro" ? targetPreset.focusSec : null;
+
+  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  set({
+    phase: "runningFocus",
+    prePausePhase: null,
+    sessionId: generateId(),
+    kind: "focus",
+    presetId: targetPreset.id,
+    cycleGroupId: nextCycleGroupId,
+    roundIndex: nextRoundIndex,
+    roundsBeforeLong: nextRoundsBeforeLong,
+    activeTaskId: nextTaskId,
+    plannedSec,
+    accumulatedActiveSec: 0,
+    accumulatedOvertimeSec: 0,
+    accumulatedPausedSec: 0,
+    pauseCount: 0,
+    runStartMs: nowMs,
+    pauseStartMs: null,
+    sessionStartedUtc: nowUtc,
+    segments: [],
+    currentSegmentStartUtc: nowUtc,
+    currentSegmentType: "active",
+    currentSegmentTaskId: nextTaskId,
+    activities: [],
+    currentActivity: null,
+    sessionOverrides: nextOverrides,
+    elapsedSec: 0,
+    remainingSec: plannedSec,
+    overtimeSec: 0,
+    feelPromptUntilUtc: null,
+    lastFinishedSessionId: null,
+    breakComplete: false,
+  });
+  persistCheckpointFromState(get(), nowMs);
+  pushTimerNotification(get(), nowMs);
+  get().refreshActivity();
+
+  if (pendingCommit) {
+    void commitSessionAsync(pendingCommit);
   }
 }
 
@@ -1135,6 +1256,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
   syncStatus: DEFAULT_SYNC_STATUS,
   companion: IDLE_COMPANION,
   phoneDistractionGuard: true,
+  stayConnected: true,
 
   init: () => {
     if (get().ready) return;
@@ -1154,6 +1276,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       rules,
       settings,
       phoneDistractionGuard,
+      stayConnected: getStayConnected(),
       presetId: defPreset?.id ?? "preset_25_5",
       roundsBeforeLong: defPreset?.roundsBeforeLong ?? 4,
       plannedSec: defPreset && defPreset.mode === "pomodoro" ? defPreset.focusSec : null,
@@ -1245,8 +1368,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
         const prev = get();
         const prevConnected = prev.syncStatus.connected;
         let nextCompanion = prev.companion;
+        let startHere = false;
 
         if (!status.connected) {
+          lastRemote = null;
           lastPhoneFgSent = null;
           clearActiveDistractionAlert();
           if (prev.companion.kind === "mirroring" && prev.companion.link === "connected") {
@@ -1256,12 +1381,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
               disconnectedSinceMs: Date.now(),
             };
           } else if (prev.companion.kind === "none" && prev.companion.startingDesktopAtMs != null) {
-            nextCompanion = {
-              ...prev.companion,
-              startingDesktopAtMs: null,
-            };
-          } else if (prev.companion.kind === "conflict") {
-            nextCompanion = IDLE_COMPANION;
+            startHere = true;
           }
         } else {
           if (prev.companion.kind === "mirroring" && prev.companion.link !== "connected") {
@@ -1274,6 +1394,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
         }
 
         set({ syncStatus: status, companion: nextCompanion });
+        updateBackgroundConnection(get());
+        if (startHere) startHereInstead(set, get);
         if (status.connected && !prevConnected && nextCompanion.kind === "mirroring") {
           void pollPhoneDistractionGuard(get);
         }
@@ -1325,34 +1447,37 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
       onRemoteTimerState: (remote) => {
         const s = get();
-        const key = desktopSessionKey(remote);
-        const remoteActive = !remote.detached && (remote.phase !== "idle" || remote.breakComplete);
+        lastRemote = remote;
 
-        if (!remoteActive) {
+        if (!isRemoteActive(remote)) {
           if (s.companion.kind === "mirroring") {
-            clearMirrorToIdle(set, get, null);
-          } else if (s.companion.kind === "conflict") {
-            set({ companion: IDLE_COMPANION });
+            clearMirrorToIdle(set, get);
           } else if (
+            // Started here just before the computer connected, so move it over
             s.companion.kind === "none" &&
-            (s.companion.detachedKey !== null || s.companion.startingDesktopAtMs !== null)
+            s.companion.startingDesktopAtMs == null &&
+            s.phase === "runningFocus" &&
+            s.sessionId !== offeredSessionId &&
+            Date.now() - s.sessionStartedUtc * 1000 < MOVE_TO_COMPUTER_MS
           ) {
-            set({ companion: IDLE_COMPANION });
+            startOnComputer(set, get);
+            pendingStart = null;
           }
           return;
         }
 
-        if (s.companion.kind === "none" && s.companion.detachedKey === key) {
+        if (s.companion.kind === "mirroring" || s.phase === "idle") {
+          pendingStart = null;
+          applyRemoteMirror(set, get, remote);
           return;
         }
 
-        if (s.companion.kind !== "mirroring" && s.phase !== "idle") {
-          const conflict = buildConflictSnapshot(s, remote, Date.now());
-          set({ companion: { kind: "conflict", remote, conflict } });
-          return;
+        // Both are running. A computer that's paused, away or on a break doesn't interrupt this
+        // phone; it shows up here once the phone's session ends.
+        if (remote.phase === "runningFocus" || remote.phase === "overtimeFocus") {
+          pendingStart = null;
+          handOverToComputer(set, get, remote);
         }
-
-        applyRemoteMirror(set, get, remote);
       },
 
       onReminderAction: () => {
@@ -1372,7 +1497,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
       onUnpairedByPeer: (reason) => {
         if (get().companion.kind === "mirroring") {
-          clearMirrorToIdle(set, get, null);
+          clearMirrorToIdle(set, get);
         } else {
           set({ companion: IDLE_COMPANION });
         }
@@ -1387,6 +1512,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       await locusSyncClient.initDeviceIdentity();
       const syncStatus = await locusSyncClient.getStatus();
       set({ syncStatus });
+      updateBackgroundConnection(get());
       await locusSyncClient.startAutoReconnect();
     })();
 
@@ -1556,7 +1682,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
   unpairDevice: async () => {
     const removed = await locusSyncClient.unpair();
     if (get().companion.kind === "mirroring") {
-      clearMirrorToIdle(set, get, null);
+      clearMirrorToIdle(set, get);
     } else {
       set({ companion: IDLE_COMPANION });
     }
@@ -1583,6 +1709,12 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     set({ syncStatus });
   },
 
+  setStayConnected: (enabled) => {
+    dbSetStayConnected(enabled);
+    set({ stayConnected: enabled });
+    updateBackgroundConnection(get());
+  },
+
   setPhoneDistractionGuard: (enabled) => {
     dbSetPhoneDistractionGuard(enabled);
     set({ phoneDistractionGuard: enabled });
@@ -1602,45 +1734,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     }
   },
 
-  resolveTimerConflict: (resolution) => {
-    applyConflictResolution(set, get, resolution);
-  },
-
-  startFocusOnDesktop: () => {
-    const s = get();
-    if (
-      s.companion.kind !== "none" ||
-      s.companion.startingDesktopAtMs != null ||
-      s.phase !== "idle" ||
-      !s.syncStatus.connected
-    ) {
-      return;
-    }
-    const preset = s.presets.find((p) => p.id === s.presetId) ?? s.presets[0];
-    set({
-      companion: {
-        kind: "none",
-        detachedKey: null,
-        startingDesktopAtMs: Date.now(),
-      },
-    });
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (
-      !sendRemoteCommand(get, {
-        command: "start_focus",
-        presetId: s.presetId,
-        taskId: s.activeTaskId,
-        rounds: preset?.mode === "pomodoro" ? s.roundsBeforeLong : null,
-      })
-    ) {
-      set({ companion: IDLE_COMPANION });
-    }
-  },
-
   detachMirroredTimer: () => {
     const s = get();
     if (s.companion.kind !== "mirroring") return;
-    clearMirrorToIdle(set, get, companionSessionKey(s));
+    clearMirrorToIdle(set, get);
   },
 
   resolveRemoteAway: (action) => {
@@ -1747,13 +1844,14 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       set({ feelPromptUntilUtc: null });
     }
 
-    // Expire "Starting…" feedback if desktop stays idle beyond 5 seconds
+    // The computer didn't answer a start in time
     if (
       s.companion.kind === "none" &&
       s.companion.startingDesktopAtMs != null &&
-      nowMs - s.companion.startingDesktopAtMs > 5_000
+      nowMs - s.companion.startingDesktopAtMs > COMPUTER_START_TIMEOUT_MS
     ) {
-      set({ companion: { ...s.companion, startingDesktopAtMs: null } });
+      startHereInstead(set, get);
+      return;
     }
 
     // Mirrored remote timer path: recompute displayed counters & run distraction guard only
@@ -1962,21 +2060,6 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       }
     }
 
-    // Keep live counters ticking on conflict card when both desktop & phone are active
-    const curForConflict = get();
-    if (curForConflict.companion.kind === "conflict") {
-      set({
-        companion: {
-          ...curForConflict.companion,
-          conflict: buildConflictSnapshot(
-            curForConflict,
-            curForConflict.companion.remote,
-            nowMs,
-          ),
-        },
-      });
-    }
-
     // Periodic crash checkpoint every 10 ticks while active
     if (tickCounter % 10 === 0 && get().phase !== "idle") {
       persistCheckpointFromState(get(), nowMs);
@@ -2027,138 +2110,16 @@ export const useLocusStore = create<LocusState>((set, get) => ({
         });
         return;
       }
-      clearMirrorToIdle(set, get, null);
+      clearMirrorToIdle(set, get);
     }
-    const nowMs = Date.now();
-    const nowUtc = Math.floor(nowMs / 1000);
-
-    // Cleanly settle an existing active session before starting a new one (without resetting cycle)
-    let pendingCommit: Parameters<typeof commitSessionAsync>[0] | null = null;
-    if (s.phase !== "idle" && s.sessionId) {
-      const { activeSec, overtimeSec } = computeDisplayCounters(s, nowMs);
-      const totalWork = activeSec + overtimeSec;
-      const shouldPersist = s.kind === "focus" ? totalWork >= 15 : activeSec >= 5;
-      if (shouldPersist) {
-        const curPreset = s.presets.find((p) => p.id === s.presetId);
-        const pausedDelta =
-          s.phase === "paused" && s.pauseStartMs
-            ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
-            : 0;
-        pendingCommit = {
-          id: s.sessionId,
-          kind: s.kind,
-          mode: curPreset?.mode ?? "pomodoro",
-          presetId: s.presetId,
-          cycleGroupId: s.cycleGroupId,
-          roundIndex: curPreset?.mode === "pomodoro" ? s.roundIndex : null,
-          plannedSec: s.plannedSec,
-          activeSec,
-          overtimeSec,
-          pausedSec: s.accumulatedPausedSec + pausedDelta,
-          pauseCount: s.pauseCount,
-          outcome: computeSessionOutcome(activeSec, overtimeSec, s.plannedSec),
-          startedAtUtc: s.sessionStartedUtc,
-          endedAtUtc: nowUtc,
-          nowMs,
-          taskId: s.kind === "focus" ? s.activeTaskId : null,
-          segments: closeSegmentToList(s, nowUtc),
-          fallbackActivities: buildLiveActivities(s.activities, s.currentActivity, nowMs),
-          rules: s.rules,
-          overrides: new Map(s.sessionOverrides),
-          trackingEnabled: s.settings.appTrackingEnabled,
-          onDone: () => {
-            if (get().phase !== "idle") {
-              persistCheckpointFromState(get(), Date.now());
-            }
-            get().refreshData();
-            triggerDeltaPush();
-          },
-        };
-      }
+    if (s.companion.kind === "none" && s.companion.startingDesktopAtMs != null) return;
+    // One session across both devices: it runs on the computer whenever that's reachable
+    if (s.syncStatus.connected) {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      startOnComputer(set, get, presetId, taskId);
+      return;
     }
-
-    const presetChanged = presetId != null && presetId !== s.presetId;
-    const targetPreset =
-      s.presets.find((p) => p.id === (presetChanged ? presetId : s.presetId)) ?? s.presets[0];
-    if (!targetPreset) return;
-
-    if (!notifPermRequested) {
-      notifPermRequested = true;
-      void locusNative.getPermissions().then((p) => {
-        if (!p.notifications) return locusNative.requestNotificationPermission();
-        return undefined;
-      });
-    }
-
-    discardedBackup = null;
-    pendingFeel = null;
-    lastDistractionAlertByPkg.clear();
-    clearActiveDistractionAlert();
-
-    let nextRoundIndex = presetChanged ? 1 : s.roundIndex;
-    let nextCycleGroupId = presetChanged ? null : s.cycleGroupId;
-    const nextRoundsBeforeLong = presetChanged ? targetPreset.roundsBeforeLong : s.roundsBeforeLong;
-    const nextTaskId = taskId !== undefined ? taskId : s.activeTaskId;
-    const taskChanged = nextTaskId !== s.activeTaskId;
-    let nextOverrides =
-      presetChanged || taskChanged
-        ? new Map<string, Classification>()
-        : new Map(s.sessionOverrides);
-
-    if (targetPreset.mode === "pomodoro") {
-      if (!nextCycleGroupId) {
-        nextCycleGroupId = generateId();
-        nextRoundIndex = 1;
-        nextOverrides = new Map();
-      }
-    } else {
-      nextCycleGroupId = null;
-      nextRoundIndex = 1;
-      nextOverrides = new Map();
-    }
-
-    const plannedSec = targetPreset.mode === "pomodoro" ? targetPreset.focusSec : null;
-
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    set({
-      phase: "runningFocus",
-      prePausePhase: null,
-      sessionId: generateId(),
-      kind: "focus",
-      presetId: targetPreset.id,
-      cycleGroupId: nextCycleGroupId,
-      roundIndex: nextRoundIndex,
-      roundsBeforeLong: nextRoundsBeforeLong,
-      activeTaskId: nextTaskId,
-      plannedSec,
-      accumulatedActiveSec: 0,
-      accumulatedOvertimeSec: 0,
-      accumulatedPausedSec: 0,
-      pauseCount: 0,
-      runStartMs: nowMs,
-      pauseStartMs: null,
-      sessionStartedUtc: nowUtc,
-      segments: [],
-      currentSegmentStartUtc: nowUtc,
-      currentSegmentType: "active",
-      currentSegmentTaskId: nextTaskId,
-      activities: [],
-      currentActivity: null,
-      sessionOverrides: nextOverrides,
-      elapsedSec: 0,
-      remainingSec: plannedSec,
-      overtimeSec: 0,
-      feelPromptUntilUtc: null,
-      lastFinishedSessionId: null,
-      breakComplete: false,
-    });
-    persistCheckpointFromState(get(), nowMs);
-    pushTimerNotification(get(), nowMs);
-    get().refreshActivity();
-
-    if (pendingCommit) {
-      void commitSessionAsync(pendingCommit);
-    }
+    startFocusHere(set, get, presetId, taskId);
   },
 
   pauseTimer: () => {

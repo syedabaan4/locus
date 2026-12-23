@@ -681,11 +681,7 @@ class LocusNativeModule : Module() {
             action = FocusTimerService.ACTION_STOP_SERVICE
             putExtra(FocusTimerService.EXTRA_SEQ, seq)
           }
-          try {
-            context.startService(stopIntent)
-          } catch (_: Exception) {
-            context.stopService(Intent(context, FocusTimerService::class.java))
-          }
+          FocusTimerService.deliver(context, stopIntent)
         }
         return@AsyncFunction
       }
@@ -716,10 +712,27 @@ class LocusNativeModule : Module() {
         putExtra(FocusTimerService.EXTRA_SHOW_STOP, payload.optBoolean("showStop", false))
         putExtra(FocusTimerService.EXTRA_MONITOR_USAGE, monitorUsage)
       }
+      FocusTimerService.deliver(context, intent)
+    }
+
+    AsyncFunction("setBackgroundConnection") { enabled: Boolean, connected: Boolean, title: String ->
+      BackgroundConnection.connected = connected
+      BackgroundConnection.save(ctx, enabled, title)
+      FocusTimerService.keepAlive(ctx)
+    }
+
+    AsyncFunction("requestBatteryExemption") {
+      val context = ctx
+      val request = Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.fromParts("package", context.packageName, null)
+      ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       try {
-        ContextCompat.startForegroundService(context, intent)
-      } catch (e: Exception) {
-        Log.w(TAG, "Failed updating timer notification: ${e.message}")
+        context.startActivity(request)
+      } catch (_: Exception) {
+        context.startActivity(
+          Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
       }
     }
 
@@ -1448,6 +1461,8 @@ class LocusNativeModule : Module() {
       "usageAccess" to hasUsageStatsPermission(context),
       "notifications" to notifGranted,
       "exactAlarms" to exactGranted,
+      "batteryExempt" to (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+        .isIgnoringBatteryOptimizations(context.packageName),
     )
   }
 

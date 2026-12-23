@@ -5,22 +5,41 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 
+/**
+ * The one foreground service. It shows the running timer and, when there is none, a quiet notice that
+ * keeps the paired computer's connection alive (see [BackgroundConnection]).
+ */
 class FocusTimerService : Service() {
 
   companion object {
     const val CHANNEL_TIMER = "locus_focus_timer"
     const val CHANNEL_ALERTS = "locus_alerts"
+    const val CHANNEL_CONNECTION = "locus_connection"
     const val NOTIF_ID = 4001
+    const val CONNECTION_NOTIF_ID = 4002
 
     const val ACTION_UPDATE = "app.locus.nativebridge.ACTION_UPDATE_TIMER"
     const val ACTION_STOP_SERVICE = "app.locus.nativebridge.ACTION_STOP_SERVICE"
+    const val ACTION_KEEP_ALIVE = "app.locus.nativebridge.ACTION_KEEP_ALIVE"
+    const val EXTRA_CHECK = "check"
     const val ACTION_CONTROL = "app.locus.nativebridge.ACTION_CONTROL"
 
     const val EXTRA_CONTROL = "control"
@@ -38,8 +57,46 @@ class FocusTimerService : Service() {
     const val EXTRA_SEQ = "seq"
     const val DISTRACTION_NOTIF_ID = 4060
 
+    /** Whether the timer notification is showing. The service can also run without one. */
     @Volatile
     var isRunning: Boolean = false
+
+    @Volatile
+    private var instance: FocusTimerService? = null
+
+    /**
+     * Hands a command to the service. Android refuses to start a foreground service from the
+     * background, so a service that is already running gets the command directly.
+     */
+    fun deliver(context: Context, intent: Intent) {
+      val running = instance
+      if (running != null) {
+        Handler(Looper.getMainLooper()).post {
+          if (instance === running) running.handle(intent) else start(context, intent)
+        }
+      } else {
+        start(context, intent)
+      }
+    }
+
+    private fun start(context: Context, intent: Intent) {
+      // Nothing to stop, and Android crashes an app whose new foreground service shows nothing
+      if (intent.action == ACTION_STOP_SERVICE) return
+      try {
+        ContextCompat.startForegroundService(context, intent)
+      } catch (e: Exception) {
+        Log.w("LocusBackground", "Couldn't start the service: ${e.message}")
+      }
+    }
+
+    /** Applies the "Stay connected" setting. [check] also tests the connection straight away. */
+    fun keepAlive(context: Context, check: Boolean = false) {
+      if (instance == null && !BackgroundConnection.isEnabled(context)) return
+      deliver(
+        context,
+        Intent(context, FocusTimerService::class.java).setAction(ACTION_KEEP_ALIVE).putExtra(EXTRA_CHECK, check)
+      )
+    }
 
     @Volatile
     private var lastAppliedSeq: Long = 0L
@@ -72,19 +129,63 @@ class FocusTimerService : Service() {
         lockscreenVisibility = Notification.VISIBILITY_PUBLIC
       }
       nm.createNotificationChannel(alertChannel)
+
+      val connectionChannel = NotificationChannel(
+        CHANNEL_CONNECTION,
+        "Connection",
+        NotificationManager.IMPORTANCE_MIN
+      ).apply {
+        description = "Shown while Locus stays connected to your computer in the background"
+        setShowBadge(false)
+        enableVibration(false)
+        setSound(null, null)
+        lockscreenVisibility = Notification.VISIBILITY_SECRET
+      }
+      nm.createNotificationChannel(connectionChannel)
     }
   }
 
   override fun onBind(intent: Intent?): IBinder? = null
 
-  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    ensureChannels(this)
+  private val main = Handler(Looper.getMainLooper())
+  private var watching = false
+  private var onWifi = false
+  private var failedChecks = 0
+  private var lastCheckMs = 0L
 
-    when (intent?.action) {
+  override fun onCreate() {
+    super.onCreate()
+    ensureChannels(this)
+    instance = this
+  }
+
+  // A null intent means Android restarted the service after closing Locus.
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
+    handle(intent ?: Intent(ACTION_KEEP_ALIVE).putExtra(EXTRA_CHECK, true))
+
+  private fun handle(intent: Intent): Int {
+    val stayConnected = BackgroundConnection.isEnabled(this)
+    val restart = if (stayConnected) START_STICKY else START_NOT_STICKY
+
+    when (intent.action) {
+      ACTION_KEEP_ALIVE -> {
+        if (!stayConnected) {
+          stopWatching()
+          if (!isRunning) leaveForeground()
+          return START_NOT_STICKY
+        }
+        if (!isRunning && !showConnection()) return START_NOT_STICKY
+        startWatching()
+        if (BackgroundConnection.connected) failedChecks = 0
+        scheduleCheck()
+        if (intent.getBooleanExtra(EXTRA_CHECK, false)) check("start")
+        return START_STICKY
+      }
+
       ACTION_STOP_SERVICE -> {
         val seq = intent.getLongExtra(EXTRA_SEQ, 0L)
         if (seq > 0L && seq < lastAppliedSeq) {
-          return START_NOT_STICKY
+          return restart
         }
         if (seq > 0L) {
           lastAppliedSeq = seq
@@ -92,13 +193,8 @@ class FocusTimerService : Service() {
         isRunning = false
         LocusNativeModule.stopUsageMonitoring()
         cancelDistractionNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-          stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-          @Suppress("DEPRECATION")
-          stopForeground(true)
-        }
-        stopSelf()
+        if (stayConnected && showConnection()) return START_STICKY
+        leaveForeground()
         return START_NOT_STICKY
       }
 
@@ -107,13 +203,13 @@ class FocusTimerService : Service() {
         if (!control.isNullOrBlank()) {
           LocusNativeModule.dispatchAction(control, null)
         }
-        return START_NOT_STICKY
+        return restart
       }
 
       ACTION_UPDATE -> {
         val seq = intent.getLongExtra(EXTRA_SEQ, 0L)
         if (seq > 0L && seq < lastAppliedSeq) {
-          return START_NOT_STICKY
+          return restart
         }
         if (seq > 0L) {
           lastAppliedSeq = seq
@@ -123,29 +219,152 @@ class FocusTimerService : Service() {
           cancelDistractionNotification()
         }
         val notification = buildNotification(intent)
-        try {
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-              NOTIF_ID,
-              notification,
-              ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-          } else {
-            startForeground(NOTIF_ID, notification)
-          }
-          isRunning = true
-        } catch (_: Exception) {
+        isRunning = true
+        if (!enterForeground(NOTIF_ID, notification)) {
           val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
           nm.notify(NOTIF_ID, notification)
         }
-        return START_NOT_STICKY
+        return restart
       }
     }
 
-    return START_NOT_STICKY
+    return restart
+  }
+
+  private fun enterForeground(id: Int, notification: Notification): Boolean {
+    return try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+      } else {
+        startForeground(id, notification)
+      }
+      // The timer and the connection notice replace each other
+      val other = if (id == NOTIF_ID) CONNECTION_NOTIF_ID else NOTIF_ID
+      (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(other)
+      true
+    } catch (e: Exception) {
+      Log.w("LocusBackground", "Couldn't enter the foreground: ${e.message}")
+      false
+    }
+  }
+
+  private fun leaveForeground() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      stopForeground(STOP_FOREGROUND_REMOVE)
+    } else {
+      @Suppress("DEPRECATION")
+      stopForeground(true)
+    }
+    stopSelf()
+  }
+
+  private fun showConnection(): Boolean {
+    val notification = NotificationCompat.Builder(this, CHANNEL_CONNECTION)
+      .setSmallIcon(R.drawable.ic_stat_locus)
+      .setContentTitle(BackgroundConnection.title(this))
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setSilent(true)
+      .setShowWhen(false)
+      .setPriority(NotificationCompat.PRIORITY_MIN)
+      .setCategory(NotificationCompat.CATEGORY_SERVICE)
+      .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+      .setContentIntent(openAppIntent())
+      .build()
+    if (enterForeground(CONNECTION_NOTIF_ID, notification)) return true
+    stopSelf()
+    return false
+  }
+
+  // --- When to check the connection ---
+
+  private val checkSoon = Runnable {
+    check(if (BackgroundConnection.connected) "check" else "retry")
+    scheduleCheck()
+  }
+
+  private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    override fun onAvailable(network: Network) {
+      main.post {
+        onWifi = true
+        failedChecks = 0
+        check("network")
+        scheduleCheck()
+      }
+    }
+
+    override fun onLost(network: Network) {
+      main.post {
+        onWifi = false
+        check("network")
+        scheduleCheck()
+      }
+    }
+  }
+
+  private val screenReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      if (!onWifi || SystemClock.elapsedRealtime() - lastCheckMs < 20_000L) return
+      failedChecks = 0
+      check("screen")
+      scheduleCheck()
+    }
+  }
+
+  private fun check(reason: String) {
+    lastCheckMs = SystemClock.elapsedRealtime()
+    BackgroundConnection.check(this, reason)
+  }
+
+  /** Every minute while connected. Otherwise from 30 seconds up to 5 minutes apart, and only on Wi-Fi. */
+  private fun scheduleCheck() {
+    main.removeCallbacks(checkSoon)
+    val retrying = watching && onWifi && !BackgroundConnection.connected
+    BackgroundConnection.setRetryAlarm(this, retrying)
+    if (!watching || !onWifi) return
+    val delayMs = if (retrying) {
+      minOf(30_000L shl minOf(failedChecks++, 4), 300_000L)
+    } else {
+      60_000L
+    }
+    main.postDelayed(checkSoon, delayMs)
+  }
+
+  private fun startWatching() {
+    if (watching) return
+    watching = true
+    try {
+      val request = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
+      (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
+        .registerNetworkCallback(request, networkCallback)
+    } catch (e: Exception) {
+      Log.w("LocusBackground", "Couldn't watch Wi-Fi: ${e.message}")
+    }
+    ContextCompat.registerReceiver(
+      this, screenReceiver, IntentFilter(Intent.ACTION_SCREEN_ON), ContextCompat.RECEIVER_NOT_EXPORTED
+    )
+  }
+
+  private fun stopWatching() {
+    if (!watching) return
+    watching = false
+    onWifi = false
+    main.removeCallbacks(checkSoon)
+    BackgroundConnection.setRetryAlarm(this, false)
+    try {
+      (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
+        .unregisterNetworkCallback(networkCallback)
+    } catch (_: Exception) {
+    }
+    try {
+      unregisterReceiver(screenReceiver)
+    } catch (_: Exception) {
+    }
   }
 
   override fun onDestroy() {
+    stopWatching()
+    if (instance === this) instance = null
     isRunning = false
     LocusNativeModule.setUsageMonitoring(applicationContext, false)
     cancelDistractionNotification()
@@ -173,20 +392,7 @@ class FocusTimerService : Service() {
     val showSkipBreak = intent.getBooleanExtra(EXTRA_SHOW_SKIP_BREAK, false)
     val showStop = intent.getBooleanExtra(EXTRA_SHOW_STOP, false)
 
-    val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-      addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-    }
-    val contentPending = if (launchIntent != null) {
-      PendingIntent.getActivity(
-        this,
-        4000,
-        launchIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-      )
-    } else {
-      null
-    }
-
+    val contentPending = openAppIntent()
     val smallIcon = R.drawable.ic_stat_locus
 
     val builder = NotificationCompat.Builder(this, CHANNEL_TIMER)
@@ -229,6 +435,17 @@ class FocusTimerService : Service() {
     }
 
     return builder.build()
+  }
+
+  private fun openAppIntent(): PendingIntent? {
+    val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: return null
+    launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    return PendingIntent.getActivity(
+      this,
+      4000,
+      launchIntent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
   }
 
   private fun controlPendingIntent(control: String, requestCode: Int): PendingIntent {

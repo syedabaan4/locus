@@ -142,6 +142,9 @@ export type SyncMessage =
       taskId?: string | null;
       rounds?: number | null;
       awayAction?: string | null;
+      /** This phone's own cycle and round, when a start continues them. */
+      cycleGroupId?: string | null;
+      roundIndex?: number | null;
     }
   | {
       type: "reminder_action";

@@ -1380,8 +1380,13 @@ fn handle_sync_message(
             task_id,
             rounds,
             away_action,
+            cycle_group_id,
+            round_index,
         } => {
-            handle_remote_timer_command(inner, &command, preset_id, task_id, rounds, away_action);
+            let cycle = cycle_group_id.zip(round_index);
+            handle_remote_timer_command(
+                inner, &command, preset_id, task_id, rounds, away_action, cycle,
+            );
             false
         }
 
@@ -1556,6 +1561,7 @@ fn handle_remote_timer_command(
     task_id: Option<String>,
     rounds: Option<i64>,
     away_action: Option<String>,
+    cycle: Option<(String, i64)>,
 ) {
     let Some((app, db, timer)) = clone_bridge(inner) else {
         return;
@@ -1569,8 +1575,16 @@ fn handle_remote_timer_command(
         let Ok(mut guard) = timer.lock() else {
             return;
         };
+        guard.phone_control_utc = Some(now_utc);
         match command {
             "start" | "start_focus" => {
+                if let Some((group, round)) = cycle {
+                    if let Err(e) =
+                        guard.continue_phone_cycle(&db, preset_id.as_deref(), group, round)
+                    {
+                        eprintln!("Couldn't continue the phone's cycle: {e}");
+                    }
+                }
                 guard.start_focus(&db, preset_id, task_id, now_u, now_utc).map(|fx| {
                     if let Some(r) = rounds {
                         let _ = guard.set_rounds(&db, r, now_u);

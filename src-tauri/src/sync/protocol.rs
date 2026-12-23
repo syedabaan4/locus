@@ -183,6 +183,11 @@ pub enum SyncMessage {
         task_id: Option<String>,
         rounds: Option<i64>,
         away_action: Option<String>,
+        /// The phone's own cycle and round, when a start continues them.
+        #[serde(default)]
+        cycle_group_id: Option<String>,
+        #[serde(default)]
+        round_index: Option<i64>,
     },
     #[serde(rename_all = "camelCase")]
     ReminderAction {

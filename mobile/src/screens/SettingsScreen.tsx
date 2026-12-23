@@ -29,24 +29,28 @@ export function SettingsScreen() {
     rules,
     syncStatus,
     phoneDistractionGuard,
+    stayConnected,
     updateSettings,
     unpairDevice,
     restoreUnpairedDevice,
     syncNow,
     updateSyncManualHost,
     setPhoneDistractionGuard,
+    setStayConnected,
   } = useLocusStore(
     useShallow((s) => ({
       settings: s.settings,
       rules: s.rules,
       syncStatus: s.syncStatus,
       phoneDistractionGuard: s.phoneDistractionGuard,
+      stayConnected: s.stayConnected,
       updateSettings: s.updateSettings,
       unpairDevice: s.unpairDevice,
       restoreUnpairedDevice: s.restoreUnpairedDevice,
       syncNow: s.syncNow,
       updateSyncManualHost: s.updateSyncManualHost,
       setPhoneDistractionGuard: s.setPhoneDistractionGuard,
+      setStayConnected: s.setStayConnected,
     })),
   );
   const update = useUpdateStore(
@@ -197,6 +201,22 @@ export function SettingsScreen() {
               </View>
               <Icon as={ChevronRight} className="size-4 text-muted-foreground" />
             </ListRow>
+            <SettingRow
+              title="Stay connected in background"
+              description="Shows your computer's timer and new tasks without opening Locus. Keeps a quiet notification on."
+            >
+              <Switch checked={stayConnected} onCheckedChange={setStayConnected} />
+            </SettingRow>
+            {stayConnected && perms && !perms.batteryExempt ? (
+              <SettingRow
+                title="Run while the phone sleeps"
+                description="Battery optimisation can cut the connection when the screen is off."
+              >
+                <Button variant="outline" size="sm" onPress={() => void locusNative.requestBatteryExemption()}>
+                  <Text>Allow</Text>
+                </Button>
+              </SettingRow>
+            ) : null}
             <SettingRow
               title="Count phone distractions"
               description={`Distracting apps on this phone count against focus on ${pairedDevice.name}.${

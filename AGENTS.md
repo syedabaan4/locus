@@ -145,6 +145,16 @@ The pill turns into a one-line box that saves to Backlog, without opening the po
 - **Bot.** Its eyes follow the text (`watch` on `ActiveBot`).
 - **Preview.** `__locus.capture()` in the browser console opens it.
 
+## Sessions led from the phone
+
+The paired phone starts and controls sessions here (`handle_remote_timer_command` in `sync/server.rs`), often with nobody at the computer. `TimerEngine::phone_led` is true from the phone's last command until the next keyboard or mouse input. While it is:
+
+- an idle or self-locked computer isn't treated as Away;
+- the window left open isn't recorded as activity;
+- a running timer keeps Windows from going to sleep (`power::keep_awake`); the screen can still turn off.
+
+Sleep the user causes, such as closing the lid, still pauses the session. `tick` needs the real idle time on every call, because `phone_led` depends on it.
+
 ## Pill bot
 
 The pill shows a bot from [`bot-avatars`](https://libraries.dev/bots) (MIT, no dependencies, draws on a 2D canvas). It is pinned to exactly `0.2.2` in `package.json`, because `PillBot.tsx` relies on lower-level exports whose behaviour could change between versions. Check the bot still looks and moves right before bumping it.
