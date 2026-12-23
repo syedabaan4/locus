@@ -273,6 +273,8 @@ const IDLE_COMPANION: CompanionState = {
 let lastRemote: LiveTimerSyncState | null = null;
 /** What Start asked for, so this phone can run it if the computer doesn't answer. */
 let pendingStart: { presetId?: string | null; taskId?: string | null } | null = null;
+/** The computer's place in its cycle that this phone last took over, so a repeat doesn't undo a change made here. */
+let followedCycle: { id: string | null; key: string } | null = null;
 /** The phone session last offered to the computer, so each is only offered once. */
 let offeredSessionId: string | null = null;
 
@@ -940,6 +942,7 @@ function clearMirrorToIdle(
     cur.presets.find((p) => p.isDefault) ??
     cur.presets[0];
   const idlePlanned = preset && preset.mode === "pomodoro" ? preset.focusSec : null;
+  followedCycle = null;
   guardSentSessionId = null;
   guardSentDurations.clear();
   lastPhoneFgSent = null;
@@ -972,6 +975,37 @@ function clearMirrorToIdle(
   });
   pushTimerNotification(get(), Date.now());
   get().refreshActivity();
+}
+
+type CyclePlace = Pick<LocusState, "presetId" | "cycleGroupId" | "roundIndex" | "roundsBeforeLong">;
+
+/**
+ * Between rounds nothing runs on the computer, but its cycle goes on, so this phone shows and starts
+ * the same round. A cycle that began on this phone is left alone.
+ */
+function followIdleCycle(set: StoreSet, get: StoreGet, place: CyclePlace): void {
+  const s = get();
+  if (s.phase !== "idle") return;
+  if (s.cycleGroupId != null && s.cycleGroupId !== followedCycle?.id) return;
+  const { presetId, cycleGroupId, roundIndex, roundsBeforeLong } = place;
+  const key = [presetId, cycleGroupId, roundIndex, roundsBeforeLong].join("|");
+  if (key === followedCycle?.key) return;
+  followedCycle = { id: cycleGroupId, key };
+
+  const preset = s.presets.find((p) => p.id === presetId);
+  if (cycleGroupId != null && preset?.mode === "pomodoro") {
+    set({
+      presetId,
+      cycleGroupId,
+      roundIndex,
+      roundsBeforeLong,
+      plannedSec: preset.focusSec,
+      remainingSec: preset.focusSec,
+      breakComplete: false,
+    });
+  } else if (s.cycleGroupId != null) {
+    set({ cycleGroupId: null, roundIndex: 1 });
+  }
 }
 
 function applyRemoteMirror(
@@ -1536,7 +1570,9 @@ export const useLocusStore = create<LocusState>((set, get) => ({
               nextPresets[0];
             if (curPreset) {
               patch.presetId = curPreset.id;
-              patch.roundsBeforeLong = curPreset.roundsBeforeLong;
+              if (curPreset.id !== s.presetId || s.cycleGroupId == null) {
+                patch.roundsBeforeLong = curPreset.roundsBeforeLong;
+              }
               patch.plannedSec = curPreset.mode === "pomodoro" ? curPreset.focusSec : null;
               patch.remainingSec = curPreset.mode === "pomodoro" ? curPreset.focusSec : null;
             }
@@ -1565,7 +1601,9 @@ export const useLocusStore = create<LocusState>((set, get) => ({
         if (!isRemoteActive(remote)) {
           if (s.companion.kind === "mirroring") {
             clearMirrorToIdle(set, get);
-          } else if (
+          }
+          followIdleCycle(set, get, remote);
+          if (
             // Started here just before the computer connected, so move it over
             s.companion.kind === "none" &&
             s.companion.startingDesktopAtMs == null &&
@@ -1987,6 +2025,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
         // Nothing is running there after a break, so there's no timer to have lost
         if (s.phase === "idle") {
           clearMirrorToIdle(set, get);
+          followIdleCycle(set, get, s);
           return;
         }
         set({ companion: { ...curComp, link: "lost" } });
