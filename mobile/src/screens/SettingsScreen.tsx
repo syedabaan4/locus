@@ -1,18 +1,16 @@
 import { router } from "expo-router";
-import { ChevronRight, Minus, Plus } from "lucide-react-native";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react-native";
+import { useCallback, useEffect, useState } from "react";
 import { AppState, View } from "react-native";
-import { List, ListRow, SectionLabel } from "@/components/locus/list";
+import { LinkRow, List, ListRow, SectionLabel, SettingRow } from "@/components/locus/list";
 import { PairDesktopSheet } from "@/components/locus/pair-desktop-sheet";
 import { PageHeader, Screen } from "@/components/locus/screen";
-import { Sheet } from "@/components/locus/sheet";
+import { Sheet, SheetOption } from "@/components/locus/sheet";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Text } from "@/components/ui/text";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { spacingToUnitParts, unitPartsToSec } from "@/format";
 import { cn } from "@/lib/utils";
 import { locusNative } from "@/native/locusNative";
 import { friendlySyncError, offlineHint, syncSummary } from "@/sync/copy";
@@ -21,7 +19,23 @@ import { Uniwind } from "uniwind";
 import { useLocusStore } from "@/store/useLocusStore";
 import { useToastStore } from "@/store/useToastStore";
 import { updateStatusText, useUpdateStore } from "@/update/useUpdateStore";
-import type { AndroidPermissionsStatus, ReminderMode, ThemeMode } from "@/types";
+import type { AndroidPermissionsStatus, AppRule, ThemeMode } from "@/types";
+
+const THEMES: [ThemeMode, string][] = [
+  ["system", "System"],
+  ["dark", "Dark"],
+  ["light", "Light"],
+];
+
+/** "Instagram, YouTube and 6 more", from the rules that name Android apps. */
+function distractingApps(rules: AppRule[]) {
+  const names = rules
+    .filter((r) => r.classification === "distracting" && r.appExe.includes(".") && !r.appExe.toLowerCase().endsWith(".exe"))
+    .map((r) => r.displayLabel ?? r.appExe);
+  if (names.length === 0) return "None chosen";
+  if (names.length <= 2) return names.join(" and ");
+  return `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+}
 
 export function SettingsScreen() {
   const {
@@ -59,6 +73,7 @@ export function SettingsScreen() {
   const [perms, setPerms] = useState<AndroidPermissionsStatus | null>(null);
   const [pairOpen, setPairOpen] = useState(false);
   const [computerOpen, setComputerOpen] = useState(false);
+  const [themeOpen, setThemeOpen] = useState(false);
   const [ipSheetOpen, setIpSheetOpen] = useState(false);
   const [manualHost, setManualHost] = useState("");
   const [manualPort, setManualPort] = useState("48219");
@@ -77,7 +92,13 @@ export function SettingsScreen() {
     return () => sub.remove();
   }, [refreshPerms]);
 
-  const parts = spacingToUnitParts(settings.defaultReminderSpacingSec);
+  // Computer sessions and phone sessions have their own setting; this switch covers both, and
+  // reads as on while either still records.
+  const countsPhoneUse = settings.appTrackingEnabled || (syncStatus.paired && phoneDistractionGuard);
+  const setCountsPhoneUse = (on: boolean) => {
+    updateSettings({ appTrackingEnabled: on });
+    if (syncStatus.paired) setPhoneDistractionGuard(on);
+  };
   const pairedDevice = syncStatus.paired ? syncStatus.pairedDevice : null;
   const missingPerms = perms ? !perms.notifications || !perms.usageAccess || !perms.exactAlarms : false;
 
@@ -217,194 +238,53 @@ export function SettingsScreen() {
                 </Button>
               </SettingRow>
             ) : null}
-            <SettingRow
-              title="Count phone distractions"
-              description={`Distracting apps on this phone count against focus on ${pairedDevice.name}.${
-                phoneDistractionGuard && perms && !perms.usageAccess ? " Needs usage access." : ""
-              }`}
-            >
-              <Switch checked={phoneDistractionGuard} onCheckedChange={setPhoneDistractionGuard} />
-            </SettingRow>
           </List>
         )}
       </View>
 
       <View>
-        <SectionLabel>General</SectionLabel>
+        <SectionLabel>Phone distractions</SectionLabel>
         <List>
-          <View className="gap-3 px-4 py-3.5">
-            <Text className="text-[15px]">Appearance</Text>
-            <ToggleGroup
-              type="single"
-              variant="outline"
-              size="sm"
-              value={settings.theme}
-              onValueChange={(v) => {
-                if (v === "system" || v === "dark" || v === "light") {
-                  Uniwind.setTheme(v);
-                  updateSettings({ theme: v as ThemeMode });
-                }
-              }}
-            >
-              {(
-                [
-                  ["system", "System"],
-                  ["dark", "Dark"],
-                  ["light", "Light"],
-                ] as const
-              ).map(([m, label], i) => (
-                <ToggleGroupItem
-                  key={m}
-                  value={m}
-                  isFirst={i === 0}
-                  isLast={i === 2}
-                  className={cn("flex-1 shrink", i > 0 && "border-l-0")}
-                >
-                  <Text>{label}</Text>
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-          </View>
-          <SettingRow title="Gentle overtime" description="When time is up, alert softly and keep counting.">
-            <Switch checked={settings.gentleOvertime} onCheckedChange={(v) => updateSettings({ gentleOvertime: v })} />
+          <SettingRow
+            title="Count phone distractions"
+            description={
+              countsPhoneUse && perms && !perms.usageAccess
+                ? "Needs usage access."
+                : "Distracting apps lower a session's quality. Pickups are only shown."
+            }
+          >
+            <Switch checked={countsPhoneUse} onCheckedChange={setCountsPhoneUse} />
           </SettingRow>
-          <SettingRow title="Completion alerts" description="Notify and vibrate when a session or break ends.">
+          <LinkRow
+            title="Distracting apps"
+            description={distractingApps(rules)}
+            onPress={() => router.push("/app-rules")}
+          />
+        </List>
+      </View>
+
+      <View>
+        <SectionLabel>Notifications</SectionLabel>
+        <List>
+          <SettingRow title="Session and break alerts" description="Notify and vibrate when a session or break ends.">
             <Switch checked={settings.soundEnabled} onCheckedChange={(v) => updateSettings({ soundEnabled: v })} />
           </SettingRow>
+          <LinkRow title="Deadline reminders" onPress={() => router.push("/reminders")} />
         </List>
       </View>
 
       <View>
-        <SectionLabel>Tasks and reminders</SectionLabel>
+        <SectionLabel>App</SectionLabel>
         <List>
-          <View className="gap-3 px-4 py-3.5">
-            <View className="gap-0.5">
-              <Text className="text-[15px]">Default reminders</Text>
-              <Text className="text-[13px] leading-5 text-muted-foreground">Pre-filled when you add a deadline.</Text>
-            </View>
-            <ToggleGroup
-              type="single"
-              variant="outline"
-              size="sm"
-              value={settings.defaultReminderMode}
-              onValueChange={(v) => v && updateSettings({ defaultReminderMode: v as ReminderMode })}
-            >
-              {(
-                [
-                  ["spaced", "Spaced"],
-                  ["custom", "Custom"],
-                  ["none", "Off"],
-                ] as const
-              ).map(([m, label], i) => (
-                <ToggleGroupItem
-                  key={m}
-                  value={m}
-                  isFirst={i === 0}
-                  isLast={i === 2}
-                  className={cn("flex-1 shrink", i > 0 && "border-l-0")}
-                >
-                  <Text>{label}</Text>
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-            {settings.defaultReminderMode === "spaced" && (
-              <View className="flex-row items-center gap-2">
-                <View className="flex-row items-center rounded-md border border-input">
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    accessibilityLabel="Fewer reminders"
-                    onPress={() => updateSettings({ defaultReminderCount: Math.max(0, settings.defaultReminderCount - 1) })}
-                  >
-                    <Icon as={Minus} className="size-3.5" />
-                  </Button>
-                  <Text className="min-w-6 text-center text-sm tabular-nums">{settings.defaultReminderCount}</Text>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    accessibilityLabel="More reminders"
-                    onPress={() => updateSettings({ defaultReminderCount: Math.min(10, settings.defaultReminderCount + 1) })}
-                  >
-                    <Icon as={Plus} className="size-3.5" />
-                  </Button>
-                </View>
-                {settings.defaultReminderCount > 0 && (
-                  <>
-                    <Text className="text-sm text-muted-foreground">every</Text>
-                    <Input
-                      keyboardType="number-pad"
-                      value={String(parts.value)}
-                      onChangeText={(t) =>
-                        updateSettings({ defaultReminderSpacingSec: unitPartsToSec(Math.max(1, parseInt(t, 10) || 1), parts.unit) })
-                      }
-                      className="h-9 w-14 text-center tabular-nums"
-                    />
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onPress={() => {
-                        const next = parts.unit === "min" ? "hr" : parts.unit === "hr" ? "day" : "min";
-                        updateSettings({ defaultReminderSpacingSec: unitPartsToSec(parts.value, next) });
-                      }}
-                    >
-                      <Text>{parts.unit === "min" ? "minutes" : parts.unit === "hr" ? "hours" : "days"}</Text>
-                    </Button>
-                  </>
-                )}
-              </View>
-            )}
-          </View>
-          {settings.defaultReminderMode !== "none" && (
-            <SettingRow title="Notify at deadline" description="A final alert when a task is due.">
-              <Switch checked={settings.defaultRemindAtDue} onCheckedChange={(v) => updateSettings({ defaultRemindAtDue: v })} />
-            </SettingRow>
-          )}
-          <SettingRow title="Sort by deadline" description="Keep overdue and upcoming tasks at the top.">
-            <Switch checked={settings.autoSortByDeadline} onCheckedChange={(v) => updateSettings({ autoSortByDeadline: v })} />
-          </SettingRow>
-          <SettingRow title="Hold reminders during focus" description="Early reminders wait for a break. Due-time alerts still show.">
-            <Switch
-              checked={settings.holdRemindersDuringFocus}
-              onCheckedChange={(v) => updateSettings({ holdRemindersDuringFocus: v })}
-            />
-          </SettingRow>
-        </List>
-      </View>
-
-      <View>
-        <SectionLabel>App tracking</SectionLabel>
-        <List>
-          <SettingRow title="Track apps" description="Record which app is open during focus to measure distraction.">
-            <Switch checked={settings.appTrackingEnabled} onCheckedChange={(v) => updateSettings({ appTrackingEnabled: v })} />
-          </SettingRow>
-          <SettingRow title="Privacy mode" description="Store only app names and categories.">
-            <Switch checked={settings.privacyMode} onCheckedChange={(v) => updateSettings({ privacyMode: v })} />
-          </SettingRow>
-          <ListRow className="py-3.5" onPress={() => router.push("/app-rules")}>
-            <View className="min-w-0 flex-1 gap-0.5">
-              <Text className="text-[15px]">App rules</Text>
-              <Text className="text-[13px] leading-5 text-muted-foreground">Which apps count as focused or distracting.</Text>
-            </View>
-            <Text className="text-[13px] text-muted-foreground tabular-nums">{rules.length}</Text>
-            <Icon as={ChevronRight} className="size-4 text-muted-foreground" />
-          </ListRow>
-        </List>
-      </View>
-
-      <View>
-        <SectionLabel>About</SectionLabel>
-        <List>
+          <LinkRow
+            title="Appearance"
+            value={THEMES.find(([m]) => m === settings.theme)?.[1]}
+            onPress={() => setThemeOpen(true)}
+          />
+          <LinkRow title="Timer and privacy" onPress={() => router.push("/timer-privacy")} />
           {update.supported ? (
             <SettingRow title="Updates" description={updateStatusText(update)}>
               <UpdateButton />
-            </SettingRow>
-          ) : null}
-          {update.supported ? (
-            <SettingRow
-              title="Check for updates on launch"
-              description="Look for a newer signed release on GitHub when Locus starts. Turn off to stay fully offline."
-            >
-              <Switch checked={settings.autoCheckUpdates} onCheckedChange={(v) => updateSettings({ autoCheckUpdates: v })} />
             </SettingRow>
           ) : null}
         </List>
@@ -486,6 +366,23 @@ export function SettingsScreen() {
         </View>
       </Sheet>
 
+      <Sheet open={themeOpen} onClose={() => setThemeOpen(false)} title="Appearance">
+        <View className="pb-2">
+          {THEMES.map(([mode, label]) => (
+            <SheetOption
+              key={mode}
+              label={label}
+              selected={settings.theme === mode}
+              onPress={() => {
+                Uniwind.setTheme(mode);
+                updateSettings({ theme: mode });
+                setThemeOpen(false);
+              }}
+            />
+          ))}
+        </View>
+      </Sheet>
+
       <PairDesktopSheet open={pairOpen} onClose={() => setPairOpen(false)} />
     </Screen>
   );
@@ -526,17 +423,5 @@ function UpdateButton() {
     <Button variant="outline" size="sm" disabled={phase.kind === "checking"} onPress={() => void check()}>
       <Text>{phase.kind === "checking" ? "Checking…" : "Check"}</Text>
     </Button>
-  );
-}
-
-function SettingRow({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
-  return (
-    <ListRow className="py-3.5">
-      <View className="min-w-0 flex-1 gap-0.5">
-        <Text className="text-[15px]">{title}</Text>
-        {description ? <Text className="text-[13px] leading-5 text-muted-foreground">{description}</Text> : null}
-      </View>
-      {children}
-    </ListRow>
   );
 }

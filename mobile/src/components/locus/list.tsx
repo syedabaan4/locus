@@ -1,5 +1,7 @@
+import { Icon } from "@/components/ui/icon";
 import { Text } from "@/components/ui/text";
 import { cn } from "@/lib/utils";
+import { ChevronRight } from "lucide-react-native";
 import { Children, Fragment, isValidElement, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 
@@ -45,5 +47,46 @@ export function SectionLabel({ children, right }: { children: ReactNode; right?:
       <Text className="text-[13px] font-medium text-muted-foreground">{children}</Text>
       {right}
     </View>
+  );
+}
+
+/** A setting: title, optional description, and its control on the right. */
+export function SettingRow({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
+  return (
+    <ListRow className="py-3.5">
+      <View className="min-w-0 flex-1 gap-0.5">
+        <Text className="text-[15px]">{title}</Text>
+        {description ? <Text className="text-[13px] leading-5 text-muted-foreground">{description}</Text> : null}
+      </View>
+      {children}
+    </ListRow>
+  );
+}
+
+/** A row that opens another page or sheet, with its current value on the right. */
+export function LinkRow({
+  title,
+  description,
+  value,
+  onPress,
+}: {
+  title: string;
+  description?: string;
+  value?: string;
+  onPress: () => void;
+}) {
+  return (
+    <ListRow className="py-3.5" onPress={onPress}>
+      <View className="min-w-0 flex-1 gap-0.5">
+        <Text className="text-[15px]">{title}</Text>
+        {description ? (
+          <Text className="text-[13px] leading-5 text-muted-foreground" numberOfLines={1}>
+            {description}
+          </Text>
+        ) : null}
+      </View>
+      {value ? <Text className="text-[13px] text-muted-foreground tabular-nums">{value}</Text> : null}
+      <Icon as={ChevronRight} className="size-4 text-muted-foreground" />
+    </ListRow>
   );
 }
