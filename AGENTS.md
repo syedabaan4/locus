@@ -38,6 +38,7 @@ src/
   assets/app-icon.png                     Dashboard brand icon and favicon (mirrors src-tauri/icons/)
   windows/{pill,popover,dashboard}/       Each window's app; main.tsx mounts it
   windows/pill/PillBot.tsx                The pill's animated bot (bot-avatars), its moods and tuning
+  windows/pill/useBotMood.ts              Which mood the bot is in, and its one-off reactions
   windows/pill/useSessionFinish.ts        The summary shown on the pill when a focus session ends
   windows/pill/useThoughtCapture.ts       The pill's one-line box for a stray thought
   components/ui/                          shadcn/ui components (generated, then lightly customized)
@@ -56,6 +57,7 @@ src-tauri/src/
   engine/timer.rs                         Timer state machine (focus, break, overtime, away)
   engine/analytics.rs, insights.rs        Daily/weekly/monthly stats and pattern insights
   db/                                     SQLite connection, migrations (currently v7), queries
+  sync/                                   Encrypted LAN sync with the paired phone
   platform/windows/                       Win32: overlay/hit-testing, watcher, fullscreen, power, icons
   models.rs                               Serde models shared with the frontend
   tests.rs                                Rust unit tests
@@ -88,6 +90,18 @@ Query parameters:
 - `?section=general|focus|pill|tasks|rules|privacy|shortcuts` opens a Settings section (with `?tab=settings`).
 
 The popover's transparent window is 448×592 in Tauri, so preview it at a desktop width. Below 768px the browser pane emulates touch, and Radix tabs then ignore synthetic clicks.
+
+## Running a dev copy beside the real app
+
+A dev copy needs its own identifier and data folder, or it opens the real database and timer. With Vite running (`pnpm dev`), in Git Bash from `src-tauri/`:
+
+```bash
+TAURI_CONFIG='{"identifier":"app.locus.desktop.dev","productName":"Locus Dev"}' cargo build
+LOCALAPPDATA="$(cygpath -w "$PWD")\\target\\dev-data" ./target/debug/locus.exe
+```
+
+- Set the same `TAURI_CONFIG` for `cargo test --lib`, or Cargo rebuilds everything each time you switch.
+- To see Away without waiting, lower `idle_threshold_sec` in the dev copy's settings to a few seconds. It is ignored while the session is [led from the phone](#sessions-led-from-the-phone); restart the copy to clear that.
 
 ## UI conventions
 
