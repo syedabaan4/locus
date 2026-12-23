@@ -18,6 +18,7 @@ import {
   Trash2,
 } from "lucide-react-native";
 import { CLASSIFICATION_DOT, CLASSIFICATION_LABEL, CLASSIFICATIONS } from "@/components/locus/classification";
+import { PhoneUseCard } from "@/components/locus/phone-use";
 import { RollingDigits } from "@/components/locus/rolling-digits";
 import { Screen } from "@/components/locus/screen";
 import { Sheet, SheetLabel, SheetOption } from "@/components/locus/sheet";
@@ -69,6 +70,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
     breakComplete,
     todayActivity,
     sessionActivity,
+    phoneUse,
     startFocus,
     togglePause,
     stopTimer,
@@ -92,7 +94,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
     phoneDistractionGuard,
     setPhoneDistractionGuard,
   } = useLocusStore(
-    useShallow((s) => ({ presets: s.presets, tasks: s.tasks, settings: s.settings, phase: s.phase, kind: s.kind, presetId: s.presetId, roundIndex: s.roundIndex, roundsBeforeLong: s.roundsBeforeLong, activeTaskId: s.activeTaskId, plannedSec: s.plannedSec, elapsedSec: s.elapsedSec, remainingSec: s.remainingSec, overtimeSec: s.overtimeSec, todayFocusSecCached: s.todayFocusSecCached, lastFinishedSessionId: s.lastFinishedSessionId, feelPromptUntilUtc: s.feelPromptUntilUtc, breakComplete: s.breakComplete, todayActivity: s.todayActivity, sessionActivity: s.sessionActivity, startFocus: s.startFocus, togglePause: s.togglePause, stopTimer: s.stopTimer, discardSession: s.discardSession, startBreakNow: s.startBreakNow, skipBreak: s.skipBreak, dismissBreakComplete: s.dismissBreakComplete, selectPreset: s.selectPreset, setRounds: s.setRounds, setActiveTask: s.setActiveTask, submitFeel: s.submitFeel, saveCustomPreset: s.saveCustomPreset, removeCustomPreset: s.removeCustomPreset, reclassifyApp: s.reclassifyApp, updateSettings: s.updateSettings, companion: s.companion, detachMirroredTimer: s.detachMirroredTimer, resolveRemoteAway: s.resolveRemoteAway, syncNow: s.syncNow, syncStatus: s.syncStatus, phoneDistractionGuard: s.phoneDistractionGuard, setPhoneDistractionGuard: s.setPhoneDistractionGuard })),
+    useShallow((s) => ({ presets: s.presets, tasks: s.tasks, settings: s.settings, phase: s.phase, kind: s.kind, presetId: s.presetId, roundIndex: s.roundIndex, roundsBeforeLong: s.roundsBeforeLong, activeTaskId: s.activeTaskId, plannedSec: s.plannedSec, elapsedSec: s.elapsedSec, remainingSec: s.remainingSec, overtimeSec: s.overtimeSec, todayFocusSecCached: s.todayFocusSecCached, lastFinishedSessionId: s.lastFinishedSessionId, feelPromptUntilUtc: s.feelPromptUntilUtc, breakComplete: s.breakComplete, todayActivity: s.todayActivity, sessionActivity: s.sessionActivity, phoneUse: s.phoneUse, startFocus: s.startFocus, togglePause: s.togglePause, stopTimer: s.stopTimer, discardSession: s.discardSession, startBreakNow: s.startBreakNow, skipBreak: s.skipBreak, dismissBreakComplete: s.dismissBreakComplete, selectPreset: s.selectPreset, setRounds: s.setRounds, setActiveTask: s.setActiveTask, submitFeel: s.submitFeel, saveCustomPreset: s.saveCustomPreset, removeCustomPreset: s.removeCustomPreset, reclassifyApp: s.reclassifyApp, updateSettings: s.updateSettings, companion: s.companion, detachMirroredTimer: s.detachMirroredTimer, resolveRemoteAway: s.resolveRemoteAway, syncNow: s.syncNow, syncStatus: s.syncStatus, phoneDistractionGuard: s.phoneDistractionGuard, setPhoneDistractionGuard: s.setPhoneDistractionGuard })),
   );
   const { width } = useWindowDimensions();
 
@@ -590,6 +592,10 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
         </Animated.View>
       )}
 
+      {phoneUse && isFocusSession && (
+        <PhoneUseCard use={phoneUse} focusSec={elapsedSec + overtimeSec} showApps={isMirrored} />
+      )}
+
       {/* Activity (the desktop panel's Today tab) */}
       <View className="gap-4 border-t border-border pt-5">
         <View className="flex-row items-start justify-between gap-3">
@@ -662,7 +668,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
             <StateEmpty
               compact
               title="No apps recorded yet"
-              description="Apps you use this session show up here."
+              description={`Apps you use ${isMirrored ? `on ${ownerLabel}` : "this session"} show up here.`}
             />
           )
         ) : (

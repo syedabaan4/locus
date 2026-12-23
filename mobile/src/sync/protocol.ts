@@ -167,6 +167,11 @@ export type SyncMessage =
       appExe?: string | null;
       appName?: string | null;
       classification?: string | null;
+      /**
+       * Pickups so far in this session, a running total. It's a field here and not a message of its
+       * own because a computer drops the connection over a message type it doesn't know.
+       */
+      pickupCount?: number;
     }
   | {
       type: "live_activity";

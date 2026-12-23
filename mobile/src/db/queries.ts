@@ -1003,6 +1003,7 @@ export function commitSession(params: {
   segments?: SessionSegmentRecord[];
   sourceDeviceId?: string | null;
   sourcePlatform?: SyncPlatform | null;
+  pickupCount?: number | null;
 }): { deepSec: number; localDate: string } {
   const db = getDb();
   const dt = new Date(params.startedAtUtc * 1000);
@@ -1081,8 +1082,8 @@ export function commitSession(params: {
         active_sec, overtime_sec, paused_sec, pause_count, idle_trimmed_sec,
         outcome, subjective_feel, quality_score, deep_sec, longest_span_sec,
         context_switches, started_at_utc, ended_at_utc, local_date, local_hour, local_dow,
-        updated_at_utc, source_device_id, source_platform
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        updated_at_utc, source_device_id, source_platform, pickup_count
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         params.id,
         params.kind,
@@ -1108,6 +1109,7 @@ export function commitSession(params: {
         nowUtc,
         sourceDeviceId,
         sourcePlatform,
+        params.pickupCount ?? null,
       ],
     );
 
@@ -1553,11 +1555,12 @@ export function getDailyAnalytics(
     ended_at_utc: number;
     local_date: string;
     source_platform: SyncPlatform | null;
+    pickup_count: number | null;
   }>(
     `SELECT s.id, s.kind, s.mode,
             (SELECT t.title FROM session_segments seg JOIN tasks t ON t.id = seg.task_id WHERE seg.session_id = s.id LIMIT 1) AS task_title,
             s.active_sec, s.overtime_sec, s.quality_score, s.deep_sec, s.outcome,
-            s.started_at_utc, s.ended_at_utc, s.local_date, s.source_platform
+            s.started_at_utc, s.ended_at_utc, s.local_date, s.source_platform, s.pickup_count
      FROM sessions s
      WHERE s.local_date = ?
      ORDER BY s.started_at_utc DESC`,
@@ -1578,6 +1581,7 @@ export function getDailyAnalytics(
     endedAtUtc: r.ended_at_utc,
     localDate: r.local_date,
     sourcePlatform: r.source_platform ?? null,
+    pickupCount: r.pickup_count,
   }));
 
   return {
@@ -2040,6 +2044,7 @@ export function collectDeltaSince(sinceUtc: number): SyncDeltaBatch {
     updated_at_utc: number;
     source_device_id: string | null;
     source_platform: SyncPlatform | null;
+    pickup_count: number | null;
   }>("SELECT * FROM sessions WHERE updated_at_utc >= ? ORDER BY started_at_utc ASC", [cutoff]);
 
   const sessions: SyncSessionBundle[] = sessionRows.map((r) => {
@@ -2097,6 +2102,7 @@ export function collectDeltaSince(sinceUtc: number): SyncDeltaBatch {
       localDow: r.local_dow,
       sourceDeviceId: r.source_device_id,
       sourcePlatform: r.source_platform,
+      pickupCount: r.pickup_count,
     };
 
     return {
@@ -2436,8 +2442,8 @@ export function applyDeltaBatch(batch: SyncDeltaBatch, nowUtc: number): ApplyDel
            active_sec, overtime_sec, paused_sec, pause_count, idle_trimmed_sec,
            outcome, subjective_feel, quality_score, deep_sec, longest_span_sec,
            context_switches, started_at_utc, ended_at_utc, local_date, local_hour, local_dow,
-           updated_at_utc, source_device_id, source_platform
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           updated_at_utc, source_device_id, source_platform, pickup_count
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            kind = excluded.kind,
            mode = excluded.mode,
@@ -2463,7 +2469,9 @@ export function applyDeltaBatch(batch: SyncDeltaBatch, nowUtc: number): ApplyDel
            local_dow = excluded.local_dow,
            updated_at_utc = excluded.updated_at_utc,
            source_device_id = excluded.source_device_id,
-           source_platform = excluded.source_platform`,
+           source_platform = excluded.source_platform,
+           -- An older app sends no count, which must not erase the stored one
+           pickup_count = NULLIF(MAX(COALESCE(excluded.pickup_count, -1), COALESCE(sessions.pickup_count, -1)), -1)`,
         [
           s.id,
           s.kind,
@@ -2491,6 +2499,7 @@ export function applyDeltaBatch(batch: SyncDeltaBatch, nowUtc: number): ApplyDel
           bundle.updatedAtUtc,
           s.sourceDeviceId,
           s.sourcePlatform,
+          s.pickupCount ?? null,
         ],
       );
 

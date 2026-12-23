@@ -35,6 +35,15 @@ export interface UsageIntervalResult {
   iconBase64?: string | null;
 }
 
+/** One time the phone was picked up. `isPickupInFocus` decides whether it counts for a session. */
+export interface PickupResult {
+  unlockedAtMs: number;
+  /** When another app than Locus came to the front, once it has stayed there for a few seconds. */
+  otherAppAtMs: number | null;
+  /** Locked again without using any app. */
+  glanced: boolean;
+}
+
 export interface InstalledAppInfo {
   packageName: string;
   appName: string;
@@ -97,6 +106,7 @@ interface LocusNativeSpec {
   notifyAlert(payloadJson: string): Promise<void>;
   cancelNotification(notifId: number): Promise<void>;
   queryUsageIntervals(startMs: number, endMs: number, cachedPackagesJson: string): Promise<string>;
+  queryPickups(startMs: number, endMs: number): Promise<string | null>;
   listInstalledApps(): Promise<string>;
   syncDeadlineAlarms(alarmsJson: string): Promise<number>;
   getDeviceName(): Promise<string>;
@@ -233,6 +243,18 @@ export const locusNative = {
       return Array.isArray(parsed) ? (parsed as UsageIntervalResult[]) : [];
     } catch {
       return [];
+    }
+  },
+
+  /** Null when it can't be known: no usage access, an old Android version or an old native build. */
+  async queryPickups(startMs: number, endMs: number): Promise<PickupResult[] | null> {
+    if (!nativeMod || typeof nativeMod.queryPickups !== "function") return null;
+    try {
+      const raw = await nativeMod.queryPickups(startMs, endMs);
+      const parsed: unknown = raw == null ? null : JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as PickupResult[]) : null;
+    } catch {
+      return null;
     }
   },
 

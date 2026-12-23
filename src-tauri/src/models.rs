@@ -218,6 +218,9 @@ pub struct SessionRecord {
     pub source_device_id: Option<String>,
     #[serde(default)]
     pub source_platform: Option<String>,
+    /// Times the phone was picked up during focus. None when nothing measured it.
+    #[serde(default)]
+    pub pickup_count: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -367,6 +370,8 @@ pub struct RibbonBlock {
     pub distraction_ticks: Vec<f64>, // minutes from midnight
     #[serde(default)]
     pub source_platform: Option<String>,
+    #[serde(default)]
+    pub pickup_count: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

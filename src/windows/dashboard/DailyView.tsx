@@ -45,6 +45,13 @@ function describeSession(b: RibbonBlock) {
   return b.taskTitle ? `“${b.taskTitle}” (${range})` : `${sessionLabel(b).toLowerCase()} (${range})`;
 }
 
+/** Null for none. "Phone" already precedes it for sessions run there. */
+function pickupsLabel(b: RibbonBlock) {
+  if (b.kind !== "focus" || !b.pickupCount) return null;
+  const noun = b.pickupCount === 1 ? "pickup" : "pickups";
+  return b.sourcePlatform === "android" ? `${b.pickupCount} ${noun}` : `${b.pickupCount} phone ${noun}`;
+}
+
 export function DailyView() {
   const [date, setDate] = useState(todayDateStr);
   const [data, setData] = useState<DailyAnalytics | null>(null);
@@ -337,6 +344,7 @@ function Timeline({ ribbon, onDelete }: { ribbon: RibbonBlock[]; onDelete: (b: R
             const left = Math.max(0, pct(b.startMinute));
             const width = Math.max(0.5, (Math.max(1, b.endMinute - b.startMinute) / span) * 100);
             const label = sessionLabel(b);
+            const pickups = pickupsLabel(b);
             return (
               <ContextMenu key={b.sessionId}>
                 <Tooltip>
@@ -370,10 +378,11 @@ function Timeline({ ribbon, onDelete }: { ribbon: RibbonBlock[]; onDelete: (b: R
                       {b.overtimeSec > 0 && ` (${formatDuration(b.overtimeSec)} overtime)`}
                     </span>
                     {b.kind === "focus" && (
-                      <span className="text-muted-foreground">
+                      <span className="text-muted-foreground tabular">
                         {b.outcome === "abandoned" ? "Abandoned" : "Completed"}
                         {b.qualityScore != null && ` · Quality ${Math.round(b.qualityScore)}`}
                         {b.sourcePlatform === "android" && " · Phone"}
+                        {pickups && ` · ${pickups}`}
                       </span>
                     )}
                     {b.kind !== "focus" && b.sourcePlatform === "android" && (
@@ -445,6 +454,8 @@ function SessionsCard({ ribbon, onDelete }: { ribbon: RibbonBlock[]; onDelete: (
             if (b.sourcePlatform === "android") {
               metaParts.push("Phone");
             }
+            const pickups = pickupsLabel(b);
+            if (pickups) metaParts.push(pickups);
             return (
               <ContextMenu key={b.sessionId}>
                 <ContextMenuTrigger asChild>

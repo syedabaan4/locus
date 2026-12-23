@@ -55,7 +55,7 @@ src-tauri/src/
   commands/                               #[tauri::command] handlers, grouped by area
   engine/timer.rs                         Timer state machine (focus, break, overtime, away)
   engine/analytics.rs, insights.rs        Daily/weekly/monthly stats and pattern insights
-  db/                                     SQLite connection, migrations (currently v6), queries
+  db/                                     SQLite connection, migrations (currently v7), queries
   platform/windows/                       Win32: overlay/hit-testing, watcher, fullscreen, power, icons
   models.rs                               Serde models shared with the frontend
   tests.rs                                Rust unit tests
@@ -71,7 +71,7 @@ src-tauri/src/
   2. Register it in `generate_handler!` in `lib.rs`.
   3. Add a wrapper in `api.ts`.
   4. Add a handler in `src/dev/mockTauri.ts`, or the browser preview will throw for that command.
-- Schema changes go in `db/migrations.rs`. Add a new `migrate_vN`, bump `LATEST_VERSION` (currently `6`), and gate the step on `PRAGMA user_version`. Never edit an existing migration.
+- Schema changes go in `db/migrations.rs`. Add a new `migrate_vN`, bump `LATEST_VERSION` (currently `7`), and gate the step on `PRAGMA user_version`. Never edit an existing migration.
 - Sync keeps the row with the later `updated_at_utc` and ignores a tie, and times are whole seconds. Every local edit of a synced row, here and in `mobile/src/db/queries.ts`, therefore writes `MAX(now, updated_at_utc + 1)`; with a plain `now`, a second edit within the same second never reaches the other device.
 - Built-in cadences (`preset_free`, `preset_25_5`, `preset_50_10`, `preset_90_20`) are protected from deletion in both Rust and the UI. Only custom cadences can be deleted (with undo).
 - `src-tauri/tauri.conf.json` enforces a local-only CSP (no external network origins).
@@ -155,6 +155,14 @@ The paired phone starts and controls sessions here (`handle_remote_timer_command
 - a running timer keeps Windows from going to sleep (`power::keep_awake`); the screen can still turn off.
 
 Sleep the user causes, such as closing the lid, still pauses the session. `tick` needs the real idle time on every call, because `phone_led` depends on it.
+
+## Phone pickups
+
+The phone counts how often it was picked up during focus and reports a running total with `phone_foreground` (`pickupCount`). `ingest_remote_pickups` in `engine/timer.rs` keeps the highest number, and it is saved as `sessions.pickup_count`. Null means it wasn't measured, which isn't the same as 0.
+
+- Pickups are shown (Daily's timeline tooltip and session rows), never scored: they don't change quality or deep time.
+- A desktop drops the connection over a message type it doesn't know but ignores an unknown field, so extend existing messages.
+- A synced row without a count must not erase a stored one.
 
 ## Pill bot
 

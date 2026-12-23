@@ -873,7 +873,7 @@ fn migration_v4_upgrades_default_social_rules_without_clobbering_custom_rules() 
     let version: i64 = conn
         .query_row("PRAGMA user_version;", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
 
     let social_pat: String = conn
         .query_row(
@@ -1182,14 +1182,14 @@ fn migrate_v6_adds_sync_schema_and_is_idempotent() {
         let version: i64 = conn
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
 
         // Idempotency check
         crate::db::migrations::run_migrations(conn)?;
         let version_after: i64 = conn
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
-        assert_eq!(version_after, 6);
+        assert_eq!(version_after, 7);
 
         for tbl in [
             "sync_meta",
@@ -1534,6 +1534,7 @@ fn daily_rollup_overlap_safe_union_prevents_double_counting() {
         local_dow,
         source_device_id: Some("dev_pc".to_string()),
         source_platform: Some("windows".to_string()),
+        pickup_count: None,
     };
     let pc_segments = vec![SessionSegmentRecord {
         id: None,
@@ -1574,6 +1575,7 @@ fn daily_rollup_overlap_safe_union_prevents_double_counting() {
         local_dow,
         source_device_id: Some("dev_phone".to_string()),
         source_platform: Some("android".to_string()),
+        pickup_count: None,
     };
     let phone_segments = vec![SessionSegmentRecord {
         id: None,
@@ -1848,6 +1850,7 @@ fn delta_sync_clock_skew_overlap_collects_recent_session_and_activities() {
         local_dow,
         source_device_id: Some("dev_pc_1".to_string()),
         source_platform: Some("windows".to_string()),
+        pickup_count: None,
     };
     let segments = vec![SessionSegmentRecord {
         id: None,
@@ -1901,6 +1904,7 @@ fn phone_foreground_message_and_distraction_override_roundtrip() {
         app_exe: Some("com.supercell.clashroyale".to_string()),
         app_name: Some("Clash Royale".to_string()),
         classification: Some("distracting".to_string()),
+        pickup_count: Some(4),
     };
     let encoded = serde_json::to_string(&EncryptedInner {
         n: 11,
@@ -1914,11 +1918,13 @@ fn phone_foreground_message_and_distraction_override_roundtrip() {
             app_exe,
             app_name,
             classification,
+            pickup_count,
         } => {
             assert_eq!(session_id, "ses_pc_1");
             assert_eq!(app_exe.as_deref(), Some("com.supercell.clashroyale"));
             assert_eq!(app_name.as_deref(), Some("Clash Royale"));
             assert_eq!(classification.as_deref(), Some("distracting"));
+            assert_eq!(pickup_count, Some(4));
         }
         other => panic!("Expected PhoneForeground, got {other:?}"),
     }
@@ -1928,6 +1934,7 @@ fn phone_foreground_message_and_distraction_override_roundtrip() {
         app_exe: None,
         app_name: None,
         classification: None,
+        pickup_count: None,
     };
     let encoded_clear = serde_json::to_string(&EncryptedInner {
         n: 12,
@@ -1941,11 +1948,13 @@ fn phone_foreground_message_and_distraction_override_roundtrip() {
             app_exe,
             app_name,
             classification,
+            pickup_count,
         } => {
             assert_eq!(session_id, "ses_pc_1");
             assert!(app_exe.is_none());
             assert!(app_name.is_none());
             assert!(classification.is_none());
+            assert!(pickup_count.is_none());
         }
         other => panic!("Expected PhoneForeground clear, got {other:?}"),
     }
@@ -2211,6 +2220,135 @@ fn session_finish_sums_up_focus_but_not_breaks_short_sessions_or_restarts() {
         .start_focus(&db, None, None, 100_600_000, utc + 600)
         .unwrap();
     assert!(finishes(&fx).is_empty());
+}
+
+#[test]
+fn migration_v7_adds_pickup_count_to_existing_sessions() {
+    use crate::db::migrations::run_migrations;
+
+    // A v6 database with a session in it
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    run_migrations(&conn).unwrap();
+    conn.execute_batch(
+        "
+        ALTER TABLE sessions DROP COLUMN pickup_count;
+        INSERT INTO sessions (id, kind, mode, active_sec, outcome, quality_score, deep_sec,
+            started_at_utc, ended_at_utc, local_date, local_hour, local_dow, updated_at_utc)
+        VALUES ('ses_old', 'focus', 'free', 1500, 'completed', 88.0, 1400, 1000, 2500,
+            '2026-12-01', 9, 1, 2500);
+        PRAGMA user_version = 6;
+        ",
+    )
+    .unwrap();
+
+    run_migrations(&conn).unwrap();
+    // Starting again on the new version changes nothing
+    run_migrations(&conn).unwrap();
+
+    let version: i64 = conn
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 7);
+    let row: (i64, f64, i64, i64, Option<i64>) = conn
+        .query_row(
+            "SELECT active_sec, quality_score, deep_sec, updated_at_utc, pickup_count FROM sessions WHERE id = 'ses_old'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (1500, 88.0, 1400, 2500, None));
+}
+
+#[test]
+fn phone_pickups_keep_the_highest_report_and_save_with_the_session() {
+    use crate::db::queries::{collect_delta_since, local_date_parts};
+    use crate::engine::analytics::get_daily_analytics;
+
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    let t0 = chrono::Utc::now().timestamp() - 700;
+    engine.start_focus(&db, None, None, 1_000, t0).unwrap();
+    let sid = engine.session_id.clone().unwrap();
+
+    assert!(engine.ingest_remote_pickups(&db, &sid, 0, 2_000));
+    assert!(engine.ingest_remote_pickups(&db, &sid, 3, 3_000));
+    // Repeated and late reports don't add up or lower it
+    assert!(!engine.ingest_remote_pickups(&db, &sid, 3, 4_000));
+    assert!(!engine.ingest_remote_pickups(&db, &sid, 1, 5_000));
+    assert!(!engine.ingest_remote_pickups(&db, "ses_other", 9, 5_000));
+    assert!(!engine.ingest_remote_pickups(&db, &sid, -2, 5_000));
+    assert_eq!(engine.pickup_count, Some(3));
+
+    // Survives a restart, a pause and a discard that's undone
+    let mut engine = TimerEngine::new(&db).unwrap();
+    assert_eq!(engine.pickup_count, Some(3));
+    assert!(engine.ingest_remote_pickups(&db, &sid, 4, 6_000));
+    engine.discard_session(&db, 7_000, t0 + 6);
+    assert_eq!(engine.pickup_count, None);
+    engine.restore_discarded_session(&db, 8_000, t0 + 7);
+    assert_eq!(engine.pickup_count, Some(4));
+
+    engine.resume(&db, 9_000, t0 + 8);
+    engine.stop_and_commit(&db, 609_000, t0 + 608, false).unwrap();
+
+    let delta = collect_delta_since(&db, 0).unwrap();
+    let saved = delta.sessions.iter().find(|b| b.session.id == sid).unwrap();
+    assert_eq!(saved.session.pickup_count, Some(4));
+    let day = get_daily_analytics(&db, &local_date_parts(t0).0, &[], &|_| None).unwrap();
+    assert_eq!(day.ribbon[0].pickup_count, Some(4));
+
+    // The next session starts without a count
+    engine.start_focus(&db, None, None, 610_000, t0 + 609).unwrap();
+    assert_eq!(engine.pickup_count, None);
+}
+
+#[test]
+fn synced_session_without_pickups_keeps_the_stored_count() {
+    use crate::db::queries::{apply_delta_batch, collect_delta_since};
+    use crate::models::SyncDeltaBatch;
+
+    let db = Database::open_in_memory().unwrap();
+    let apply = |pickups: Option<i64>, updated_at: i64| {
+        let mut session = serde_json::json!({
+            "id": "ses_phone", "kind": "focus", "mode": "free", "presetId": null,
+            "cycleGroupId": null, "roundIndex": null, "plannedSec": null, "activeSec": 1500,
+            "overtimeSec": 0, "pausedSec": 0, "pauseCount": 0, "idleTrimmedSec": 0,
+            "outcome": "completed", "subjectiveFeel": null, "qualityScore": 80.0, "deepSec": 0,
+            "longestSpanSec": 0, "contextSwitches": 0, "startedAtUtc": 1000, "endedAtUtc": 2500,
+            "localDate": "2026-12-01", "localHour": 9, "localDow": 1,
+            "sourceDeviceId": "phone", "sourcePlatform": "android",
+        });
+        // An older phone leaves the field out altogether
+        if let Some(n) = pickups {
+            session["pickupCount"] = serde_json::json!(n);
+        }
+        let batch: SyncDeltaBatch = serde_json::from_value(serde_json::json!({
+            "serverNowUtc": updated_at, "tasks": [], "presets": [], "sharedSettings": [],
+            "tombstones": [],
+            "sessions": [{ "session": session, "updatedAtUtc": updated_at, "segments": [], "activities": [] }],
+        }))
+        .unwrap();
+        assert!(apply_delta_batch(&db, &batch, updated_at).unwrap().sessions_changed);
+        collect_delta_since(&db, 0).unwrap().sessions[0].session.pickup_count
+    };
+
+    assert_eq!(apply(None, 2500), None);
+    assert_eq!(apply(Some(4), 2600), Some(4));
+    assert_eq!(apply(None, 2700), Some(4));
+    assert_eq!(apply(Some(2), 2800), Some(4));
+    assert_eq!(apply(Some(5), 2900), Some(5));
+}
+
+#[test]
+fn sync_ignores_unknown_fields_but_not_unknown_messages() {
+    use crate::sync::protocol::EncryptedInner;
+
+    // Why pickups travel as a field on phone_foreground: a new message type would make a desktop
+    // that doesn't know it drop the connection.
+    let known = r#"{"n":1,"msg":{"type":"phone_foreground","sessionId":"s","somethingNew":4}}"#;
+    assert!(serde_json::from_str::<EncryptedInner>(known).is_ok());
+    let unknown = r#"{"n":2,"msg":{"type":"something_new","sessionId":"s"}}"#;
+    assert!(serde_json::from_str::<EncryptedInner>(unknown).is_err());
 }
 
 #[test]

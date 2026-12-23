@@ -1298,8 +1298,8 @@ pub fn commit_session_tx(
                 active_sec, overtime_sec, paused_sec, pause_count, idle_trimmed_sec,
                 outcome, subjective_feel, quality_score, deep_sec, longest_span_sec,
                 context_switches, started_at_utc, ended_at_utc, local_date, local_hour, local_dow,
-                source_device_id, source_platform, updated_at_utc
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+                source_device_id, source_platform, updated_at_utc, pickup_count
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
             ",
             params![
                 session.id,
@@ -1328,6 +1328,7 @@ pub fn commit_session_tx(
                 source_device_id,
                 source_platform,
                 now,
+                session.pickup_count,
             ],
         )
         .map_err(|e| format!("Failed inserting session: {e}"))?;
@@ -1928,7 +1929,7 @@ pub fn export_all_json(db: &Database) -> Result<String, String> {
                        active_sec, overtime_sec, paused_sec, pause_count, idle_trimmed_sec,
                        outcome, subjective_feel, quality_score, deep_sec, longest_span_sec,
                        context_switches, started_at_utc, ended_at_utc, local_date, local_hour, local_dow,
-                       source_device_id, source_platform
+                       source_device_id, source_platform, pickup_count
                 FROM sessions
                 ORDER BY started_at_utc DESC
                 ",
@@ -1962,6 +1963,7 @@ pub fn export_all_json(db: &Database) -> Result<String, String> {
                     local_dow: row.get(22)?,
                     source_device_id: row.get(23)?,
                     source_platform: row.get(24)?,
+                    pickup_count: row.get(25)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -2446,7 +2448,7 @@ pub fn collect_delta_since(db: &Database, since_utc: i64) -> Result<SyncDeltaBat
                        active_sec, overtime_sec, paused_sec, pause_count, idle_trimmed_sec,
                        outcome, subjective_feel, quality_score, deep_sec, longest_span_sec,
                        context_switches, started_at_utc, ended_at_utc, local_date, local_hour,
-                       local_dow, source_device_id, source_platform, updated_at_utc
+                       local_dow, source_device_id, source_platform, updated_at_utc, pickup_count
                 FROM sessions
                 WHERE (?1 <= 0 OR updated_at_utc >= ?1)
                 ORDER BY started_at_utc ASC, id ASC
@@ -2482,6 +2484,7 @@ pub fn collect_delta_since(db: &Database, since_utc: i64) -> Result<SyncDeltaBat
                         local_dow: row.get(22)?,
                         source_device_id: row.get(23)?,
                         source_platform: row.get(24)?,
+                        pickup_count: row.get(26)?,
                     },
                     row.get(25)?,
                 ))
@@ -2983,8 +2986,8 @@ pub fn apply_delta_batch(
                     active_sec, overtime_sec, paused_sec, pause_count, idle_trimmed_sec,
                     outcome, subjective_feel, quality_score, deep_sec, longest_span_sec,
                     context_switches, started_at_utc, ended_at_utc, local_date, local_hour,
-                    local_dow, source_device_id, source_platform, updated_at_utc
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+                    local_dow, source_device_id, source_platform, updated_at_utc, pickup_count
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
                 ON CONFLICT(id) DO UPDATE SET
                     kind = excluded.kind,
                     mode = excluded.mode,
@@ -3010,7 +3013,9 @@ pub fn apply_delta_batch(
                     local_dow = excluded.local_dow,
                     source_device_id = excluded.source_device_id,
                     source_platform = excluded.source_platform,
-                    updated_at_utc = excluded.updated_at_utc
+                    updated_at_utc = excluded.updated_at_utc,
+                    -- An older app sends no count, which must not erase the stored one
+                    pickup_count = NULLIF(MAX(COALESCE(excluded.pickup_count, -1), COALESCE(sessions.pickup_count, -1)), -1)
                 ",
                 params![
                     s.id,
@@ -3039,6 +3044,7 @@ pub fn apply_delta_batch(
                     s.source_device_id,
                     s.source_platform,
                     bundle.updated_at_utc,
+                    s.pickup_count,
                 ],
             )
             .map_err(|e| format!("Failed applying synced session: {e}"))?;

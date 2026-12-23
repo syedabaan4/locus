@@ -49,6 +49,8 @@ pub struct CheckpointData {
     pub was_overtime: bool,
     #[serde(default)]
     pub session_overrides: Vec<(String, String, String)>,
+    #[serde(default)]
+    pub pickup_count: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +77,7 @@ pub struct DiscardedSession {
     pub segments: Vec<SessionSegmentRecord>,
     pub activities: Vec<ActivityEventRecord>,
     pub session_overrides: HashMap<(String, String), String>,
+    pub pickup_count: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +138,8 @@ pub struct TimerEngine {
     pub break_complete: bool,
     /// When the paired phone last controlled the timer. See [`TimerEngine::phone_led`].
     pub phone_control_utc: Option<i64>,
+    /// Times the paired phone was picked up during this session, as last reported by the phone.
+    pub pickup_count: Option<i64>,
 }
 
 impl TimerEngine {
@@ -188,6 +193,7 @@ impl TimerEngine {
             last_discarded: None,
             break_complete: false,
             phone_control_utc: None,
+            pickup_count: None,
         };
 
         engine.restore_from_checkpoint(db, chrono::Utc::now().timestamp());
@@ -223,6 +229,7 @@ impl TimerEngine {
                     self.session_started_utc = cp.session_started_utc;
                     self.segments = cp.segments;
                     self.activities = cp.activities;
+                    self.pickup_count = cp.pickup_count;
                     self.session_overrides = cp
                         .session_overrides
                         .into_iter()
@@ -517,6 +524,7 @@ impl TimerEngine {
         self.pause_start_utc = None;
         self.segments.clear();
         self.activities.clear();
+        self.pickup_count = None;
         self.current_activity = None;
         self.session_started_utc = now_utc;
         self.run_start_unbiased_ms = now_unbiased_ms;
@@ -572,6 +580,7 @@ impl TimerEngine {
         self.pause_start_utc = None;
         self.segments.clear();
         self.activities.clear();
+        self.pickup_count = None;
         self.current_activity = None;
         self.session_started_utc = now_utc;
         self.run_start_unbiased_ms = now_unbiased_ms;
@@ -886,6 +895,7 @@ impl TimerEngine {
                 local_dow,
                 source_device_id: None,
                 source_platform: Some("windows".to_string()),
+                pickup_count: self.pickup_count,
             };
 
             commit_session_tx(db, &record, &self.segments, &self.activities)?;
@@ -927,6 +937,7 @@ impl TimerEngine {
         self.pause_count = 0;
         self.segments.clear();
         self.activities.clear();
+        self.pickup_count = None;
         self.current_activity = None;
         effects.push(TimerSideEffect::PhaseChanged(TimerPhase::Idle));
         Ok(effects)
@@ -1026,6 +1037,7 @@ impl TimerEngine {
                 segments: std::mem::take(&mut self.segments),
                 activities: std::mem::take(&mut self.activities),
                 session_overrides: std::mem::take(&mut self.session_overrides),
+                pickup_count: self.pickup_count.take(),
             });
         }
 
@@ -1082,6 +1094,7 @@ impl TimerEngine {
         self.segments = d.segments;
         self.activities = d.activities;
         self.session_overrides = d.session_overrides;
+        self.pickup_count = d.pickup_count;
         self.current_activity = None;
         self.last_checkpoint_utc = now_utc;
         self.break_complete = false;
@@ -1519,10 +1532,31 @@ impl TimerEngine {
                 .iter()
                 .map(|((exe, name), cls)| (exe.clone(), name.clone(), cls.clone()))
                 .collect(),
+            pickup_count: self.pickup_count,
         };
         if let Ok(json) = serde_json::to_string(&cp) {
             let _ = save_checkpoint(db, &json);
         }
+    }
+
+    /// Takes the phone's running total for this session. Reports can repeat or arrive out of order,
+    /// so the highest one stands.
+    pub fn ingest_remote_pickups(
+        &mut self,
+        db: &Database,
+        session_id: &str,
+        count: i64,
+        now_unbiased_ms: u64,
+    ) -> bool {
+        if self.kind != "focus" || self.session_id.as_deref() != Some(session_id) || count < 0 {
+            return false;
+        }
+        if self.pickup_count.is_some_and(|stored| stored >= count) {
+            return false;
+        }
+        self.pickup_count = Some(count);
+        self.persist_checkpoint(db, now_unbiased_ms);
+        true
     }
 
     pub fn ingest_remote_phone_activity(

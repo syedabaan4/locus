@@ -303,22 +303,22 @@ function daily(date: string): DailyAnalytics {
       ribbon: [], taskAllocations: [], appBreakdown: activity,
     };
   }
-  const block = (id: string, kind: string, start: number, len: number, outcome = "completed", overtime = 0, title: string | null = null, q: number | null = 82, ticks: number[] = [], sourcePlatform: "windows" | "android" | null = null) => ({
+  const block = (id: string, kind: string, start: number, len: number, outcome = "completed", overtime = 0, title: string | null = null, q: number | null = 82, ticks: number[] = [], sourcePlatform: "windows" | "android" | null = null, pickupCount: number | null = null) => ({
     sessionId: id, kind, outcome, startMinute: start, endMinute: start + len + Math.round(overtime / 60), activeSec: len * 60, overtimeSec: overtime,
-    qualityScore: kind === "focus" ? q : null, taskTitle: title, segments: [], distractionTicks: ticks, sourcePlatform,
+    qualityScore: kind === "focus" ? q : null, taskTitle: title, segments: [], distractionTicks: ticks, sourcePlatform, pickupCount,
   });
   const allRibbon = [
-    block("a", "focus", 545, 25, "completed", 0, "Write architecture spec", 88),
+    block("a", "focus", 545, 25, "completed", 0, "Write architecture spec", 88, [], null, 0),
     block("b", "short_break", 570, 5),
     block("c", "focus", 575, 25, "completed", 420, "Write architecture spec", 91),
     block("d", "short_break", 607, 5),
-    block("e", "focus", 612, 25, "completed", 0, "Review onboarding PR", 74, [626]),
+    block("e", "focus", 612, 25, "completed", 0, "Review onboarding PR", 74, [626], null, 4),
     block("f", "long_break", 637, 15),
-    block("g", "focus", 700, 25, "abandoned", 0, null, 52, [708, 715]),
+    block("g", "focus", 700, 25, "abandoned", 0, null, 52, [708, 715], null, 1),
     block("h", "focus", 810, 50, "completed", 600, "Write architecture spec", 86),
     block("i", "short_break", 870, 10),
     block("j", "focus", 880, 50, "completed", 0, "Refactor timer engine", 83, [902]),
-    block("k", "focus", 960, 25, "completed", 0, "Draft Q1 roadmap", 79, [], "android"),
+    block("k", "focus", 960, 25, "completed", 0, "Draft Q1 roadmap", 79, [], "android", 2),
   ];
   const ribbon = allRibbon.filter((b) => !deletedSessionIds.has(b.sessionId));
   const focusBlocks = ribbon.filter((b) => b.kind === "focus");

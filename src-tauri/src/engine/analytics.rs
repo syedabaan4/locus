@@ -215,7 +215,7 @@ pub fn get_daily_analytics(
                 "
                 SELECT id, kind, outcome, active_sec, overtime_sec, paused_sec, pause_count,
                        planned_sec, quality_score, deep_sec, longest_span_sec, context_switches,
-                       subjective_feel, started_at_utc, ended_at_utc, source_platform
+                       subjective_feel, started_at_utc, ended_at_utc, source_platform, pickup_count
                 FROM sessions
                 WHERE local_date = ?1
                 ORDER BY started_at_utc ASC
@@ -241,6 +241,7 @@ pub fn get_daily_analytics(
             i64,
             i64,
             Option<String>,
+            Option<i64>,
         )> = stmt
             .query_map(params![date], |row| {
                 Ok((
@@ -260,6 +261,7 @@ pub fn get_daily_analytics(
                     row.get(13)?,
                     row.get(14)?,
                     row.get(15)?,
+                    row.get(16)?,
                 ))
             })
             .map_err(|e| e.to_string())?
@@ -295,6 +297,7 @@ pub fn get_daily_analytics(
             started,
             ended,
             source_platform,
+            pickup_count,
         ) in &sessions
         {
             if kind == "focus" {
@@ -432,6 +435,7 @@ pub fn get_daily_analytics(
                 segments: ribbon_segs,
                 distraction_ticks,
                 source_platform: source_platform.clone(),
+                pickup_count: *pickup_count,
             });
         }
 

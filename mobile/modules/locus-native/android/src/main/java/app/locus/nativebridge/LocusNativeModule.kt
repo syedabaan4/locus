@@ -970,6 +970,16 @@ class LocusNativeModule : Module() {
       out.toString()
     }
 
+    // Times the phone was picked up in [startMs, endMs], or null when that can't be known. See findPickups.
+    AsyncFunction("queryPickups") { startMs: Double, endMs: Double ->
+      val context = ctx
+      if (!hasUsageStatsPermission(context)) {
+        null
+      } else {
+        PickupCounter.query(context, startMs.toLong(), endMs.toLong()) { isIgnoredSystemPackage(context, it) }
+      }
+    }
+
     AsyncFunction("syncDeadlineAlarms") { alarmsJson: String ->
       val context = ctx
       val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager

@@ -369,4 +369,13 @@ function initializeSchema(db: SQLite.SQLiteDatabase) {
       db.execSync("PRAGMA user_version = 7;");
     });
   }
+
+  if (ver < 8) {
+    db.withTransactionSync(() => {
+      db.execSync(`
+        ALTER TABLE sessions ADD COLUMN pickup_count INTEGER;
+        PRAGMA user_version = 8;
+      `);
+    });
+  }
 }

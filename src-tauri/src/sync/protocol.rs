@@ -213,6 +213,10 @@ pub enum SyncMessage {
         app_name: Option<String>,
         #[serde(default)]
         classification: Option<String>,
+        /// The phone's running total of pickups for this session. It rides on this message because
+        /// a desktop that doesn't know a message type drops the connection, but ignores a field.
+        #[serde(default)]
+        pickup_count: Option<i64>,
     },
     #[serde(rename_all = "camelCase")]
     LiveActivity {

@@ -1,6 +1,6 @@
 use rusqlite::{params, Connection};
 
-const LATEST_VERSION: i64 = 6;
+const LATEST_VERSION: i64 = 7;
 
 const OLD_AI_WORKSPACE_PATTERN_V1: &str = r"(?i)\b(claude|chatgpt|anthropic|openai)\b";
 const OLD_SOCIAL_FEED_PATTERN_V1: &str = r"(?i)(twitter|x\.com|reddit|instagram|facebook|threads)";
@@ -49,11 +49,32 @@ pub fn run_migrations(conn: &Connection) -> Result<(), String> {
 
     if current_version < 6 {
         migrate_v6(conn)?;
-        conn.execute(&format!("PRAGMA user_version = {LATEST_VERSION};"), [])
+        conn.execute("PRAGMA user_version = 6;", [])
             .map_err(|e| format!("Failed updating user_version: {e}"))?;
     }
 
+    if current_version < 7 {
+        migrate_v7(conn)?;
+    }
+
     Ok(())
+}
+
+/// The column and the version change together, so an interrupted upgrade can't leave a column that
+/// makes the next start fail.
+fn migrate_v7(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(&format!(
+        "
+        BEGIN IMMEDIATE;
+        ALTER TABLE sessions ADD COLUMN pickup_count INTEGER;
+        PRAGMA user_version = {LATEST_VERSION};
+        COMMIT;
+        "
+    ))
+    .map_err(|e| {
+        let _ = conn.execute_batch("ROLLBACK;");
+        format!("Failed running v7 migration: {e}")
+    })
 }
 
 fn migrate_v6(conn: &Connection) -> Result<(), String> {

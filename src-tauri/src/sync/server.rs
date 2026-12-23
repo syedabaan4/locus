@@ -1476,8 +1476,17 @@ fn handle_sync_message(
             app_exe: _,
             app_name,
             classification,
+            pickup_count,
         } => {
             let guard_enabled = get_phone_distraction_guard(&inner.db).unwrap_or(true);
+            if let (true, Some(count)) = (guard_enabled, pickup_count) {
+                if let Some((app, db, timer)) = clone_bridge(inner) {
+                    let (now_u, _) = bridge_timestamps(&app);
+                    if let Ok(mut g) = timer.lock() {
+                        g.ingest_remote_pickups(&db, &session_id, count, now_u);
+                    }
+                }
+            }
             let local_active = clone_bridge(inner)
                 .and_then(|(_, _, timer)| {
                     timer.lock().ok().map(|g| {

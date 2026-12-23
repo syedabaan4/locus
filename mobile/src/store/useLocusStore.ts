@@ -52,6 +52,7 @@ import {
   type DeadlineDraft,
   type LiveTimerSyncState,
   type PairedDeviceInfo,
+  type PhoneUse,
   type Preset,
   type SessionFinish,
   type SessionKind,
@@ -63,6 +64,13 @@ import {
   type TimerMode,
   type TimerPhase,
 } from "../types";
+import {
+  buildPhoneUse,
+  countPickups,
+  focusRunsFromSegments,
+  trackRemoteFocus,
+  type RemoteFocus,
+} from "@/lib/phone-use";
 import { buildSessionFinish, FINISH_MIN_SEC } from "@/lib/session-finish";
 import { useToastStore } from "./useToastStore";
 
@@ -156,6 +164,8 @@ interface LocusState {
   sessionOverrides: Map<string, Classification>;
   todayActivity: ActivitySummary;
   sessionActivity: ActivitySummary;
+  /** Null when it isn't measured, or outside focus. */
+  phoneUse: PhoneUse | null;
 
   // Displayed tick counters (updated at 1 Hz)
   elapsedSec: number;
@@ -298,6 +308,28 @@ let lastPhoneFgSent: {
   classification: string | null;
   sentAtMs: number;
 } | null = null;
+let mirrorFocus: RemoteFocus | null = null;
+let lastPickupsSent: { sessionId: string; count: number } | null = null;
+
+function reportPickups(sessionId: string, count: number): void {
+  if (lastPickupsSent?.sessionId === sessionId && lastPickupsSent.count >= count) return;
+  const report = { sessionId, count };
+  lastPickupsSent = report;
+  // The message also says which distracting app is open, so it has to repeat that
+  const app = activeDistractionApp;
+  void locusSyncClient
+    .sendPhoneForeground({
+      sessionId,
+      appExe: app?.pkg ?? null,
+      appName: app?.appName ?? null,
+      classification: app ? "distracting" : null,
+      pickupCount: count,
+    })
+    .catch(() => false)
+    .then((sent) => {
+      if (!sent && lastPickupsSent === report) lastPickupsSent = null;
+    });
+}
 
 function clearActiveDistractionAlert(opts?: {
   clearRemoteSessionId?: string | null;
@@ -351,6 +383,7 @@ function resetSyncHelpers(): void {
   lastTickAtMs = 0;
   lastDistractionAlertByPkg.clear();
   lastPhoneFgSent = null;
+  lastPickupsSent = null;
   clearActiveDistractionAlert();
 }
 
@@ -386,16 +419,27 @@ async function pollPhoneDistractionGuard(get: StoreGet): Promise<void> {
         : nowMs - 60_000;
     const rulesSnap = get().rules;
     const cachedPkgs = Array.from(getCachedIconMap().keys());
-    const intervals = await locusNative.queryUsageIntervals(startMs, nowMs, cachedPkgs);
+    const [intervals, pickups] = await Promise.all([
+      locusNative.queryUsageIntervals(startMs, nowMs, cachedPkgs),
+      locusNative.queryPickups(startMs, nowMs),
+    ]);
     const cur = get();
     if (cur.companion.kind !== "mirroring" || cur.sessionId !== pollSessionId) return;
 
+    const used: ActivityEventRecord[] = [];
     for (const iv of intervals) {
       const pkg = iv.packageName.toLowerCase();
       if (iv.iconBase64) {
         cacheAppIcon(pkg, `data:image/png;base64,${iv.iconBase64}`);
       }
       const classified = classifyApp(rulesSnap, pkg, iv.appName, Boolean(iv.isGame));
+      used.push({
+        appExe: pkg,
+        appName: classified.appName,
+        classification: classified.classification,
+        startedAtUtc: iv.startedAtUtc,
+        durationSec: iv.durationSec,
+      });
       if (classified.classification === "distracting" && iv.durationSec >= PHONE_DISTRACTION_MIN_SEC) {
         const key = `${pkg}@${iv.startedAtUtc}`;
         const prevSent = guardSentDurations.get(key) ?? 0;
@@ -410,6 +454,12 @@ async function pollPhoneDistractionGuard(get: StoreGet): Promise<void> {
           });
         }
       }
+    }
+
+    if (pickups && mirrorFocus?.sessionId === pollSessionId) {
+      const phoneUse = buildPhoneUse(pollSessionId, mirrorFocus.runs, pickups, used);
+      useLocusStore.setState({ phoneUse });
+      reportPickups(pollSessionId, phoneUse.pickups);
     }
   } catch {
     // ignore OS UsageStats poll errors
@@ -605,6 +655,19 @@ async function fetchFinalUsageActivities(
   }
 }
 
+/** Null when pickups weren't measured. */
+async function fetchFinalPickupCount(
+  trackingEnabled: boolean,
+  kind: SessionKind,
+  startedUtc: number,
+  nowMs: number,
+  segments: SessionSegmentRecord[],
+): Promise<number | null> {
+  if (!trackingEnabled || kind !== "focus" || startedUtc <= 0) return null;
+  const pickups = await locusNative.queryPickups(startedUtc * 1000, nowMs);
+  return pickups && countPickups(pickups, focusRunsFromSegments(segments));
+}
+
 async function commitSessionAsync(params: {
   id: string;
   kind: SessionKind;
@@ -631,15 +694,24 @@ async function commitSessionAsync(params: {
   finishRoundsTotal?: number;
   onDone: (finish: SessionFinish | null) => void;
 }) {
-  const finalActivities = await fetchFinalUsageActivities(
-    params.trackingEnabled,
-    params.kind,
-    params.startedAtUtc,
-    params.nowMs,
-    params.rules,
-    params.overrides,
-    params.fallbackActivities,
-  );
+  const [finalActivities, pickupCount] = await Promise.all([
+    fetchFinalUsageActivities(
+      params.trackingEnabled,
+      params.kind,
+      params.startedAtUtc,
+      params.nowMs,
+      params.rules,
+      params.overrides,
+      params.fallbackActivities,
+    ),
+    fetchFinalPickupCount(
+      params.trackingEnabled,
+      params.kind,
+      params.startedAtUtc,
+      params.nowMs,
+      params.segments,
+    ),
+  ]);
   const { deepSec, localDate } = commitSession({
     id: params.id,
     kind: params.kind,
@@ -658,6 +730,7 @@ async function commitSessionAsync(params: {
     taskId: params.taskId,
     activities: finalActivities,
     segments: params.segments,
+    pickupCount,
   });
   if (pendingFeel && pendingFeel.sessionId === params.id) {
     setSessionSubjectiveFeel(params.id, pendingFeel.feel);
@@ -913,6 +986,7 @@ function applyRemoteMirror(
   const pauseStartMs =
     remote.pauseStartUtcMs != null ? remote.pauseStartUtcMs - clockOffsetMs : null;
   const sessionStartedUtc = remote.sessionStartedUtc ?? Math.floor(nowMs / 1000);
+  mirrorFocus = trackRemoteFocus(mirrorFocus, remote, clockOffsetMs, nowMs);
   const sameMirroredSession =
     wasMirroring && prev.sessionId === remote.sessionId && remote.sessionId != null;
 
@@ -1247,6 +1321,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
   sessionOverrides: new Map(),
   todayActivity: EMPTY_ACTIVITY,
   sessionActivity: EMPTY_ACTIVITY,
+  phoneUse: null,
 
   elapsedSec: 0,
   remainingSec: 1500,
@@ -1373,6 +1448,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
         if (!status.connected) {
           lastRemote = null;
           lastPhoneFgSent = null;
+          // Whatever was on its way may be lost
+          lastPickupsSent = null;
           clearActiveDistractionAlert();
           if (prev.companion.kind === "mirroring" && prev.companion.link === "connected") {
             nextCompanion = {
@@ -1794,7 +1871,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       const startMs = s.sessionStartedUtc * 1000;
       const endMs = Date.now();
       const cachedPkgs = Array.from(getCachedIconMap().keys());
-      const intervals = await locusNative.queryUsageIntervals(startMs, endMs, cachedPkgs);
+      const [intervals, pickups] = await Promise.all([
+        locusNative.queryUsageIntervals(startMs, endMs, cachedPkgs),
+        locusNative.queryPickups(startMs, endMs),
+      ]);
 
       const cur = get();
       if (cur.sessionId !== s.sessionId) return cur.activities;
@@ -1823,7 +1903,12 @@ export const useLocusStore = create<LocusState>((set, get) => ({
         clearActiveDistractionAlert();
       }
 
-      set({ activities: events, currentActivity: null });
+      const runs = focusRunsFromSegments(closeSegmentToList(cur, Math.ceil(endMs / 1000)));
+      set({
+        activities: events,
+        currentActivity: null,
+        phoneUse: pickups && cur.sessionId ? buildPhoneUse(cur.sessionId, runs, pickups, events) : null,
+      });
       get().refreshActivity();
       return events;
     } finally {
@@ -2918,3 +3003,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     triggerDeltaPush();
   },
 }));
+
+// Sessions end and change in many places, so what no longer fits is dropped here
+useLocusStore.subscribe((s) => {
+  if (!s.phoneUse) return;
+  const measured = s.companion.kind === "mirroring" ? s.phoneDistractionGuard : s.settings.appTrackingEnabled;
+  if (s.phoneUse.sessionId !== s.sessionId || !measured) useLocusStore.setState({ phoneUse: null });
+});

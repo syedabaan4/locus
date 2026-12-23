@@ -1058,14 +1058,16 @@ export class LocusSyncClient {
     appExe?: string | null;
     appName?: string | null;
     classification?: string | null;
-  }): Promise<void> {
-    await this.enqueueEncryptedSend(
+    pickupCount?: number;
+  }): Promise<boolean> {
+    return this.enqueueEncryptedSend(
       {
         type: "phone_foreground",
         sessionId: ev.sessionId,
         appExe: ev.appExe ?? null,
         appName: ev.appName ?? null,
         classification: ev.classification ?? null,
+        pickupCount: ev.pickupCount,
       },
       false,
     );

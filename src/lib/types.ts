@@ -239,6 +239,8 @@ export interface RibbonBlock {
   segments: RibbonSegment[];
   distractionTicks: number[];
   sourcePlatform?: "windows" | "android" | null;
+  /** Times the phone was picked up during focus. Null when nothing measured it. */
+  pickupCount?: number | null;
 }
 
 export interface DailyTaskAllocation {

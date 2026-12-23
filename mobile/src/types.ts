@@ -129,6 +129,19 @@ export interface ActivitySummary {
   apps: AppBreakdownItem[];
 }
 
+/** What the phone was used for during the current focus session. Pauses and breaks don't count. */
+export interface PhoneUse {
+  sessionId: string;
+  pickups: number;
+  /** Time in other apps. Locus and the launcher don't count. */
+  phoneSec: number;
+  distractedSec: number;
+  /** When the phone was last used during focus, or null if it hasn't been touched. */
+  lastUsedUtc: number | null;
+  /** Longest first. */
+  apps: { appExe: string; appName: string; classification: Classification; durationSec: number }[];
+}
+
 export interface SessionSummaryRow {
   id: string;
   kind: SessionKind;
@@ -143,6 +156,8 @@ export interface SessionSummaryRow {
   endedAtUtc: number;
   localDate: string;
   sourcePlatform?: "windows" | "android" | null;
+  /** Times the phone was picked up during focus. Null when nothing measured it. */
+  pickupCount?: number | null;
 }
 
 export interface DailyAnalytics {
@@ -349,6 +364,8 @@ export interface SyncSessionRow {
   localDow: number;
   sourceDeviceId: string | null;
   sourcePlatform: SyncPlatform | null;
+  /** Missing from an app that doesn't know it yet. */
+  pickupCount?: number | null;
 }
 
 export interface SyncSessionBundle {
