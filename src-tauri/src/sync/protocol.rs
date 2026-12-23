@@ -153,6 +153,9 @@ pub struct LiveTimerSyncState {
     pub pause_start_utc_ms: Option<i64>,
     #[serde(default, deserialize_with = "de_null_i64_default")]
     pub session_started_utc: i64,
+    /// Lets the phone place its own use in the session even if it missed some of the pauses.
+    #[serde(default)]
+    pub focus_runs: Vec<(i64, Option<i64>)>,
     pub away_sec: i64,
     pub break_complete: bool,
     pub host_idle_sec: i64,

@@ -2382,3 +2382,29 @@ fn sync_carries_edits_and_deletes_made_within_the_same_second() {
     send();
     assert!(get_task_by_id(&b, &task.id).unwrap().is_none());
 }
+
+#[test]
+fn focus_runs_cover_the_whole_session_after_pauses_and_a_restart() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    assert!(engine.focus_runs().is_empty());
+    let task = create_task(&db, "Switched to", None, None).unwrap();
+    let t0 = noon_yesterday();
+
+    engine.start_focus(&db, None, None, 0, t0).unwrap();
+    // Changing task splits the segment, not the focus
+    engine.set_active_task(&db, Some(task.id), t0 + 60).unwrap();
+    assert_eq!(engine.focus_runs(), vec![(t0, None)]);
+
+    engine.pause(&db, 100_000, t0 + 100);
+    assert_eq!(engine.focus_runs(), vec![(t0, Some(t0 + 100))]);
+    engine.resume(&db, 200_000, t0 + 200);
+    engine.pause(&db, 300_000, t0 + 300);
+
+    let mut engine = TimerEngine::new(&db).unwrap();
+    engine.resume(&db, 400_000, t0 + 400);
+    assert_eq!(
+        engine.focus_runs(),
+        vec![(t0, Some(t0 + 100)), (t0 + 200, Some(t0 + 300)), (t0 + 400, None)]
+    );
+}

@@ -460,7 +460,7 @@ async function pollPhoneDistractionGuard(get: StoreGet): Promise<void> {
     }
 
     if (pickups && mirrorFocus?.sessionId === pollSessionId) {
-      const phoneUse = buildPhoneUse(pollSessionId, mirrorFocus.runs, pickups, used);
+      const phoneUse = buildPhoneUse(pollSessionId, mirrorFocus.runs, pickups, used, mirrorFocus.missingSec);
       useLocusStore.setState({ phoneUse });
       reportPickups(pollSessionId, phoneUse.pickups);
     }

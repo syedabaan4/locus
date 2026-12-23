@@ -21,10 +21,13 @@ export interface RemoteFocus {
   pauseCount: number;
   pausedSec: number;
   seenMs: number;
+  /** Focus from before the known runs, which an older desktop doesn't say more about. */
+  missingSec: number;
 }
 
 /**
- * States can go missing while the phone is disconnected. One missed pause can be worked out from how
+ * The desktop sends all of a session's runs. Older versions don't, so there they are worked out from
+ * each state. States can go missing while the phone is disconnected. One missed pause can be worked out from how
  * long it took. After several, only what's certain is kept, so a pickup during a pause isn't counted.
  */
 export function trackRemoteFocus(
@@ -35,6 +38,26 @@ export function trackRemoteFocus(
 ): RemoteFocus | null {
   if (!remote.sessionId || remote.kind !== "focus") return null;
   const toLocalMs = (utcMs: number | null) => (utcMs ? utcMs - clockOffsetMs : nowMs);
+  const isRunning = remote.phase === "runningFocus" || remote.phase === "overtimeFocus";
+
+  if (remote.focusRuns?.length) {
+    const runs = remote.focusRuns.map(([start, end]) => ({
+      startMs: toLocalMs(start * 1000),
+      endMs: end == null ? Infinity : toLocalMs(end * 1000),
+    }));
+    return {
+      sessionId: remote.sessionId,
+      runs,
+      pauseCount: remote.pauseCount,
+      pausedSec: remote.accumulatedPausedSec,
+      seenMs: nowMs,
+      missingSec: 0,
+    };
+  }
+
+  const accumulatedSec = remote.accumulatedActiveSec + remote.accumulatedOvertimeSec;
+  const missingFrom = (runs: FocusRun[]) =>
+    Math.max(0, accumulatedSec - focusMsUntil(isRunning ? toLocalMs(remote.runStartUtcMs) : nowMs, runs) / 1000);
 
   const startedMs = toLocalMs(remote.sessionStartedUtc ? remote.sessionStartedUtc * 1000 : null);
   const known: RemoteFocus =
@@ -46,6 +69,7 @@ export function trackRemoteFocus(
           pauseCount: 0,
           pausedSec: 0,
           seenMs: startedMs,
+          missingSec: 0,
         };
   const runs = known.runs.slice(0, -1);
   const last = known.runs[known.runs.length - 1];
@@ -53,10 +77,10 @@ export function trackRemoteFocus(
   const endLast = (endMs: number) => runs.push({ startMs: last.startMs, endMs: Math.max(last.startMs, endMs) });
   const lastCertainMs = last.endMs === Infinity ? known.seenMs : last.endMs;
 
-  if (remote.phase !== "runningFocus" && remote.phase !== "overtimeFocus") {
+  if (!isRunning) {
     if (last.endMs !== Infinity) return known;
     endLast(pauses <= 1 ? toLocalMs(remote.pauseStartUtcMs) : lastCertainMs);
-    return { ...known, runs };
+    return { ...known, runs, missingSec: missingFrom(runs) };
   }
 
   if (pauses <= 0) {
@@ -74,7 +98,12 @@ export function trackRemoteFocus(
     pauseCount: remote.pauseCount,
     pausedSec: remote.accumulatedPausedSec,
     seenMs: nowMs,
+    missingSec: missingFrom(runs),
   };
+}
+
+function focusMsUntil(ms: number, runs: FocusRun[]): number {
+  return runs.reduce((sum, r) => sum + Math.max(0, Math.min(ms, r.endMs) - r.startMs), 0);
 }
 
 function inFocus(ms: number, runs: FocusRun[]): boolean {
@@ -96,14 +125,14 @@ export function buildPhoneUse(
   runs: FocusRun[],
   pickups: PickupResult[],
   activities: ActivityEventRecord[],
+  missingSec = 0,
 ): PhoneUse {
   const counted = pickups.filter((p) => isPickupInFocus(p, runs));
   const apps = new Map<string, PhoneUse["apps"][number]>();
   let phoneSec = 0;
   let distractedSec = 0;
   const marks: PhoneUse["marks"] = [];
-  const focusSecAt = (ms: number) =>
-    runs.reduce((sum, r) => sum + Math.max(0, Math.min(ms, r.endMs) - r.startMs), 0) / 1000;
+  const focusSecAt = (ms: number) => missingSec + focusMsUntil(ms, runs) / 1000;
 
   for (const p of counted) {
     if (!p.glanced) continue;

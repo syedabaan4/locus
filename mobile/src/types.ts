@@ -273,6 +273,8 @@ export interface LiveTimerSyncState {
   runStartUtcMs: number | null;
   pauseStartUtcMs: number | null;
   sessionStartedUtc: number | null;
+  /** Every stretch of focus as [start, end] in UTC seconds; no end while it's going. Older desktops don't send it. */
+  focusRuns?: [number, number | null][];
   awaySec: number;
   breakComplete: boolean;
   hostIdleSec: number;

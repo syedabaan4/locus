@@ -1429,6 +1429,31 @@ impl TimerEngine {
         }
     }
 
+    /// Every stretch of focus in the session as (start, end), without its pauses. The one still
+    /// going has no end.
+    pub fn focus_runs(&self) -> Vec<(i64, Option<i64>)> {
+        if self.session_id.is_none() || self.kind != "focus" {
+            return Vec::new();
+        }
+        let closed = self
+            .segments
+            .iter()
+            .filter(|s| s.segment_type == "active" || s.segment_type == "overtime")
+            .map(|s| (s.started_at_utc, Some(s.ended_at_utc)));
+        let open = matches!(self.phase, TimerPhase::RunningFocus | TimerPhase::OvertimeFocus)
+            .then_some((self.current_segment_start_utc, None));
+
+        let mut runs: Vec<(i64, Option<i64>)> = Vec::new();
+        for (start, end) in closed.chain(open) {
+            match runs.last_mut() {
+                // Changing task or going into overtime starts a new segment without a pause
+                Some(last) if last.1.is_some_and(|prev_end| start <= prev_end) => last.1 = end,
+                _ => runs.push((start, end)),
+            }
+        }
+        runs
+    }
+
     fn current_active_sec(&self, now_unbiased_ms: u64) -> i64 {
         match self.phase {
             TimerPhase::RunningFocus | TimerPhase::RunningBreak => {
