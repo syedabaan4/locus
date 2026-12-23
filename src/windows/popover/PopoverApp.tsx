@@ -297,6 +297,7 @@ export function PopoverApp() {
         transition: { duration: 0.18, ease: EASE },
       };
 
+  const startLabel = snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Start round ${roundIdx}` : "Start focus";
   const meta = isOvertime
     ? "Overtime"
     : isBreak
@@ -397,7 +398,7 @@ export function PopoverApp() {
                         {isIdle ? (
                           <Button size="lg" className="rounded-full px-5 shadow-lg shadow-black/15 dark:shadow-black/30" onClick={() => void startFocus()}>
                             <Play className="fill-current" />
-                            Start focus
+                            {startLabel}
                           </Button>
                         ) : (
                           <>
@@ -471,7 +472,7 @@ export function PopoverApp() {
                         const n = i + 1;
                         const fill = n < roundIdx ? 1 : n === roundIdx ? (isOvertime ? 1 : roundProgress) : 0;
                         return (
-                          <div key={i} className="h-1.5 overflow-hidden rounded-full bg-foreground/10">
+                          <div key={i} className="relative h-1.5 overflow-hidden rounded-full bg-foreground/10">
                             <div
                               className={cn(
                                 "h-full rounded-full transition-transform duration-500 ease-(--ease-out)",
@@ -483,6 +484,20 @@ export function PopoverApp() {
                               )}
                               style={{ transform: `scaleX(${fill})`, transformOrigin: "left" }}
                             />
+                            <AnimatePresence initial={false}>
+                              {isBreakDone && n === roundIdx && (
+                                <motion.div
+                                  key="next"
+                                  initial={{ opacity: 0 }}
+                                  animate={{ opacity: 1 }}
+                                  exit={{ opacity: 0 }}
+                                  transition={{ duration: 0.18, ease: EASE }}
+                                  className="absolute inset-0"
+                                >
+                                  <div className="size-full rounded-full bg-break break-done-breathe" />
+                                </motion.div>
+                              )}
+                            </AnimatePresence>
                           </div>
                         );
                       })}
@@ -588,36 +603,6 @@ export function PopoverApp() {
                       >
                         Discard
                       </Button>
-                    </div>
-                  </Prompt>
-                )}
-                {isBreakDone && !isAway && (
-                  <Prompt key="break-done">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="size-2 shrink-0 rounded-full bg-break break-done-breathe" aria-hidden="true" />
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium leading-tight">Break complete</p>
-                          <p className="text-xs text-muted-foreground">
-                            {snapshot?.mode === "pomodoro" && roundIdx > 1
-                              ? `Ready for Round ${roundIdx} of ${roundsTotal}.`
-                              : "Ready for your next focus round."}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          className="text-muted-foreground"
-                          onClick={async () => setSnapshot(await api.dismissBreakComplete())}
-                        >
-                          Dismiss
-                        </Button>
-                        <Button size="xs" onClick={() => void startFocus()}>
-                          {snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Round ${roundIdx}` : "Start"}
-                        </Button>
-                      </div>
                     </div>
                   </Prompt>
                 )}

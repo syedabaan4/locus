@@ -1223,9 +1223,9 @@ export function PillApp() {
                           <button
                             type="button"
                             data-no-drag="true"
-                            aria-label={snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Start Round ${roundIdx}` : "Start focus"}
+                            aria-label={snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Start round ${roundIdx}` : "Start focus"}
                             onClick={(e) => void handleStartFocus(e)}
-                            title={snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Start Round ${roundIdx}` : "Start focus"}
+                            title={snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Start round ${roundIdx}` : "Start focus"}
                             style={{ width: btnPx, height: btnPx, marginLeft: iconEdgePx }}
                             className="shrink-0 transition-[transform,background-color,filter] duration-150 active:scale-95 rounded-full bg-focus hover:brightness-110 text-black flex items-center justify-center cursor-pointer"
                           >

@@ -209,7 +209,6 @@ interface LocusState {
   restoreDiscardedSession: () => void;
   startBreakNow: () => void;
   skipBreak: () => void;
-  dismissBreakComplete: () => void;
   clearFinish: () => void;
   selectPreset: (presetId: string) => void;
   setRounds: (rounds: number) => void;
@@ -1985,6 +1984,11 @@ export const useLocusStore = create<LocusState>((set, get) => ({
         curComp.disconnectedSinceMs != null &&
         nowMs - curComp.disconnectedSinceMs > 10_000
       ) {
+        // Nothing is running there after a break, so there's no timer to have lost
+        if (s.phase === "idle") {
+          clearMirrorToIdle(set, get);
+          return;
+        }
         set({ companion: { ...curComp, link: "lost" } });
       }
 
@@ -2762,16 +2766,6 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     get().refreshData();
     if (s.kind !== "focus" && s.phase !== "idle" && s.sessionId) {
       triggerDeltaPush();
-    }
-  },
-
-  dismissBreakComplete: () => {
-    if (get().companion.kind === "mirroring") {
-      sendRemoteCommand(get, { command: "dismiss_break_complete" });
-      return;
-    }
-    if (get().breakComplete) {
-      set({ breakComplete: false });
     }
   },
 

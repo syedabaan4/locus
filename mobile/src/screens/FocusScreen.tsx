@@ -18,6 +18,7 @@ import {
   Trash2,
 } from "lucide-react-native";
 import { CLASSIFICATION_DOT, CLASSIFICATION_LABEL, CLASSIFICATIONS } from "@/components/locus/classification";
+import { NextRoundPulse } from "@/components/locus/next-round-pulse";
 import { PhoneUseLine } from "@/components/locus/phone-use";
 import { RollingDigits } from "@/components/locus/rolling-digits";
 import { Screen } from "@/components/locus/screen";
@@ -77,7 +78,6 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
     discardSession,
     startBreakNow,
     skipBreak,
-    dismissBreakComplete,
     selectPreset,
     setRounds,
     setActiveTask,
@@ -94,7 +94,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
     phoneDistractionGuard,
     setPhoneDistractionGuard,
   } = useLocusStore(
-    useShallow((s) => ({ presets: s.presets, tasks: s.tasks, settings: s.settings, phase: s.phase, kind: s.kind, presetId: s.presetId, roundIndex: s.roundIndex, roundsBeforeLong: s.roundsBeforeLong, activeTaskId: s.activeTaskId, plannedSec: s.plannedSec, elapsedSec: s.elapsedSec, remainingSec: s.remainingSec, overtimeSec: s.overtimeSec, todayFocusSecCached: s.todayFocusSecCached, lastFinishedSessionId: s.lastFinishedSessionId, feelPromptUntilUtc: s.feelPromptUntilUtc, breakComplete: s.breakComplete, todayActivity: s.todayActivity, sessionActivity: s.sessionActivity, phoneUse: s.phoneUse, startFocus: s.startFocus, togglePause: s.togglePause, stopTimer: s.stopTimer, discardSession: s.discardSession, startBreakNow: s.startBreakNow, skipBreak: s.skipBreak, dismissBreakComplete: s.dismissBreakComplete, selectPreset: s.selectPreset, setRounds: s.setRounds, setActiveTask: s.setActiveTask, submitFeel: s.submitFeel, saveCustomPreset: s.saveCustomPreset, removeCustomPreset: s.removeCustomPreset, reclassifyApp: s.reclassifyApp, updateSettings: s.updateSettings, companion: s.companion, detachMirroredTimer: s.detachMirroredTimer, resolveRemoteAway: s.resolveRemoteAway, syncNow: s.syncNow, syncStatus: s.syncStatus, phoneDistractionGuard: s.phoneDistractionGuard, setPhoneDistractionGuard: s.setPhoneDistractionGuard })),
+    useShallow((s) => ({ presets: s.presets, tasks: s.tasks, settings: s.settings, phase: s.phase, kind: s.kind, presetId: s.presetId, roundIndex: s.roundIndex, roundsBeforeLong: s.roundsBeforeLong, activeTaskId: s.activeTaskId, plannedSec: s.plannedSec, elapsedSec: s.elapsedSec, remainingSec: s.remainingSec, overtimeSec: s.overtimeSec, todayFocusSecCached: s.todayFocusSecCached, lastFinishedSessionId: s.lastFinishedSessionId, feelPromptUntilUtc: s.feelPromptUntilUtc, breakComplete: s.breakComplete, todayActivity: s.todayActivity, sessionActivity: s.sessionActivity, phoneUse: s.phoneUse, startFocus: s.startFocus, togglePause: s.togglePause, stopTimer: s.stopTimer, discardSession: s.discardSession, startBreakNow: s.startBreakNow, skipBreak: s.skipBreak, selectPreset: s.selectPreset, setRounds: s.setRounds, setActiveTask: s.setActiveTask, submitFeel: s.submitFeel, saveCustomPreset: s.saveCustomPreset, removeCustomPreset: s.removeCustomPreset, reclassifyApp: s.reclassifyApp, updateSettings: s.updateSettings, companion: s.companion, detachMirroredTimer: s.detachMirroredTimer, resolveRemoteAway: s.resolveRemoteAway, syncNow: s.syncNow, syncStatus: s.syncStatus, phoneDistractionGuard: s.phoneDistractionGuard, setPhoneDistractionGuard: s.setPhoneDistractionGuard })),
   );
   const { width } = useWindowDimensions();
 
@@ -184,6 +184,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
               ? `${formatDuration(liveTodayFocus)} today`
               : "";
 
+  const startLabel = preset?.mode === "pomodoro" && roundIndex > 1 ? `Start round ${roundIndex}` : "Start focus";
   const roundProgress = isBreak
     ? 1
     : isIdle || !plannedSec
@@ -296,7 +297,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
             {isAway ? null : isIdle ? (
               <Button size="lg" className="rounded-full px-5" disabled={isMirrorLost || isStartingDesktop} onPress={() => startFocus()}>
                 <Icon as={Play} className="size-4" fill="currentColor" />
-                <Text>{isStartingDesktop ? "Starting…" : "Start focus"}</Text>
+                <Text>{isStartingDesktop ? "Starting…" : startLabel}</Text>
               </Button>
             ) : (
               <>
@@ -375,6 +376,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
                       )}
                       style={{ width: `${Math.round(fill * 100)}%` }}
                     />
+                    {isBreakDone && n === roundIndex && <NextRoundPulse />}
                   </View>
                 );
               })}
@@ -451,7 +453,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
                     : usageAccess === false
                       ? `Running on ${ownerLabel}`
                       : `Running on ${ownerLabel} · Phone distractions count`
-                  : `Running on ${ownerLabel}`}
+                  : `${isIdle ? "Starts" : "Running"} on ${ownerLabel}`}
               </Text>
               {isFocusActive && !phoneDistractionGuard && (
                 <Button
@@ -538,35 +540,6 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
             </Button>
             <Button size="sm" variant="ghost" onPress={detachMirroredTimer}>
               <Text className="text-muted-foreground">Dismiss</Text>
-            </Button>
-          </View>
-        </Animated.View>
-      )}
-
-      {/* Break complete */}
-      {isBreakDone && (
-        <Animated.View
-          entering={FadeIn.duration(200)}
-          exiting={FadeOut.duration(140)}
-          className="mb-5 gap-3 rounded-xl border border-border bg-card p-4"
-        >
-          <View className="flex-row items-center gap-2.5">
-            <View className="size-2 shrink-0 rounded-full bg-break" />
-            <View className="min-w-0 flex-1">
-              <Text className="text-sm font-medium">Break complete</Text>
-              <Text className="text-xs text-muted-foreground">
-                {preset?.mode === "pomodoro" && roundIndex > 1
-                  ? `Ready for Round ${roundIndex} of ${roundsBeforeLong}.`
-                  : "Ready for your next focus round."}
-              </Text>
-            </View>
-          </View>
-          <View className="flex-row justify-end gap-2">
-            <Button size="sm" variant="ghost" disabled={isMirrorLost} onPress={dismissBreakComplete}>
-              <Text className="text-muted-foreground">Dismiss</Text>
-            </Button>
-            <Button size="sm" disabled={isMirrorLost || isStartingDesktop} onPress={() => startFocus()}>
-              <Text>{preset?.mode === "pomodoro" && roundIndex > 1 ? `Round ${roundIndex}` : "Start"}</Text>
             </Button>
           </View>
         </Animated.View>

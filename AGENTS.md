@@ -104,7 +104,7 @@ The popover's transparent window is 448×592 in Tauri, so preview it at a deskto
 - **Keep it plain.** The UI was deliberately cleaned of LLM-style decoration. Don't reintroduce:
   - glows, drop-shadows used as glows, backdrop blur, gradient fills, or blur-in transitions (`.pill-island` is intentionally borderless with no state tint or glow);
   - pulsing or pinging dots;
-  - looping animations on static states (the one intentional exception is the `bot-avatars` bot in `PillBot.tsx`, shown in the idle orb, the hover bar and the active pill's glyph slot);
+  - looping animations on static states (two intentional exceptions: the `bot-avatars` bot in `PillBot.tsx`, shown in the idle orb, the hover bar and the active pill's glyph slot, and `break-done-breathe`, which breathes blue on the notch and on the next round's bar once a break is over, in both apps);
   - cards nested in cards, or a grid of identical stat cards (use `StatGrid`/`StatCard`, a row divided by hairlines);
   - decorative icons on headings, stats or empty states (icons belong on icon-only buttons and in navigation);
   - small uppercase labels above headings, or sparkle icons;
