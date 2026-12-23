@@ -33,7 +33,7 @@ import {
 import type { MonthlyAnalytics } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type Metric = "deep" | "total" | "quality";
+type Metric = "total" | "deep" | "quality";
 
 const trendConfig = {
   focus: { label: "Daily focus", color: "var(--chart-2)" },
@@ -45,7 +45,7 @@ const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 export function MonthlyView() {
   const [yearMonth, setYearMonth] = useState(currentYearMonth);
-  const [metric, setMetric] = useState<Metric>("deep");
+  const [metric, setMetric] = useState<Metric>("total");
   const [data, setData] = useState<MonthlyAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -161,8 +161,8 @@ export function MonthlyView() {
                   onValueChange={(v) => v && setMetric(v as Metric)}
                   aria-label="Calendar metric"
                 >
-                  <ToggleGroupItem value="deep" className="px-3">Deep</ToggleGroupItem>
                   <ToggleGroupItem value="total" className="px-3">Total</ToggleGroupItem>
+                  <ToggleGroupItem value="deep" className="px-3">Deep</ToggleGroupItem>
                   <ToggleGroupItem value="quality" className="px-3">Quality</ToggleGroupItem>
                 </ToggleGroup>
               </CardAction>

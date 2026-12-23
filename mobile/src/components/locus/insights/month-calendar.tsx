@@ -8,11 +8,11 @@ import { formatDuration, formatHumanDate, localDateStr } from "@/format";
 import { cn } from "@/lib/utils";
 import { ChartDetail, StrengthLegend } from "./chart";
 
-type Metric = "deep" | "total" | "quality";
+type Metric = "total" | "deep" | "quality";
 
 const METRICS: { value: Metric; label: string; noun: string }[] = [
-  { value: "deep", label: "Deep", noun: "deep work" },
   { value: "total", label: "Total", noun: "focus" },
+  { value: "deep", label: "Deep", noun: "deep work" },
   { value: "quality", label: "Quality", noun: "quality" },
 ];
 
@@ -20,7 +20,7 @@ const valueOf = (d: MonthDay, metric: Metric) =>
   metric === "quality" ? (d.avgQuality ?? 0) : metric === "deep" ? d.deepSec : d.focusSec;
 
 export function MonthCalendar({ ym, days }: { ym: string; days: MonthDay[] }) {
-  const [metric, setMetric] = useState<Metric>("deep");
+  const [metric, setMetric] = useState<Metric>("total");
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const today = localDateStr();
   const max = metric === "quality" ? 100 : Math.max(1, ...days.map((d) => valueOf(d, metric)));
