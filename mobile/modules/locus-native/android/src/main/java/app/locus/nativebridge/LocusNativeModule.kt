@@ -1367,9 +1367,9 @@ class LocusNativeModule : Module() {
                 @Suppress("DEPRECATION")
                 val addresses =
                   if (Build.VERSION.SDK_INT >= 34) resolved.hostAddresses else listOfNotNull(resolved.host)
-                val host = addresses.firstOrNull { it is Inet4Address }?.hostAddress
+                val hosts = addresses.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
                 val port = resolved.port
-                if (!host.isNullOrBlank() && port > 0) {
+                if (hosts.isNotEmpty() && port > 0) {
                   val attrs = try {
                     resolved.attributes ?: emptyMap()
                   } catch (_: Exception) {
@@ -1391,7 +1391,7 @@ class LocusNativeModule : Module() {
                     sendEvent(
                       "onDesktopDiscovered",
                       mapOf(
-                        "host" to host,
+                        "hosts" to hosts,
                         "port" to port,
                         "deviceId" to deviceId,
                         "name" to name,

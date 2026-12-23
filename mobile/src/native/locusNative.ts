@@ -75,7 +75,8 @@ export interface NativeActionEvent {
 }
 
 export interface DesktopDiscoveredEvent {
-  host: string;
+  /** A computer can still list the address of a network it has left, so any of these may not answer. */
+  hosts: string[];
   port: number;
   deviceId: string;
   name: string;

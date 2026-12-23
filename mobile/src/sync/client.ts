@@ -319,7 +319,7 @@ export class LocusSyncClient {
   private syncSafetyTimer: ReturnType<typeof setTimeout> | null = null;
   private nsdUnsub: (() => void) | null = null;
   private nsdTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
-  private nsdResolve: ((res: { host: string; port: number } | null) => void) | null = null;
+  private nsdResolve: ((res: { hosts: string[]; port: number } | null) => void) | null = null;
 
   private pairedDevice: PairedDeviceInfo | null = null;
   private deviceId = "";
@@ -715,9 +715,16 @@ export class LocusSyncClient {
         const discovered = await this.discoverDesktopViaNsd(desktop.deviceId);
         if (epoch !== this.connectionEpoch) return;
         if (discovered) {
-          sock = await connectSocket(discovered.host, discovered.port, CONNECT_TIMEOUT_MS);
-          hostUsed = discovered.host;
-          portUsed = discovered.port;
+          for (const host of discovered.hosts) {
+            try {
+              sock = await connectSocket(host, discovered.port, CONNECT_TIMEOUT_MS);
+              hostUsed = host;
+              portUsed = discovered.port;
+              break;
+            } catch {
+              if (epoch !== this.connectionEpoch) return;
+            }
+          }
         }
       }
       if (epoch !== this.connectionEpoch) {
@@ -1433,12 +1440,12 @@ export class LocusSyncClient {
 
   private async discoverDesktopViaNsd(
     targetDeviceId: string,
-  ): Promise<{ host: string; port: number } | null> {
+  ): Promise<{ hosts: string[]; port: number } | null> {
     this.stopNsd();
 
-    return new Promise<{ host: string; port: number } | null>((resolve) => {
+    return new Promise<{ hosts: string[]; port: number } | null>((resolve) => {
       let finished = false;
-      const finish = (result: { host: string; port: number } | null) => {
+      const finish = (result: { hosts: string[]; port: number } | null) => {
         if (finished) return;
         finished = true;
         this.nsdResolve = null;
@@ -1449,8 +1456,9 @@ export class LocusSyncClient {
       this.nsdResolve = finish;
 
       this.nsdUnsub = locusNative.onDesktopDiscovered((ev) => {
-        if (ev.deviceId === targetDeviceId && isUsableHost(ev.host) && ev.port > 0) {
-          finish({ host: ev.host, port: ev.port });
+        const hosts = ev.hosts.filter(isUsableHost);
+        if (ev.deviceId === targetDeviceId && hosts.length > 0 && ev.port > 0) {
+          finish({ hosts, port: ev.port });
         }
       });
 
