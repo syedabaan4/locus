@@ -12,6 +12,13 @@ use crate::engine::timer::{TimerEngine, TimerSideEffect};
 use crate::models::{ActivityEventRecord, SessionSegmentRecord, TimerPhase};
 use chrono::{Duration, Local};
 
+/// A start time whose whole session stays on one day, so tests that check a day's totals also pass
+/// just after midnight.
+fn noon_yesterday() -> i64 {
+    let day = Local::now().date_naive() - chrono::Duration::days(1);
+    day.and_hms_opt(12, 0, 0).unwrap().and_local_timezone(Local).unwrap().timestamp()
+}
+
 #[test]
 fn app_rule_classification_matches_browser_titles_before_browser_fallback() {
     let db = Database::open_in_memory().unwrap();
@@ -43,7 +50,7 @@ fn timer_gentle_overtime_and_task_switching_commits_segments_and_rollups() {
     let pomo = presets.iter().find(|p| p.id == "preset_25_5").unwrap().clone();
     engine.preset = pomo;
 
-    let t0_utc = chrono::Utc::now().timestamp() - 2000;
+    let t0_utc = noon_yesterday();
     let fx = engine
         .start_focus(&db, None, Some(t1.id.clone()), 1_000, t0_utc)
         .unwrap();
@@ -70,7 +77,7 @@ fn timer_gentle_overtime_and_task_switching_commits_segments_and_rollups() {
     assert_eq!(engine.phase, TimerPhase::RunningBreak);
     assert!(brk_fx.contains(&TimerSideEffect::PhaseChanged(TimerPhase::RunningBreak)));
 
-    let today = Local::now().format("%Y-%m-%d").to_string();
+    let today = crate::db::queries::local_date_parts(t0_utc).0;
     let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
     assert_eq!(daily.total_focus_sec, 1800);
     assert_eq!(daily.extended_count, 1);
@@ -82,7 +89,7 @@ fn timer_gentle_overtime_and_task_switching_commits_segments_and_rollups() {
 fn timer_unbiased_clock_ignores_sleep_and_prompts_when_away_long() {
     let db = Database::open_in_memory().unwrap();
     let mut engine = TimerEngine::new(&db).unwrap();
-    let t0_utc = chrono::Utc::now().timestamp() - 1000;
+    let t0_utc = noon_yesterday();
 
     engine.start_focus(&db, None, None, 10_000, t0_utc).unwrap();
 
@@ -103,7 +110,7 @@ fn timer_unbiased_clock_ignores_sleep_and_prompts_when_away_long() {
         .unwrap();
     assert_eq!(engine.phase, TimerPhase::Idle);
 
-    let today = Local::now().format("%Y-%m-%d").to_string();
+    let today = crate::db::queries::local_date_parts(t0_utc).0;
     let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
     assert_eq!(daily.total_focus_sec, 120);
 }
@@ -198,7 +205,7 @@ fn idle_guard_prompts_and_trims_idle_time_without_losing_prior_focus() {
     let db = Database::open_in_memory().unwrap();
     let mut engine = TimerEngine::new(&db).unwrap();
     engine.settings.idle_threshold_sec = 300;
-    let t0_utc = chrono::Utc::now().timestamp() - 1200;
+    let t0_utc = noon_yesterday();
 
     engine.start_focus(&db, None, None, 1_000, t0_utc).unwrap();
 
@@ -213,7 +220,7 @@ fn idle_guard_prompts_and_trims_idle_time_without_losing_prior_focus() {
         .unwrap();
     assert_eq!(engine.phase, TimerPhase::Idle);
 
-    let today = Local::now().format("%Y-%m-%d").to_string();
+    let today = crate::db::queries::local_date_parts(t0_utc).0;
     let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
     assert_eq!(daily.total_focus_sec, 600);
 }
@@ -222,7 +229,7 @@ fn idle_guard_prompts_and_trims_idle_time_without_losing_prior_focus() {
 fn discard_and_restore_active_session_does_not_persist_or_pollute_rollups() {
     let db = Database::open_in_memory().unwrap();
     let mut engine = TimerEngine::new(&db).unwrap();
-    let t0_utc = chrono::Utc::now().timestamp() - 900;
+    let t0_utc = noon_yesterday();
 
     engine.start_focus(&db, None, None, 1_000, t0_utc).unwrap();
     engine.on_foreground_change("code.exe", "main.rs - VS Code", 1_000, t0_utc);
@@ -234,7 +241,7 @@ fn discard_and_restore_active_session_does_not_persist_or_pollute_rollups() {
     assert!(fx.contains(&TimerSideEffect::PhaseChanged(TimerPhase::Idle)));
     assert!(load_checkpoint(&db).unwrap().is_none());
 
-    let today = Local::now().format("%Y-%m-%d").to_string();
+    let today = crate::db::queries::local_date_parts(t0_utc).0;
     let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
     assert_eq!(daily.total_focus_sec, 0);
     assert!(daily.ribbon.is_empty());
@@ -260,7 +267,7 @@ fn delete_recorded_session_cascades_and_recomputes_rollups() {
     let db = Database::open_in_memory().unwrap();
     let t1 = create_task(&db, "Write docs", None, None).unwrap();
     let mut engine = TimerEngine::new(&db).unwrap();
-    let t0_utc = chrono::Utc::now().timestamp() - 1200;
+    let t0_utc = noon_yesterday();
 
     engine
         .start_focus(&db, None, Some(t1.id.clone()), 1_000, t0_utc)
@@ -270,7 +277,7 @@ fn delete_recorded_session_cascades_and_recomputes_rollups() {
         .stop_and_commit(&db, 601_000, t0_utc + 600, false)
         .unwrap();
 
-    let today = Local::now().format("%Y-%m-%d").to_string();
+    let today = crate::db::queries::local_date_parts(t0_utc).0;
     let before = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
     assert_eq!(before.total_focus_sec, 600);
     assert_eq!(before.ribbon.len(), 1);
@@ -451,7 +458,7 @@ fn task_reminders_spaced_custom_coalescing_focus_hold_and_completion() {
 fn session_app_override_isolates_from_previous_and_future_sessions() {
     let db = Database::open_in_memory().unwrap();
     let mut engine = TimerEngine::new(&db).unwrap();
-    let t0_utc = chrono::Utc::now().timestamp() - 3600;
+    let t0_utc = noon_yesterday();
 
     // Session 1: YouTube ("Video / Stream") is distracting by default
     engine.start_focus(&db, None, None, 1_000, t0_utc).unwrap();
@@ -512,7 +519,7 @@ fn session_app_override_isolates_from_previous_and_future_sessions() {
     engine.clear_session_overrides();
 
     // Today's breakdown must preserve BOTH Session 1's distracting YouTube AND Session 2's focused YouTube
-    let today = Local::now().format("%Y-%m-%d").to_string();
+    let today = crate::db::queries::local_date_parts(t0_utc).0;
     let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
     let yt_distracting = daily
         .app_breakdown
@@ -669,7 +676,7 @@ fn social_media_and_x_detection_works_across_titles_and_browser_urls() {
 fn timer_tracks_in_browser_tab_switches_from_focused_to_x_com() {
     let db = Database::open_in_memory().unwrap();
     let mut engine = TimerEngine::new(&db).unwrap();
-    let t0_utc = chrono::Utc::now().timestamp() - 600;
+    let t0_utc = noon_yesterday();
 
     engine.start_focus(&db, None, None, 1_000, t0_utc).unwrap();
 
@@ -712,7 +719,7 @@ fn timer_tracks_in_browser_tab_switches_from_focused_to_x_com() {
     assert!(!c3);
 
     engine.stop_and_commit(&db, 241_000, t0_utc + 240, false).unwrap();
-    let today = Local::now().format("%Y-%m-%d").to_string();
+    let today = crate::db::queries::local_date_parts(t0_utc).0;
     let daily = get_daily_analytics(&db, &today, &[], &|_| None).unwrap();
     assert_eq!(daily.app_breakdown.focused_sec, 120);
     assert_eq!(daily.app_breakdown.distracting_sec, 120);
