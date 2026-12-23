@@ -203,15 +203,16 @@ export function DeadlineSheet({
               type="single"
               variant="outline"
               size="sm"
+              className="h-7"
               value={mode}
               onValueChange={(v) => {
                 if (v === "spaced" || v === "custom" || v === "none") setMode(v);
               }}
               aria-label="Reminder schedule mode"
             >
-              <ToggleGroupItem value="spaced" className="h-7 px-2.5 text-xs">Spaced</ToggleGroupItem>
-              <ToggleGroupItem value="custom" className="h-7 px-2.5 text-xs">Custom</ToggleGroupItem>
-              <ToggleGroupItem value="none" className="h-7 px-2.5 text-xs">Off</ToggleGroupItem>
+              <ToggleGroupItem value="spaced" className="px-2.5 text-xs">Spaced</ToggleGroupItem>
+              <ToggleGroupItem value="custom" className="px-2.5 text-xs">Custom</ToggleGroupItem>
+              <ToggleGroupItem value="none" className="px-2.5 text-xs">Off</ToggleGroupItem>
             </ToggleGroup>
           </div>
 

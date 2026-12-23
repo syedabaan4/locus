@@ -3,7 +3,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Text } from "@/components/ui/text";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { cn } from "@/lib/utils";
 import { useLocusStore } from "@/store/useLocusStore";
 import { useToastStore } from "@/store/useToastStore";
 import { friendlySyncError } from "@/sync/copy";
@@ -140,7 +139,7 @@ export function PairDesktopSheet({ open, onClose }: { open: boolean; onClose: ()
           <ToggleGroupItem value="scan" isFirst className="flex-1 shrink">
             <Text>Scan code</Text>
           </ToggleGroupItem>
-          <ToggleGroupItem value="manual" isLast className={cn("flex-1 shrink border-l-0")}>
+          <ToggleGroupItem value="manual" isLast className="flex-1 shrink">
             <Text>Type code</Text>
           </ToggleGroupItem>
         </ToggleGroup>

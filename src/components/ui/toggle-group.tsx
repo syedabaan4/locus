@@ -17,6 +17,8 @@ const ToggleGroupContext = React.createContext<
   spacing: 0,
 })
 
+const OUTLINE_HEIGHT = { default: "h-9", sm: "h-8", lg: "h-10" }
+
 function ToggleGroup({
   className,
   variant,
@@ -37,6 +39,9 @@ function ToggleGroup({
       style={{ "--gap": spacing } as React.CSSProperties}
       className={cn(
         "group/toggle-group flex w-fit items-center gap-[--spacing(var(--gap))] rounded-md data-[spacing=default]:data-[variant=outline]:shadow-xs",
+        // One border around the whole group, so the selected item's fill sits evenly inside it.
+        // The group sets the height; pass another height here, not on the items.
+        variant === "outline" && spacing === 0 && ["border border-input", OUTLINE_HEIGHT[size ?? "default"]],
         className
       )}
       {...props}
@@ -70,7 +75,12 @@ function ToggleGroupItem({
           size: context.size || size,
         }),
         "w-auto min-w-0 shrink-0 px-3 focus:z-10 focus-visible:z-10",
-        "data-[spacing=0]:rounded-none data-[spacing=0]:shadow-none data-[spacing=0]:first:rounded-l-md data-[spacing=0]:last:rounded-r-md data-[spacing=0]:data-[variant=outline]:border-l-0 data-[spacing=0]:data-[variant=outline]:first:border-l",
+        "data-[spacing=0]:rounded-none data-[spacing=0]:shadow-none",
+        // Only dividers between items, and none beside the selected one
+        (context.variant || variant) === "outline" && context.spacing === 0 && [
+          "h-auto self-stretch border-0 border-l data-[spacing=0]:first:rounded-l-[calc(var(--radius-md)-1px)] first:border-l-0 data-[spacing=0]:last:rounded-r-[calc(var(--radius-md)-1px)]",
+          "data-[state=on]:border-l-transparent [[data-state=on]+&]:border-l-transparent",
+        ],
         className
       )}
       {...props}

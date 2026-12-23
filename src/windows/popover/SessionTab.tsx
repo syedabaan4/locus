@@ -119,14 +119,15 @@ export function SessionTab({
               type="single"
               variant="outline"
               size="sm"
+              className="h-7"
               value={viewScope}
               onValueChange={(v) => {
                 if (v === "session" || v === "today") setViewScope(v);
               }}
               aria-label="Activity scope"
             >
-              <ToggleGroupItem value="session" className="h-7 px-2 text-xs">Session</ToggleGroupItem>
-              <ToggleGroupItem value="today" className="h-7 px-2 text-xs">Today</ToggleGroupItem>
+              <ToggleGroupItem value="session" className="px-2 text-xs">Session</ToggleGroupItem>
+              <ToggleGroupItem value="today" className="px-2 text-xs">Today</ToggleGroupItem>
             </ToggleGroup>
           )}
           <Hint label={trackingOn ? "Pause app tracking" : "Resume app tracking"} side="left">

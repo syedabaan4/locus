@@ -618,15 +618,16 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
                 type="single"
                 variant="outline"
                 size="sm"
+                className="h-8"
                 value={activityScope}
                 onValueChange={(v) => {
                   if (v === "session" || v === "today") setActivityScope(v);
                 }}
               >
-                <ToggleGroupItem value="session" isFirst className="h-8 px-2.5">
+                <ToggleGroupItem value="session" isFirst className="px-2.5">
                   <Text className="text-xs">Session</Text>
                 </ToggleGroupItem>
-                <ToggleGroupItem value="today" isLast className="h-8 px-2.5">
+                <ToggleGroupItem value="today" isLast className="px-2.5">
                   <Text className="text-xs">Today</Text>
                 </ToggleGroupItem>
               </ToggleGroup>
