@@ -712,6 +712,8 @@ class LocusNativeModule : Module() {
         putExtra(FocusTimerService.EXTRA_SHOW_SKIP_BREAK, payload.optBoolean("showSkipBreak", false))
         putExtra(FocusTimerService.EXTRA_SHOW_STOP, payload.optBoolean("showStop", false))
         putExtra(FocusTimerService.EXTRA_MONITOR_USAGE, monitorUsage)
+        payload.optJSONObject("cycle")?.let { putExtra(FocusTimerService.EXTRA_CYCLE, it.toString()) }
+        if (!payload.isNull("chipText")) putExtra(FocusTimerService.EXTRA_CHIP_TEXT, payload.optString("chipText"))
       }
       FocusTimerService.deliver(context, intent)
     }

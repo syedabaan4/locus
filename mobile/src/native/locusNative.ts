@@ -14,6 +14,18 @@ export interface TimerNotificationPayload {
   showSkipBreak: boolean;
   showStop: boolean;
   monitorUsage?: boolean;
+  /** The whole cycle, drawn as a bar on Android 16 and up. Null for Flow, which has no end. */
+  cycle?: TimerCycle | null;
+  /** Short text for the status bar chip while no clock is running. */
+  chipText?: string | null;
+}
+
+export interface TimerCycle {
+  segments: { kind: "focus" | "break"; sec: number }[];
+  /** Index of the segment the timer is in. */
+  current: number;
+  /** Time spent in it. While the countdown runs, the native side works it out from the end time. */
+  elapsedSec: number;
 }
 
 export interface DeadlineAlarmPayload {

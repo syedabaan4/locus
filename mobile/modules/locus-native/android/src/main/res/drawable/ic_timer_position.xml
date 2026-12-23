@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Marks the current time on the timer notification's bar. Tinted in code; keep it one colour. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="20"
+    android:viewportHeight="20">
+    <path
+        android:pathData="M10,3 a7,7 0 1,1 0,14 a7,7 0 1,1 0,-14 z"
+        android:fillColor="#FFFFFFFF" />
+</vector>

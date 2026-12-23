@@ -39,7 +39,7 @@ import {
   updateTask as dbUpdateTask,
 } from "../db/queries";
 import { formatDuration, formatClock, generateId, localDateStr } from "../format";
-import { locusNative, type TimerNotificationPayload } from "../native/locusNative";
+import { locusNative, type TimerCycle, type TimerNotificationPayload } from "../native/locusNative";
 import { locusSyncClient } from "../sync/client";
 import {
   DEFAULT_SETTINGS,
@@ -253,6 +253,7 @@ const DEFAULT_SYNC_STATUS: SyncStatus = {
 let tickerHandle: ReturnType<typeof setInterval> | null = null;
 let tickCounter = 0;
 let lastNotifKey = "";
+let lastNotifBaseMs: number | null = null;
 let discardedBackup: DiscardedBackup | null = null;
 let pendingFeel: { sessionId: string; feel: 1 | 2 | 3 } | null = null;
 let notifPermRequested = false;
@@ -763,6 +764,29 @@ function showFinish(set: StoreSet, get: StoreGet, finish: SessionFinish | null):
   if (finish && (phase === "runningBreak" || (phase === "idle" && !breakComplete))) set({ finish });
 }
 
+/** The cycle as the timer notification draws it. Null in Flow, which has no planned end. */
+function timerCycle(s: LocusState, elapsedSec: number): TimerCycle | null {
+  if (s.phase === "idle" || s.plannedSec == null || s.plannedSec <= 0) return null;
+  const preset = s.presets.find((p) => p.id === s.presetId);
+  const inBreak = s.kind !== "focus";
+  const now = { kind: inBreak ? ("break" as const) : ("focus" as const), sec: s.plannedSec };
+  const done = Math.min(elapsedSec, s.plannedSec);
+  if (preset?.mode !== "pomodoro" || s.roundsBeforeLong < 2) {
+    return { segments: [now], current: 0, elapsedSec: done };
+  }
+  const round = Math.max(1, s.roundIndex);
+  const rounds = Math.max(s.roundsBeforeLong, round);
+  const segments: TimerCycle["segments"] = [];
+  for (let i = 1; i <= rounds; i++) {
+    const breakSec = i === rounds ? preset.longBreakSec : preset.shortBreakSec;
+    segments.push({ kind: "focus", sec: preset.focusSec });
+    segments.push({ kind: "break", sec: Math.max(60, breakSec) }); // as in startBreakNow
+  }
+  const current = (round - 1) * 2 + (inBreak ? 1 : 0);
+  segments[current] = now;
+  return { segments, current, elapsedSec: done };
+}
+
 function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
   const { elapsedSec, remainingSec, overtimeSec } = computeDisplayCounters(s, nowMs);
   const preset = s.presets.find((p) => p.id === s.presetId);
@@ -873,10 +897,21 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
     };
   }
 
-  const bucket = payload.chronometerBaseMs != null ? Math.floor(payload.chronometerBaseMs / 3000) : null;
-  const key = `${payload.active}|${payload.monitorUsage ? 1 : 0}|${isMirrored}|${awaySec != null}|${s.phase}|${payload.title}|${payload.subtitle}|${bucket}|${payload.countDown}`;
-  if (!force && key === lastNotifKey) return;
+  const cycle = timerCycle(s, elapsedSec);
+  payload.cycle = cycle;
+  if (s.phase === "paused") payload.chipText = awaySec != null ? "Away" : "Paused";
+
+  // Whole seconds make the base wander by up to a second, which isn't worth a new notification
+  const baseMs = payload.chronometerBaseMs;
+  const sameClock =
+    baseMs != null && lastNotifBaseMs != null
+      ? Math.abs(baseMs - lastNotifBaseMs) < 3000
+      : baseMs === lastNotifBaseMs;
+  const cycleKey = cycle ? `${cycle.current}:${cycle.segments.map((seg) => seg.sec).join(",")}` : "";
+  const key = `${payload.active}|${payload.monitorUsage ? 1 : 0}|${isMirrored}|${awaySec != null}|${s.phase}|${payload.title}|${payload.subtitle}|${payload.countDown}|${cycleKey}`;
+  if (!force && sameClock && key === lastNotifKey) return;
   lastNotifKey = key;
+  lastNotifBaseMs = baseMs;
   void locusNative.updateTimerNotification(payload);
 }
 

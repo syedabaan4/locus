@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -54,6 +55,8 @@ class FocusTimerService : Service() {
     const val EXTRA_SHOW_SKIP_BREAK = "show_skip_break"
     const val EXTRA_SHOW_STOP = "show_stop"
     const val EXTRA_MONITOR_USAGE = "monitor_usage"
+    const val EXTRA_CYCLE = "cycle"
+    const val EXTRA_CHIP_TEXT = "chip_text"
     const val EXTRA_SEQ = "seq"
     const val DISTRACTION_NOTIF_ID = 4060
 
@@ -190,6 +193,7 @@ class FocusTimerService : Service() {
         if (seq > 0L) {
           lastAppliedSeq = seq
         }
+        followCycle(null, null)
         isRunning = false
         LocusNativeModule.stopUsageMonitoring()
         cancelDistractionNotification()
@@ -218,12 +222,14 @@ class FocusTimerService : Service() {
         if (!monitorUsage) {
           cancelDistractionNotification()
         }
-        val notification = buildNotification(intent)
+        val cycle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) CycleBar.from(intent) else null
+        val notification = buildNotification(intent, cycle)
         isRunning = true
         if (!enterForeground(NOTIF_ID, notification)) {
           val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
           nm.notify(NOTIF_ID, notification)
         }
+        followCycle(intent, cycle)
         return restart
       }
     }
@@ -274,6 +280,58 @@ class FocusTimerService : Service() {
     if (enterForeground(CONNECTION_NOTIF_ID, notification)) return true
     stopSelf()
     return false
+  }
+
+  // --- Moving the timer's bar ---
+
+  private var timerIntent: Intent? = null
+  private var timerCycle: CycleBar? = null
+  private var followingScreen = false
+
+  private val moveBar = Runnable { refreshBar() }
+
+  private val barScreenReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) = refreshBar()
+  }
+
+  /** JS may be paused, so the service moves the bar itself while the countdown runs. */
+  private fun followCycle(intent: Intent?, cycle: CycleBar?) {
+    main.removeCallbacks(moveBar)
+    val running = cycle?.endsAtMs != null
+    timerIntent = if (running) intent else null
+    timerCycle = if (running) cycle else null
+    if (running != followingScreen) {
+      followingScreen = running
+      if (running) {
+        ContextCompat.registerReceiver(
+          this, barScreenReceiver, IntentFilter(Intent.ACTION_SCREEN_ON), ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+      } else {
+        unregisterReceiver(barScreenReceiver)
+      }
+    }
+    scheduleBar()
+  }
+
+  /** Once a minute, and just after the end, when JS has usually shown the next phase by itself. */
+  private fun scheduleBar() {
+    main.removeCallbacks(moveBar)
+    val leftMs = (timerCycle?.endsAtMs ?: return) - System.currentTimeMillis()
+    if (leftMs > -2_000L) main.postDelayed(moveBar, minOf(60_000L, leftMs + 2_000L))
+  }
+
+  private fun refreshBar() {
+    val intent = timerIntent ?: return
+    val cycle = timerCycle ?: return
+    // Nobody is looking. The bar catches up when the screen turns on.
+    if (!(getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive) return
+    if (cycle.hasMoved(System.currentTimeMillis())) {
+      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      // Swiped away: don't bring it back until the timer itself changes
+      if (nm.activeNotifications.none { it.id == NOTIF_ID }) return followCycle(null, null)
+      nm.notify(NOTIF_ID, buildNotification(intent, cycle))
+    }
+    scheduleBar()
   }
 
   // --- When to check the connection ---
@@ -363,6 +421,7 @@ class FocusTimerService : Service() {
   }
 
   override fun onDestroy() {
+    followCycle(null, null)
     stopWatching()
     if (instance === this) instance = null
     isRunning = false
@@ -379,7 +438,7 @@ class FocusTimerService : Service() {
     }
   }
 
-  private fun buildNotification(intent: Intent): Notification {
+  private fun buildNotification(intent: Intent, cycle: CycleBar?): Notification {
     val title = intent.getStringExtra(EXTRA_TITLE) ?: "Locus"
     val subtitle = intent.getStringExtra(EXTRA_SUBTITLE) ?: ""
     val hasChrono = intent.getBooleanExtra(EXTRA_HAS_CHRONO, false)
@@ -432,6 +491,15 @@ class FocusTimerService : Service() {
 
     if (showStop) {
       builder.addAction(0, "Stop", controlPendingIntent("stop", 4014))
+    }
+
+    if (cycle != null) {
+      builder.setStyle(cycle.style(this, System.currentTimeMillis()))
+      // The status bar chip counts along with the clock above, or shows this text without one.
+      // Android turns the chip off without a word for a notification that isn't ongoing, has no
+      // title, is colorized, or uses custom views.
+      builder.setRequestPromotedOngoing(true)
+      intent.getStringExtra(EXTRA_CHIP_TEXT)?.let { builder.setShortCriticalText(it) }
     }
 
     return builder.build()
