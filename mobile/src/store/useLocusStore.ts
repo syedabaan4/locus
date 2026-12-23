@@ -223,7 +223,9 @@ interface LocusState {
   editTask: (id: string, patch: { title?: string; status?: TaskStatus; notes?: string | null }) => void;
   setTaskDeadline: (id: string, draft: DeadlineDraft) => void;
   snoozeReminder: (taskId: string, sec: number) => void;
-  removeTask: (id: string) => void;
+  /** Several at once, refreshing and syncing a single time. */
+  setTaskStatuses: (ids: string[], status: TaskStatus) => void;
+  removeTasks: (ids: string[]) => void;
 
   // Rules & settings
   updateSettings: (patch: Partial<AppSettings>) => void;
@@ -2936,11 +2938,22 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     useToastStore.getState().show("Snoozed 15m", { durationMs: 2000 });
   },
 
-  removeTask: (id) => {
-    dbDeleteTask(id);
+  setTaskStatuses: (ids, status) => {
+    for (const id of ids) dbUpdateTask(id, { status });
+    set({ tasks: listTasks() });
+    syncAlarmsFromDb();
+    pushTimerNotification(get(), Date.now());
+    triggerDeltaPush();
+    if (status === "done") {
+      for (const id of ids) void locusSyncClient.sendReminderAction(id, "dismiss");
+    }
+  },
+
+  removeTasks: (ids) => {
+    for (const id of ids) dbDeleteTask(id);
     set((s) => ({
       tasks: listTasks(),
-      activeTaskId: s.activeTaskId === id ? null : s.activeTaskId,
+      activeTaskId: s.activeTaskId != null && ids.includes(s.activeTaskId) ? null : s.activeTaskId,
     }));
     syncAlarmsFromDb();
     triggerDeltaPush();

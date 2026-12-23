@@ -31,7 +31,7 @@ export function PopoverApp() {
   const reducedMotion = useReducedMotion();
   const { snapshot, init, setSnapshot } = useTimerStore();
   const [tab, setTab] = useState<PopoverTab>("session");
-  const [hiddenTaskId, setHiddenTaskId] = useState<string | null>(null);
+  const [hiddenTaskIds, setHiddenTaskIds] = useState<string[]>([]);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [panelSize, setPanelSize] = useState<PopoverSize>({
@@ -269,7 +269,7 @@ export function PopoverApp() {
     idle: "text-foreground",
   }[tone];
 
-  const todayTaskCount = tasks.filter((t) => t.status === "today" && t.id !== hiddenTaskId).length;
+  const todayTaskCount = tasks.filter((t) => t.status === "today" && !hiddenTaskIds.includes(t.id)).length;
   const roundsTotal = Math.min(12, Math.max(2, snapshot?.roundsBeforeLong ?? 4));
   const roundIdx = snapshot?.roundIndex ?? 1;
   const roundProgress = isBreak
@@ -668,7 +668,7 @@ export function PopoverApp() {
                     activity={activity}
                     sessionActivity={sessionActivity}
                     settings={settings}
-                    tasks={tasks.filter((t) => t.id !== hiddenTaskId && (t.status === "today" || t.status === "backlog"))}
+                    tasks={tasks.filter((t) => !hiddenTaskIds.includes(t.id) && (t.status === "today" || t.status === "backlog"))}
                     activeTaskId={snapshot?.activeTaskId ?? null}
                     todayFocusSec={snapshot?.todayFocusSec ?? 0}
                     isIdle={isIdle}
@@ -699,8 +699,8 @@ export function PopoverApp() {
                       });
                       setSettings(next);
                     }}
-                    onTasksUpdated={() => void api.getTasks().then(setTasks)}
-                    onPendingDeleteChange={setHiddenTaskId}
+                    onTasksUpdated={() => api.getTasks().then(setTasks)}
+                    onPendingDeleteChange={setHiddenTaskIds}
                     onStartTask={async (id) => {
                       await startFocus(id);
                       setTab("session");

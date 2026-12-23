@@ -115,6 +115,7 @@ The popover's transparent window is 448×592 in Tauri, so preview it at a deskto
   - global: `Ctrl+Alt+S` (start/pause), `Ctrl+Alt+L` (toggle popover), `Ctrl+Alt+N` (save a thought);
   - popover: Space, Ctrl+1–3, Ctrl+,, Ctrl+Z (undo), and Esc;
   - dashboard: Ctrl+1–5, Ctrl+,, and `[` / `]`.
+- **Selecting tasks.** The button beside the lists, "Select" in a task's menu or Ctrl+click starts it; Shift+click takes a range, Ctrl+A takes all and Esc ends it. The bar replaces the "Add a task" box, which keeps its text. Round boxes complete a task, square ones select it. The phone app works the same way.
 - **Destructive actions.** Hide the item immediately and show an Undo toast with `useUndoableDelete` (or backend restore for active session discard). Don't use a confirm dialog.
 - **Motion.**
   - Use `motion/react` with `MotionConfig reducedMotion="user"` for view transitions and `RollingDigits` (170 ms).

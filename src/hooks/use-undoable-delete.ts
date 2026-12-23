@@ -6,7 +6,8 @@ interface Options<T> {
   getId: (item: T) => string | number;
   describe: (item: T) => string;
   commit: (item: T) => Promise<unknown>;
-  onCommitted?: () => void;
+  /** May return a promise; the item stays hidden until the refreshed list is in. */
+  onCommitted?: () => unknown;
   onUndo?: (item: T) => void;
 }
 
@@ -26,9 +27,12 @@ export function useUndoableDelete<T>({ getId, describe, commit, onCommitted, onU
     const current = pendingRef.current;
     if (!current || opts.current.getId(current) !== opts.current.getId(item)) return;
     pendingRef.current = null;
-    setPending(null);
-    await opts.current.commit(item);
-    opts.current.onCommitted?.();
+    try {
+      await opts.current.commit(item);
+      await opts.current.onCommitted?.();
+    } finally {
+      setPending((cur) => (cur === item ? null : cur));
+    }
   }, []);
 
   const undo = useCallback(() => {

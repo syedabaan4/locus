@@ -8,8 +8,10 @@ import type { ReactNode } from "react";
 import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-/** Scrolling page body with the app's standard padding. */
-export function Screen({ children, className }: { children: ReactNode; className?: string }) {
+export const SCREEN_FOOTER_HEIGHT = 60;
+
+/** Scrolling page body with the app's standard padding. `footer` stays in place above the tab bar. */
+export function Screen({ children, className, footer }: { children: ReactNode; className?: string; footer?: ReactNode }) {
   const insets = useSafeAreaInsets();
   return (
     <View className="flex-1 bg-background" style={{ paddingTop: insets.top }}>
@@ -21,6 +23,11 @@ export function Screen({ children, className }: { children: ReactNode; className
       >
         {children}
       </ScrollView>
+      {footer ? (
+        <View className="flex-row items-center gap-2 border-t border-border px-5" style={{ height: SCREEN_FOOTER_HEIGHT }}>
+          {footer}
+        </View>
+      ) : null}
     </View>
   );
 }

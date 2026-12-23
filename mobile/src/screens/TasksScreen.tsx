@@ -4,14 +4,17 @@ import {
   Check,
   CheckCheck,
   Inbox,
+  ListChecks,
   Play,
   Plus,
   Sun,
   Trash2,
+  X,
 } from "lucide-react-native";
+import * as Haptics from "expo-haptics";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
-import { Pressable, View } from "react-native";
+import { BackHandler, Keyboard, Pressable, View } from "react-native";
 import Animated, { FadeOut, LinearTransition } from "react-native-reanimated";
 import { DeadlineSheet } from "@/components/locus/deadline-sheet";
 import { PageHeader, Screen } from "@/components/locus/screen";
@@ -38,9 +41,15 @@ const FILTERS: { value: Filter; label: string }[] = [
   { value: "done", label: "Done" },
 ];
 
+const FILTER_ICON = { today: Sun, backlog: Inbox, done: CheckCheck };
+// The icon is lighter than the label, so with equal padding the pair looks too far right
+const BATCH_BUTTON = "flex-1 gap-1.5 px-2 pr-3";
+
+const describeTasks = (tasks: TaskItem[]) => (tasks.length === 1 ? `“${tasks[0].title}”` : `${tasks.length} tasks`);
+
 export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => void }) {
-  const { tasks, activeTaskId, phase, settings, editTask, setTaskDeadline, removeTask, updateSettings } = useLocusStore(
-    useShallow((s) => ({ tasks: s.tasks, activeTaskId: s.activeTaskId, phase: s.phase, settings: s.settings, editTask: s.editTask, setTaskDeadline: s.setTaskDeadline, removeTask: s.removeTask, updateSettings: s.updateSettings })),
+  const { tasks, activeTaskId, phase, settings, editTask, setTaskDeadline, setTaskStatuses, removeTasks, updateSettings } = useLocusStore(
+    useShallow((s) => ({ tasks: s.tasks, activeTaskId: s.activeTaskId, phase: s.phase, settings: s.settings, editTask: s.editTask, setTaskDeadline: s.setTaskDeadline, setTaskStatuses: s.setTaskStatuses, removeTasks: s.removeTasks, updateSettings: s.updateSettings })),
   );
 
   const [filter, setFilter] = useState<Filter>("today");
@@ -49,6 +58,8 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
   const [deadlineFor, setDeadlineFor] = useState<TaskItem | null>(null);
   // Tasks sent to Today from Backlog keep their row, marked, until the list is next opened
   const [plannedIds, setPlannedIds] = useState<string[]>([]);
+  // Null when not selecting
+  const [selectedIds, setSelectedIds] = useState<string[] | null>(null);
 
   const nowUtc = useNowSec();
   const autoSort = settings.autoSortByDeadline;
@@ -68,11 +79,59 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
     });
   }, [live, filter, autoSort, plannedIds]);
 
+  const selectable = visible.filter((t) => t.status === filter);
+  const selecting = selectedIds != null;
+  if (selecting && selectable.length === 0) setSelectedIds(null);
+  // From the list, so a task that leaves it on the computer drops out of the selection
+  const selected = selectable.filter((t) => selectedIds?.includes(t.id));
+  const allSelected = selected.length === selectable.length;
+
+  const startSelecting = (ids: string[]) => {
+    Keyboard.dismiss();
+    setSelectedIds(ids);
+  };
+  const toggleSelected = (id: string) =>
+    setSelectedIds((ids) => (ids?.includes(id) ? ids.filter((x) => x !== id) : [...(ids ?? []), id]));
+
   const showList = (next: Filter) => {
     setFilter(next);
     setPlannedIds([]);
+    setSelectedIds(null);
   };
-  useFocusEffect(useCallback(() => () => setPlannedIds([]), []));
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        setPlannedIds([]);
+        setSelectedIds(null);
+      },
+      [],
+    ),
+  );
+  useFocusEffect(
+    useCallback(() => {
+      if (!selecting) return;
+      useToastStore.setState({ raised: true });
+      const back = BackHandler.addEventListener("hardwareBackPress", () => {
+        setSelectedIds(null);
+        return true;
+      });
+      return () => {
+        useToastStore.setState({ raised: false });
+        back.remove();
+      };
+    }, [selecting]),
+  );
+
+  const moveSelected = (status: Filter) => {
+    const ids = selected.map((t) => t.id);
+    const what = describeTasks(selected);
+    setSelectedIds(null);
+    setTaskStatuses(ids, status);
+    useToastStore.getState().show(status === "done" ? `Completed ${what}` : `Moved ${what} to ${status === "today" ? "Today" : "Backlog"}`, {
+      actionLabel: "Undo",
+      onAction: () => setTaskStatuses(ids, filter),
+    });
+  };
 
   const planForToday = (t: TaskItem) => {
     // The row may not have redrawn yet when a second tap lands
@@ -99,22 +158,24 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
     }
   };
 
-  const stageDelete = (t: TaskItem) => {
-    setHiddenIds((ids) => [...ids, t.id]);
+  const stageDelete = (deleted: TaskItem[]) => {
+    const deletedIds = deleted.map((t) => t.id);
+    const unhide = () => setHiddenIds((ids) => ids.filter((id) => !deletedIds.includes(id)));
+    setHiddenIds((ids) => [...ids, ...deletedIds]);
     let undone = false;
     const timer = setTimeout(() => {
       if (!undone) {
-        removeTask(t.id);
-        setHiddenIds((ids) => ids.filter((id) => id !== t.id));
+        removeTasks(deletedIds);
+        unhide();
       }
     }, 4500);
-    useToastStore.getState().show(`Deleted “${t.title}”`, {
+    useToastStore.getState().show(`Deleted ${describeTasks(deleted)}`, {
       durationMs: 4500,
       actionLabel: "Undo",
       onAction: () => {
         undone = true;
         clearTimeout(timer);
-        setHiddenIds((ids) => ids.filter((id) => id !== t.id));
+        unhide();
       },
     });
   };
@@ -126,10 +187,69 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
   };
 
   return (
-    <Screen className="gap-4">
-      <PageHeader title="Tasks" />
+    <Screen
+      className="gap-4"
+      footer={
+        selecting && (
+          <>
+            {FILTERS.filter((f) => f.value !== filter).map((f) => (
+              <Button
+                key={f.value}
+                variant="secondary"
+                className={BATCH_BUTTON}
+                disabled={selected.length === 0}
+                accessibilityLabel={f.value === "done" ? "Mark selected as done" : `Move selected to ${f.label}`}
+                onPress={() => moveSelected(f.value)}
+              >
+                <Icon as={FILTER_ICON[f.value]} className="size-4" />
+                <Text>{f.label}</Text>
+              </Button>
+            ))}
+            <Button
+              variant="secondary"
+              className={BATCH_BUTTON}
+              disabled={selected.length === 0}
+              accessibilityLabel="Delete selected"
+              onPress={() => {
+                setSelectedIds(null);
+                stageDelete(selected);
+              }}
+            >
+              <Icon as={Trash2} className="size-4 text-distract" />
+              <Text>Delete</Text>
+            </Button>
+          </>
+        )
+      }
+    >
+      <PageHeader
+        title="Tasks"
+        right={
+          !selecting && selectable.length > 0 ? (
+            <Button variant="ghost" size="icon-sm" accessibilityLabel="Select tasks" onPress={() => startSelecting([])}>
+              <Icon as={ListChecks} className="size-5 text-muted-foreground" />
+            </Button>
+          ) : null
+        }
+      />
 
-      <TaskComposer filter={filter} onShowList={showList} />
+      {selecting && (
+        <View className="h-[46px] flex-row items-center gap-1">
+          <Button variant="ghost" size="icon-sm" className="-ml-2" accessibilityLabel="Stop selecting" onPress={() => setSelectedIds(null)}>
+            <Icon as={X} className="size-5" />
+          </Button>
+          <Text className="flex-1 text-[15px] tabular-nums" accessibilityLiveRegion="polite">
+            {selected.length === 0 ? "Select tasks" : `${selected.length} selected`}
+          </Text>
+          <Button variant="ghost" size="sm" onPress={() => setSelectedIds(allSelected ? [] : selectable.map((t) => t.id))}>
+            <Text className="text-muted-foreground">{allSelected ? "Select none" : "Select all"}</Text>
+          </Button>
+        </View>
+      )}
+      {/* Hidden rather than removed, so a half-typed task is still there afterwards */}
+      <View className={selecting ? "hidden" : undefined}>
+        <TaskComposer filter={filter} onShowList={showList} />
+      </View>
 
       {/* Filter */}
       <View className="flex-row items-center gap-1.5">
@@ -172,6 +292,7 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
           {visible.map((t) => {
             const done = t.status === "done";
             const planned = filter === "backlog" && t.status === "today";
+            const picked = selectedIds?.includes(t.id) ?? false;
             const inFocus = t.id === activeTaskId && phase !== "idle";
             const deadline = t.dueAtUtc != null && !done ? formatDeadlineChip(t.dueAtUtc, nowUtc) : null;
             const metaParts: { text: string; cls?: string }[] = [];
@@ -189,25 +310,50 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
             return (
               <Animated.View key={t.id} layout={LinearTransition.duration(180)} exiting={FadeOut.duration(140)}>
                 <Pressable
-                  className="min-h-14 flex-row items-center gap-3 rounded-lg px-2 py-2.5 active:bg-accent/50"
-                  onPress={() => setActionsFor(t)}
-                  onLongPress={() => setActionsFor(t)}
-                  accessibilityHint="Opens actions for this task"
+                  className={cn(
+                    "min-h-14 flex-row items-center gap-3 rounded-lg px-2 py-2.5 active:bg-accent/50",
+                    picked && "bg-accent/60",
+                  )}
+                  disabled={selecting && planned}
+                  onPress={() => (selecting ? toggleSelected(t.id) : setActionsFor(t))}
+                  // Always set: without it, letting go after a long press would count as a tap too
+                  onLongPress={() => {
+                    if (planned) return;
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    if (selecting) toggleSelected(t.id);
+                    else startSelecting([t.id]);
+                  }}
+                  accessibilityRole={selecting ? "checkbox" : undefined}
+                  accessibilityState={selecting ? { checked: picked } : undefined}
+                  accessibilityHint={selecting ? undefined : "Opens actions for this task. Long press to select it"}
                 >
-                  <Pressable
-                    hitSlop={10}
-                    onPress={() => setStatus(t, done ? "today" : "done")}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: done }}
-                    accessibilityLabel={done ? "Mark as not done" : "Mark as done"}
-                    className={cn(
-                      "size-[22px] items-center justify-center rounded-full border-[1.5px]",
-                      done ? "border-primary bg-primary" : "border-muted-foreground/60",
-                      planned && "opacity-50",
-                    )}
-                  >
-                    {done && <Icon as={Check} className="size-3.5 text-primary-foreground" strokeWidth={3} />}
-                  </Pressable>
+                  {/* Round completes a task, square selects it */}
+                  {selecting ? (
+                    <View
+                      className={cn(
+                        "size-[22px] items-center justify-center rounded-[6px] border-[1.5px]",
+                        picked ? "border-primary bg-primary" : "border-muted-foreground/60",
+                        planned && "opacity-0",
+                      )}
+                    >
+                      {picked && <Icon as={Check} className="size-3.5 text-primary-foreground" strokeWidth={3} />}
+                    </View>
+                  ) : (
+                    <Pressable
+                      hitSlop={10}
+                      onPress={() => setStatus(t, done ? "today" : "done")}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: done }}
+                      accessibilityLabel={done ? "Mark as not done" : "Mark as done"}
+                      className={cn(
+                        "size-[22px] items-center justify-center rounded-full border-[1.5px]",
+                        done ? "border-primary bg-primary" : "border-muted-foreground/60",
+                        planned && "opacity-50",
+                      )}
+                    >
+                      {done && <Icon as={Check} className="size-3.5 text-primary-foreground" strokeWidth={3} />}
+                    </Pressable>
+                  )}
                   <View className={cn("min-w-0 flex-1 gap-0.5", planned && "opacity-50")}>
                     <Text
                       className={cn("text-[15px]", done && "text-muted-foreground line-through")}
@@ -231,7 +377,7 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
                       <Icon as={Check} className="size-3.5 text-muted-foreground" />
                       <Text className="text-xs font-medium text-muted-foreground">In Today</Text>
                     </View>
-                  ) : t.status === "backlog" ? (
+                  ) : selecting ? null : t.status === "backlog" ? (
                     <Button
                       variant="secondary"
                       size="xs"
@@ -318,7 +464,7 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
               label="Delete"
               leading={<Icon as={Trash2} className="size-4 text-distract" />}
               onPress={() => {
-                stageDelete(actionsFor);
+                stageDelete([actionsFor]);
                 setActionsFor(null);
               }}
             />

@@ -10,6 +10,8 @@ export interface ToastItem {
 
 interface ToastState {
   current: ToastItem | null;
+  /** True while a screen shows a bar of buttons above the tab bar, so the toast sits above it. */
+  raised: boolean;
   show: (
     message: string,
     opts?: { actionLabel?: string; onAction?: () => void; durationMs?: number; tone?: "default" | "error" },
@@ -22,6 +24,7 @@ let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useToastStore = create<ToastState>((set, get) => ({
   current: null,
+  raised: false,
   show: (message, opts) => {
     if (hideTimer) clearTimeout(hideTimer);
     const id = nextId++;

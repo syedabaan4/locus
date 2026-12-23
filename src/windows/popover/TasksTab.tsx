@@ -9,11 +9,13 @@ import {
   Clock,
   CornerDownLeft,
   Inbox,
+  ListChecks,
   MoreHorizontal,
   Play,
   Plus,
   Sun,
   Trash2,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Hint } from "@/components/locus/hint";
@@ -45,6 +47,7 @@ import {
   type DeadlineDraft,
 } from "@/lib/deadlines";
 import { formatDuration } from "@/lib/format";
+import { isTypingTarget } from "@/lib/keyboard";
 import type { AppSettings, TaskItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -57,10 +60,10 @@ interface TasksTabProps {
   onOpenDraftDeadline: (draftTitle: string) => void;
   onClearDraftDeadline: () => void;
   onToggleAutoSort: () => void;
-  onTasksUpdated: () => void;
+  onTasksUpdated: () => Promise<void>;
   onStartTask: (taskId: string) => void;
-  /** Reports the task hidden while its delete can still be undone, so counts elsewhere stay in sync. */
-  onPendingDeleteChange?: (taskId: string | null) => void;
+  /** Reports the tasks hidden while their delete can still be undone, so counts elsewhere stay in sync. */
+  onPendingDeleteChange?: (taskIds: string[]) => void;
 }
 
 type Filter = "today" | "backlog" | "done";
@@ -70,6 +73,10 @@ const FILTERS: Array<{ value: Filter; label: string }> = [
   { value: "backlog", label: "Backlog" },
   { value: "done", label: "Done" },
 ];
+
+const FILTER_ICON: Record<Filter, React.ReactNode> = { today: <Sun />, backlog: <Inbox />, done: <CheckCheck /> };
+
+const describeTasks = (tasks: TaskItem[]) => (tasks.length === 1 ? `“${tasks[0].title}”` : `${tasks.length} tasks`);
 
 type Action = {
   id: string;
@@ -99,27 +106,94 @@ export function TasksTab({
   const [invalid, setInvalid] = useState(false);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const inputRef = useRef<HTMLInputElement | null>(null);
+  // Null when not selecting
+  const [selectedIds, setSelectedIds] = useState<string[] | null>(null);
+  const rangeStart = useRef<string | null>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30_000);
     return () => window.clearInterval(id);
   }, []);
 
-  const del = useUndoableDelete<TaskItem>({
-    getId: (t) => t.id,
-    describe: (t) => `“${t.title}”`,
-    commit: (t) => api.removeTask(t.id),
+  const del = useUndoableDelete<TaskItem[]>({
+    getId: (ts) => ts.map((t) => t.id).join(),
+    describe: describeTasks,
+    commit: async (ts) => {
+      for (const t of ts) await api.removeTask(t.id);
+    },
     onCommitted: onTasksUpdated,
   });
 
-  const pendingId = del.pending?.id ?? null;
-  useEffect(() => onPendingDeleteChange?.(pendingId), [pendingId, onPendingDeleteChange]);
+  const pendingDelete = del.pending;
+  useEffect(() => onPendingDeleteChange?.(pendingDelete?.map((t) => t.id) ?? []), [pendingDelete, onPendingDeleteChange]);
 
   const autoSort = settings?.autoSortByDeadline ?? false;
-  const live = tasks.filter((t) => !del.isPending(t));
+  const live = tasks.filter((t) => !pendingDelete?.some((p) => p.id === t.id));
   const filtered = live.filter((t) => t.status === filter);
   const visible = filter === "done" ? filtered : sortTasksForDisplay(filtered, autoSort);
   const count = (f: Filter) => live.filter((t) => t.status === f).length;
+
+  const selecting = selectedIds != null;
+  if (selecting && visible.length === 0) setSelectedIds(null);
+  // From the list, so a task that leaves it on another device drops out of the selection
+  const selected = visible.filter((t) => selectedIds?.includes(t.id));
+  const allSelected = selected.length === visible.length;
+
+  const showList = (next: Filter) => {
+    setFilter(next);
+    setSelectedIds(null);
+  };
+
+  /** A click on a row: Shift takes every task from the last one clicked. */
+  const select = (task: TaskItem, range: boolean) => {
+    const from = range ? visible.findIndex((t) => t.id === rangeStart.current) : -1;
+    const to = visible.findIndex((t) => t.id === task.id);
+    if (from < 0) rangeStart.current = task.id;
+    setSelectedIds((cur) => {
+      const ids = cur ?? [];
+      if (from >= 0) {
+        const between = visible.slice(Math.min(from, to), Math.max(from, to) + 1).map((t) => t.id);
+        return [...new Set([...ids, ...between])];
+      }
+      return ids.includes(task.id) ? ids.filter((id) => id !== task.id) : [...ids, task.id];
+    });
+  };
+  const toggleAll = () => setSelectedIds(allSelected ? [] : visible.map((t) => t.id));
+
+  const toggleAllRef = useRef(toggleAll);
+  toggleAllRef.current = toggleAll;
+  useEffect(() => {
+    if (!selecting) return;
+    rangeStart.current = null;
+    // On document, so Escape is handled after an open menu but before the popover closes itself
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || isTypingTarget()) return;
+      if (e.key === "Escape") setSelectedIds(null);
+      else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a") toggleAllRef.current();
+      else return;
+      e.preventDefault();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [selecting]);
+
+  const moveSelected = async (status: Filter) => {
+    const moved = selected;
+    const from = filter;
+    setSelectedIds(null);
+    const setAll = async (to: Filter) => {
+      try {
+        for (const t of moved) await api.editTask({ id: t.id, status: to });
+      } finally {
+        await onTasksUpdated();
+      }
+    };
+    await setAll(status);
+    toast(status === "done" ? `Completed ${describeTasks(moved)}` : `Moved ${describeTasks(moved)} to ${status === "today" ? "Today" : "Backlog"}`, {
+      duration: 6000,
+      action: { label: "Undo", onClick: () => void setAll(from) },
+    });
+  };
 
   const add = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,7 +217,7 @@ export function TasksTab({
       onClearDraftDeadline();
     }
     setDraft("");
-    if (filter === "done") setFilter("today");
+    if (filter === "done") showList("today");
     onTasksUpdated();
   };
 
@@ -230,16 +304,62 @@ export function TasksTab({
     if (task.status !== "today") list.push({ id: "today", label: "Move to Today", icon: <Sun />, onSelect: () => void setStatus(task, "today") });
     if (task.status !== "backlog") list.push({ id: "backlog", label: "Move to Backlog", icon: <Inbox />, onSelect: () => void setStatus(task, "backlog") });
     list.push(
+      { id: "select", label: "Select", icon: <ListChecks />, onSelect: () => select(task, false) },
       { id: "up", label: "Move up", icon: <ArrowUp />, disabled: autoSort || idx === 0, onSelect: () => void move(idx, -1), separatorBefore: true },
       { id: "down", label: "Move down", icon: <ArrowDown />, disabled: autoSort || idx >= visible.length - 1, onSelect: () => void move(idx, 1) },
-      { id: "delete", label: "Delete", icon: <Trash2 />, destructive: true, separatorBefore: true, onSelect: () => void del.stage(task) },
+      { id: "delete", label: "Delete", icon: <Trash2 />, destructive: true, separatorBefore: true, onSelect: () => void del.stage([task]) },
     );
     return list;
   };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <form onSubmit={add} noValidate>
+      {selecting && (
+        <div className="flex h-9 items-center gap-1" role="toolbar" aria-label="Selected tasks">
+          <Hint label="Cancel (Esc)" side="bottom">
+            <Button variant="ghost" size="icon-sm" className="-ml-1.5" aria-label="Stop selecting" onClick={() => setSelectedIds(null)}>
+              <X />
+            </Button>
+          </Hint>
+          <span className="text-sm tabular" role="status">
+            {selected.length === 0 ? "Select tasks" : `${selected.length} selected`}
+          </span>
+          <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={toggleAll}>
+            {allSelected ? "None" : "All"}
+          </Button>
+          <div className="ml-auto flex items-center gap-1">
+            {FILTERS.filter((f) => f.value !== filter).map((f) => (
+              <Button
+                key={f.value}
+                variant="secondary"
+                size="xs"
+                disabled={selected.length === 0}
+                aria-label={f.value === "done" ? "Mark selected as done" : `Move selected to ${f.label}`}
+                onClick={() => void moveSelected(f.value)}
+              >
+                {FILTER_ICON[f.value]}
+                {f.label}
+              </Button>
+            ))}
+            <Hint label="Delete" side="bottom">
+              <Button
+                variant="secondary"
+                size="icon-xs"
+                disabled={selected.length === 0}
+                aria-label="Delete selected"
+                onClick={() => {
+                  setSelectedIds(null);
+                  void del.stage(selected);
+                }}
+              >
+                {/* A 12px icon in a box the size of the button. In its own box it lands up to a pixel off centre when the popover is scaled. */}
+                <Trash2 viewBox="-12 -12 48 48" className="size-6" />
+              </Button>
+            </Hint>
+          </div>
+        </div>
+      )}
+      <form onSubmit={add} noValidate className={cn(selecting && "hidden")}>
         <InputGroup className="bg-transparent">
           <InputGroupInput
             ref={inputRef}
@@ -288,7 +408,7 @@ export function TasksTab({
           variant="outline"
           size="sm"
           value={filter}
-          onValueChange={(v) => v && setFilter(v as Filter)}
+          onValueChange={(v) => v && showList(v as Filter)}
           className="flex-1"
           aria-label="Task list"
         >
@@ -312,6 +432,20 @@ export function TasksTab({
             <ArrowUpDown className="size-3.5" />
           </Button>
         </Hint>
+        <Hint label={selecting ? "Stop selecting" : "Select tasks"} side="left">
+          <Button
+            type="button"
+            variant={selecting ? "secondary" : "outline"}
+            size="icon-sm"
+            aria-label="Select tasks"
+            aria-pressed={selecting}
+            disabled={visible.length === 0}
+            onClick={() => setSelectedIds(selecting ? null : [])}
+            className={cn("h-8 w-8 shrink-0", selecting ? "text-foreground" : "text-muted-foreground")}
+          >
+            <ListChecks className="size-3.5" />
+          </Button>
+        </Hint>
       </div>
 
       {/* Only the list scrolls, so adding and filtering stay in reach. The -mt-3 pt-3 keeps the
@@ -326,31 +460,43 @@ export function TasksTab({
           <ul className="-mx-1 space-y-0.5" aria-label={`${filter} tasks`}>
             {visible.map((task, idx) => {
               const done = task.status === "done";
-              const selected = task.id === activeTaskId;
+              const active = task.id === activeTaskId;
+              const picked = selectedIds?.includes(task.id) ?? false;
               const actions = actionsFor(task, idx);
               const urgency = getTaskDeadlineUrgency(task, nowSec);
               const hasTimeMeta = task.trackedSec > 0;
               const hasDeadlineMeta = task.dueAtUtc != null && !done;
               return (
                 <ContextMenu key={task.id}>
-                  <ContextMenuTrigger asChild>
+                  <ContextMenuTrigger asChild disabled={selecting}>
                     <li
                       className={cn(
                         "group flex items-center gap-3 rounded-lg border border-transparent px-2 py-2 transition-colors hover:bg-accent/50 data-[state=open]:bg-accent/50",
-                        selected && "border-border bg-accent/40",
+                        active && !selecting && "border-border bg-accent/40",
+                        selecting && "cursor-default select-none",
+                        picked && "bg-accent/60 hover:bg-accent/60",
                       )}
+                      onClick={(e) => {
+                        const onControl = (e.target as Element).closest("button") != null;
+                        if (selecting || ((e.ctrlKey || e.metaKey) && !onControl)) select(task, selecting && e.shiftKey);
+                      }}
+                      // The menu acts on one task, so it stays shut while several can be selected
+                      onContextMenu={(e) => selecting && e.preventDefault()}
                     >
+                      {/* Round completes a task, square selects it. When selecting, the row takes the click. */}
                       <Checkbox
-                        checked={done}
-                        onCheckedChange={(v) => void setStatus(task, v ? "done" : "today")}
-                        aria-label={done ? `Mark “${task.title}” as not done` : `Complete “${task.title}”`}
-                        className="rounded-full"
+                        checked={selecting ? picked : done}
+                        onCheckedChange={(v) => {
+                          if (!selecting) void setStatus(task, v ? "done" : "today");
+                        }}
+                        aria-label={selecting ? `Select “${task.title}”` : done ? `Mark “${task.title}” as not done` : `Complete “${task.title}”`}
+                        className={cn(!selecting && "rounded-full")}
                       />
                       <div className="min-w-0 flex-1">
                         <div className={cn("truncate text-sm", done && "text-muted-foreground line-through decoration-muted-foreground/50")} title={task.title}>
                           {task.title}
                         </div>
-                        {(hasTimeMeta || hasDeadlineMeta || selected) && (
+                        {(hasTimeMeta || hasDeadlineMeta || active) && (
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular">
                             {hasTimeMeta && (
                               <span className="inline-flex items-center gap-1">
@@ -361,9 +507,10 @@ export function TasksTab({
                             {hasDeadlineMeta && (
                               <button
                                 type="button"
+                                disabled={selecting}
                                 onClick={() => onOpenTaskDeadline(task)}
                                 className={cn(
-                                  "inline-flex items-center gap-1 rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                                  "disabled:pointer-events-none inline-flex items-center gap-1 rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                                   urgency === "overdue" && "text-distract",
                                   urgency === "approaching" && "text-overtime",
                                 )}
@@ -372,11 +519,11 @@ export function TasksTab({
                                 <span>{formatDeadlineLabel(task.dueAtUtc!, nowSec)}</span>
                               </button>
                             )}
-                            {selected && <span className="text-focus">· In focus</span>}
+                            {active && <span className="text-focus">· In focus</span>}
                           </div>
                         )}
                       </div>
-                      <div className="flex items-center gap-0.5">
+                      <div className={cn("flex items-center gap-0.5", selecting && "invisible")}>
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button
@@ -411,7 +558,7 @@ export function TasksTab({
                           <Hint label="Focus on this" side="left">
                             <Button
                               size="icon-sm"
-                              variant={selected ? "default" : "secondary"}
+                              variant={active ? "default" : "secondary"}
                               className="rounded-full"
                               aria-label={`Start focusing on ${task.title}`}
                               onClick={() => onStartTask(task.id)}
