@@ -101,7 +101,15 @@ export function buildPhoneUse(
   const apps = new Map<string, PhoneUse["apps"][number]>();
   let phoneSec = 0;
   let distractedSec = 0;
-  let lastUsedMs = Math.max(0, ...counted.map((p) => p.unlockedAtMs));
+  const marks: PhoneUse["marks"] = [];
+  const focusSecAt = (ms: number) =>
+    runs.reduce((sum, r) => sum + Math.max(0, Math.min(ms, r.endMs) - r.startMs), 0) / 1000;
+
+  for (const p of counted) {
+    if (!p.glanced) continue;
+    const atSec = focusSecAt(p.unlockedAtMs);
+    marks.push({ startSec: atSec, endSec: atSec, classification: "neutral" });
+  }
 
   for (const a of activities) {
     const startMs = a.startedAtUtc * 1000;
@@ -112,7 +120,7 @@ export function buildPhoneUse(
       const to = Math.min(endMs, r.endMs);
       if (to <= from) continue;
       usedMs += to - from;
-      lastUsedMs = Math.max(lastUsedMs, to);
+      marks.push({ startSec: focusSecAt(from), endSec: focusSecAt(to), classification: a.classification });
     }
     const sec = Math.round(usedMs / 1000);
     if (sec <= 0) continue;
@@ -129,7 +137,7 @@ export function buildPhoneUse(
     pickups: counted.length,
     phoneSec,
     distractedSec,
-    lastUsedUtc: lastUsedMs > 0 ? Math.floor(lastUsedMs / 1000) : null,
+    marks: marks.sort((a, b) => a.startSec - b.startSec),
     apps: [...apps.values()].sort((a, b) => b.durationSec - a.durationSec),
   };
 }

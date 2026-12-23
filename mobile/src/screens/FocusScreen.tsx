@@ -18,7 +18,7 @@ import {
   Trash2,
 } from "lucide-react-native";
 import { CLASSIFICATION_DOT, CLASSIFICATION_LABEL, CLASSIFICATIONS } from "@/components/locus/classification";
-import { PhoneUseCard } from "@/components/locus/phone-use";
+import { PhoneUseLine } from "@/components/locus/phone-use";
 import { RollingDigits } from "@/components/locus/rolling-digits";
 import { Screen } from "@/components/locus/screen";
 import { Sheet, SheetLabel, SheetOption } from "@/components/locus/sheet";
@@ -593,7 +593,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
       )}
 
       {phoneUse && isFocusSession && (
-        <PhoneUseCard use={phoneUse} focusSec={elapsedSec + overtimeSec} showApps={isMirrored} />
+        <PhoneUseLine use={phoneUse} focusSec={elapsedSec + overtimeSec} showApps={isMirrored} />
       )}
 
       {/* Activity (the desktop panel's Today tab) */}

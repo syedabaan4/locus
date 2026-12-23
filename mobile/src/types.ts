@@ -136,8 +136,8 @@ export interface PhoneUse {
   /** Time in other apps. Locus and the launcher don't count. */
   phoneSec: number;
   distractedSec: number;
-  /** When the phone was last used during focus, or null if it hasn't been touched. */
-  lastUsedUtc: number | null;
+  /** Each time it was used, in seconds of focus since the session began. A glance has no length. */
+  marks: { startSec: number; endSec: number; classification: Classification }[];
   /** Longest first. */
   apps: { appExe: string; appName: string; classification: Classification; durationSec: number }[];
 }
