@@ -140,7 +140,7 @@ export function WeeklyView() {
               tone={ratio != null && ratio > 1.15 ? "overtime" : "default"}
               hint={
                 ratio == null
-                  ? "Add estimates like “~45m” to tasks"
+                  ? "Needs tasks with an estimate"
                   : ratio > 1.1
                     ? `Tasks take ${Math.round((ratio - 1) * 100)}% longer than planned`
                     : ratio < 0.9
@@ -209,7 +209,7 @@ export function WeeklyView() {
                 <StateEmpty
                   compact
                   title="No estimated tasks yet"
-                  description="End a task’s name with an estimate, like “Reply to reviews ~45m”."
+                  description="Set an estimate when you add a task on your phone."
                 />
               ) : (
                 <ChartContainer

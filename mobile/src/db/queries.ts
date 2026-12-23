@@ -343,6 +343,7 @@ export function createTask(
     remindAtDue: boolean;
     reminderOffsetsSec: number[];
   } | null,
+  estimatedSec: number | null = null,
 ): TaskItem {
   const db = getDb();
   const id = generateId();
@@ -352,8 +353,8 @@ export function createTask(
 
   db.withTransactionSync(() => {
     db.runSync(
-      `INSERT INTO tasks (id, title, status, sort_order, created_at_utc, updated_at_utc) VALUES (?, ?, ?, ?, ?, ?)`,
-      [id, title.trim(), status, sortOrder, nowUtc, nowUtc],
+      `INSERT INTO tasks (id, title, estimated_sec, status, sort_order, created_at_utc, updated_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [id, title.trim(), estimatedSec, status, sortOrder, nowUtc, nowUtc],
     );
     clearTombstoneTx(db, "task", id);
   });

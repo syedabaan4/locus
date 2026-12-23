@@ -1,47 +1,35 @@
-import DateTimePicker from "@react-native-community/datetimepicker";
 import {
   ArrowUpDown,
   CalendarClock,
   Check,
   CheckCheck,
-  CornerDownLeft,
   Inbox,
-  Minus,
   Play,
   Plus,
   Sun,
   Trash2,
-  X,
 } from "lucide-react-native";
-import { useMemo, useState } from "react";
+import { useFocusEffect } from "expo-router";
+import { useCallback, useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
-import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanimated";
+import Animated, { FadeOut, LinearTransition } from "react-native-reanimated";
+import { DeadlineSheet } from "@/components/locus/deadline-sheet";
 import { PageHeader, Screen } from "@/components/locus/screen";
-import { Sheet, SheetLabel, SheetOption } from "@/components/locus/sheet";
+import { Sheet, SheetOption } from "@/components/locus/sheet";
 import { StateEmpty } from "@/components/locus/state-empty";
+import { TaskComposer } from "@/components/locus/task-composer";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { Text } from "@/components/ui/text";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import {
-  defaultDeadlineDraft,
-  formatDateShort,
-  formatDeadlineChip,
-  formatDuration,
-  formatTimeOfDay,
-  spacingToUnitParts,
-  taskToDeadlineDraft,
-  unitPartsToSec,
-} from "@/format";
+import { formatDeadlineChip, formatDuration, taskToDeadlineDraft } from "@/format";
+import { todayPlanLine } from "@/lib/task-estimate";
 import { cn } from "@/lib/utils";
 import { useNowSec } from "@/lib/use-now";
 import { useShallow } from "zustand/react/shallow";
 import { useLocusStore } from "@/store/useLocusStore";
 import { useToastStore } from "@/store/useToastStore";
-import { useResolvedTheme } from "@/theme";
-import type { DeadlineDraft, ReminderMode, TaskItem } from "@/types";
+import type { TaskItem } from "@/types";
 
 type Filter = "today" | "backlog" | "done";
 
@@ -51,25 +39,17 @@ const FILTERS: { value: Filter; label: string }[] = [
   { value: "done", label: "Done" },
 ];
 
-const CUSTOM_OFFSETS = [
-  { label: "15m", sec: 900 },
-  { label: "30m", sec: 1800 },
-  { label: "1h", sec: 3600 },
-  { label: "3h", sec: 10800 },
-  { label: "1d", sec: 86400 },
-];
-
 export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => void }) {
-  const { tasks, activeTaskId, phase, settings, addTask, editTask, setTaskDeadline, removeTask, updateSettings } = useLocusStore(
-    useShallow((s) => ({ tasks: s.tasks, activeTaskId: s.activeTaskId, phase: s.phase, settings: s.settings, addTask: s.addTask, editTask: s.editTask, setTaskDeadline: s.setTaskDeadline, removeTask: s.removeTask, updateSettings: s.updateSettings })),
+  const { tasks, activeTaskId, phase, settings, editTask, setTaskDeadline, removeTask, updateSettings } = useLocusStore(
+    useShallow((s) => ({ tasks: s.tasks, activeTaskId: s.activeTaskId, phase: s.phase, settings: s.settings, editTask: s.editTask, setTaskDeadline: s.setTaskDeadline, removeTask: s.removeTask, updateSettings: s.updateSettings })),
   );
 
   const [filter, setFilter] = useState<Filter>("today");
-  const [draft, setDraft] = useState("");
-  const [draftDeadline, setDraftDeadline] = useState<DeadlineDraft | null>(null);
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
   const [actionsFor, setActionsFor] = useState<TaskItem | null>(null);
-  const [deadlineFor, setDeadlineFor] = useState<{ kind: "draft" } | { kind: "task"; task: TaskItem } | null>(null);
+  const [deadlineFor, setDeadlineFor] = useState<TaskItem | null>(null);
+  // Tasks sent to Today from Backlog keep their row, marked, until the list is next opened
+  const [plannedIds, setPlannedIds] = useState<string[]>([]);
 
   const nowUtc = useNowSec();
   const autoSort = settings.autoSortByDeadline;
@@ -77,7 +57,9 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
   const live = useMemo(() => tasks.filter((t) => !hiddenIds.includes(t.id)), [tasks, hiddenIds]);
   const count = (f: Filter) => live.filter((t) => t.status === f).length;
   const visible = useMemo(() => {
-    const list = live.filter((t) => t.status === filter);
+    const list = live.filter(
+      (t) => t.status === filter || (filter === "backlog" && t.status === "today" && plannedIds.includes(t.id)),
+    );
     if (filter === "done" || !autoSort) return list;
     return [...list].sort((a, b) => {
       if (a.dueAtUtc != null && b.dueAtUtc != null) return a.dueAtUtc - b.dueAtUtc;
@@ -85,15 +67,26 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
       if (b.dueAtUtc != null) return 1;
       return a.sortOrder - b.sortOrder;
     });
-  }, [live, filter, autoSort]);
+  }, [live, filter, autoSort, plannedIds]);
 
-  const add = () => {
-    const title = draft.trim();
-    if (!title) return;
-    addTask(title, filter === "done" ? "today" : filter, draftDeadline);
-    setDraft("");
-    setDraftDeadline(null);
-    if (filter === "done") setFilter("today");
+  const showList = (next: Filter) => {
+    setFilter(next);
+    setPlannedIds([]);
+  };
+  useFocusEffect(useCallback(() => () => setPlannedIds([]), []));
+
+  const planForToday = (t: TaskItem) => {
+    // The row may not have redrawn yet when a second tap lands
+    if (useLocusStore.getState().tasks.find((x) => x.id === t.id)?.status !== "backlog") return;
+    setPlannedIds((ids) => [...ids, t.id]);
+    editTask(t.id, { status: "today" });
+    useToastStore.getState().show(`Moved “${t.title}” to Today`, {
+      actionLabel: "Undo",
+      onAction: () => {
+        editTask(t.id, { status: "backlog" });
+        setPlannedIds((ids) => ids.filter((id) => id !== t.id));
+      },
+    });
   };
 
   const setStatus = (t: TaskItem, status: Filter) => {
@@ -137,50 +130,7 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
     <Screen className="gap-4">
       <PageHeader title="Tasks" />
 
-      {/* Add field (desktop InputGroup) */}
-      <View className="flex-row items-center rounded-md border border-input bg-input/30 pr-1.5">
-        <Input
-          value={draft}
-          onChangeText={setDraft}
-          onSubmitEditing={add}
-          returnKeyType="done"
-          submitBehavior="submit"
-          placeholder={filter === "backlog" ? "Add to backlog…" : "Add a task…"}
-          className="flex-1 border-0 bg-transparent"
-          accessibilityLabel="New task"
-        />
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          accessibilityLabel="Set deadline and reminders for new task"
-          onPress={() => setDeadlineFor({ kind: "draft" })}
-        >
-          <Icon
-            as={CalendarClock}
-            className={cn("size-4", draftDeadline?.dueAtUtc != null ? "text-overtime" : "text-muted-foreground")}
-          />
-        </Button>
-        {draft.trim() ? (
-          <Animated.View entering={FadeIn.duration(120)} exiting={FadeOut.duration(100)}>
-            <Button size="xs" onPress={add} accessibilityLabel="Add task">
-              <Text>Add</Text>
-              <Icon as={CornerDownLeft} className="size-3" />
-            </Button>
-          </Animated.View>
-        ) : null}
-      </View>
-
-      {draftDeadline?.dueAtUtc != null && (
-        <View className="-mt-1 flex-row items-center gap-1.5 px-1">
-          <Icon as={CalendarClock} className="size-3.5 text-overtime" />
-          <Text className="flex-1 text-xs text-overtime tabular-nums">
-            Due {formatDateShort(draftDeadline.dueAtUtc)} {formatTimeOfDay(draftDeadline.dueAtUtc)}
-          </Text>
-          <Button variant="ghost" size="icon-xs" accessibilityLabel="Remove deadline" onPress={() => setDraftDeadline(null)}>
-            <Icon as={X} className="size-3.5 text-muted-foreground" />
-          </Button>
-        </View>
-      )}
+      <TaskComposer filter={filter} onShowList={showList} />
 
       {/* Filter */}
       <View className="flex-row items-center gap-1.5">
@@ -189,7 +139,7 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
           variant="outline"
           size="sm"
           value={filter}
-          onValueChange={(v) => v && setFilter(v as Filter)}
+          onValueChange={(v) => v && showList(v as Filter)}
           className="flex-1"
         >
           {FILTERS.map((f, i) => (
@@ -198,7 +148,7 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
               value={f.value}
               isFirst={i === 0}
               isLast={i === FILTERS.length - 1}
-              className={cn("flex-1 shrink gap-1.5", i > 0 && "border-l-0")}
+              className="flex-1 shrink gap-1.5"
             >
               <Text>{f.label}</Text>
               <Text className="text-xs text-muted-foreground tabular-nums">{count(f.value)}</Text>
@@ -222,6 +172,7 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
         <View className="-mx-2">
           {visible.map((t) => {
             const done = t.status === "done";
+            const planned = filter === "backlog" && t.status === "today";
             const inFocus = t.id === activeTaskId && phase !== "idle";
             const deadline = t.dueAtUtc != null && !done ? formatDeadlineChip(t.dueAtUtc, nowUtc) : null;
             const metaParts: { text: string; cls?: string }[] = [];
@@ -255,11 +206,12 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
                     className={cn(
                       "size-[22px] items-center justify-center rounded-full border-[1.5px]",
                       done ? "border-primary bg-primary" : "border-muted-foreground/60",
+                      planned && "opacity-50",
                     )}
                   >
                     {done && <Icon as={Check} className="size-3.5 text-primary-foreground" strokeWidth={3} />}
                   </Pressable>
-                  <View className="min-w-0 flex-1 gap-0.5">
+                  <View className={cn("min-w-0 flex-1 gap-0.5", planned && "opacity-50")}>
                     <Text
                       className={cn("text-[15px]", done && "text-muted-foreground line-through")}
                       numberOfLines={2}
@@ -277,7 +229,23 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
                       </Text>
                     )}
                   </View>
-                  {!done && (
+                  {planned ? (
+                    <View className="h-8 flex-row items-center gap-1 px-1">
+                      <Icon as={Check} className="size-3.5 text-muted-foreground" />
+                      <Text className="text-xs font-medium text-muted-foreground">In Today</Text>
+                    </View>
+                  ) : t.status === "backlog" ? (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      className="h-8 gap-0.5 rounded-full pr-3 pl-2.5"
+                      accessibilityLabel={`Add ${t.title} to Today`}
+                      onPress={() => planForToday(t)}
+                    >
+                      <Icon as={Plus} className="size-3.5" />
+                      <Text>Today</Text>
+                    </Button>
+                  ) : !done ? (
                     <Button
                       variant="ghost"
                       size="icon-sm"
@@ -287,12 +255,16 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
                     >
                       <Icon as={Play} className="size-4" fill="currentColor" />
                     </Button>
-                  )}
+                  ) : null}
                 </Pressable>
               </Animated.View>
             );
           })}
         </View>
+      )}
+
+      {filter === "backlog" && visible.length > 0 && (
+        <Text className="text-[13px] text-muted-foreground tabular-nums">{todayPlanLine(live)}</Text>
       )}
 
       {/* Task actions (desktop context menu) */}
@@ -316,7 +288,7 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
                 onPress={() => {
                   const task = actionsFor;
                   setActionsFor(null);
-                  setDeadlineFor({ kind: "task", task });
+                  setDeadlineFor(task);
                 }}
               />
             )}
@@ -363,267 +335,27 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
 
       {deadlineFor && (
         <DeadlineSheet
-          title={deadlineFor.kind === "task" ? deadlineFor.task.title : draft.trim() || "New task"}
-          initial={
-            deadlineFor.kind === "task"
-              ? taskToDeadlineDraft(deadlineFor.task, settings)
-              : (draftDeadline ?? defaultDeadlineDraft(settings))
-          }
-          hasExisting={deadlineFor.kind === "task" ? deadlineFor.task.dueAtUtc != null : draftDeadline?.dueAtUtc != null}
+          title={deadlineFor.title}
+          initial={taskToDeadlineDraft(deadlineFor, settings)}
+          hasExisting={deadlineFor.dueAtUtc != null}
           onClose={() => setDeadlineFor(null)}
           onClear={() => {
-            if (deadlineFor.kind === "task") {
-              setTaskDeadline(deadlineFor.task.id, {
-                dueAtUtc: null,
-                reminderMode: "none",
-                reminderCount: 0,
-                reminderSpacingSec: settings.defaultReminderSpacingSec,
-                remindAtDue: true,
-                reminderOffsetsSec: [],
-              });
-            } else {
-              setDraftDeadline(null);
-            }
+            setTaskDeadline(deadlineFor.id, {
+              dueAtUtc: null,
+              reminderMode: "none",
+              reminderCount: 0,
+              reminderSpacingSec: settings.defaultReminderSpacingSec,
+              remindAtDue: true,
+              reminderOffsetsSec: [],
+            });
             setDeadlineFor(null);
           }}
           onSave={(d) => {
-            if (deadlineFor.kind === "task") setTaskDeadline(deadlineFor.task.id, d);
-            else setDraftDeadline(d);
+            setTaskDeadline(deadlineFor.id, d);
             setDeadlineFor(null);
           }}
         />
       )}
     </Screen>
-  );
-}
-
-function DeadlineSheet({
-  title,
-  initial,
-  hasExisting,
-  onClose,
-  onClear,
-  onSave,
-}: {
-  title: string;
-  initial: DeadlineDraft;
-  hasExisting: boolean;
-  onClose: () => void;
-  onClear: () => void;
-  onSave: (draft: DeadlineDraft) => void;
-}) {
-  const [open, setOpen] = useState(true);
-  const resolvedTheme = useResolvedTheme();
-  const [dueDate, setDueDate] = useState<Date>(() => {
-    if (initial.dueAtUtc) return new Date(initial.dueAtUtc * 1000);
-    const d = new Date(Date.now() + 3600_000);
-    d.setSeconds(0, 0);
-    return d;
-  });
-  const [pickerMode, setPickerMode] = useState<"date" | "time" | null>(null);
-  const [mode, setMode] = useState<ReminderMode>(
-    initial.dueAtUtc == null && initial.reminderMode === "none" ? "custom" : initial.reminderMode,
-  );
-  const [count, setCount] = useState(Math.max(0, Math.min(10, initial.reminderCount || 2)));
-  const initSpacing = spacingToUnitParts(initial.reminderSpacingSec);
-  const [spacingVal, setSpacingVal] = useState(String(initSpacing.value));
-  const [spacingUnit, setSpacingUnit] = useState<"min" | "hr" | "day">(initSpacing.unit);
-  const [remindAtDue, setRemindAtDue] = useState(initial.remindAtDue);
-  const [customOffsets, setCustomOffsets] = useState<number[]>(initial.reminderOffsetsSec);
-
-  // Let the sheet animate out before the parent unmounts it
-  const finish = (fn: () => void) => {
-    setOpen(false);
-    setTimeout(fn, 200);
-  };
-
-  const setQuick = (kind: "1h" | "today5" | "tom9") => {
-    const now = new Date();
-    if (kind === "1h") {
-      const d = new Date(now.getTime() + 3600_000);
-      d.setSeconds(0, 0);
-      setDueDate(d);
-    } else if (kind === "today5") {
-      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 17, 0, 0);
-      if (d.getTime() <= now.getTime() + 300_000) d.setHours(Math.min(23, now.getHours() + 2), 0, 0);
-      setDueDate(d);
-    } else {
-      setDueDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0));
-    }
-  };
-
-  return (
-    <Sheet
-      open={open}
-      onClose={() => finish(onClose)}
-      title="Deadline"
-      description={title}
-      footer={
-        <>
-          {hasExisting && (
-            <Button variant="ghost" className="active:bg-destructive/15" onPress={() => finish(onClear)}>
-              <Text className="text-distract">Clear</Text>
-            </Button>
-          )}
-          <Button
-            className="flex-1"
-            onPress={() =>
-              finish(() =>
-                onSave({
-                  dueAtUtc: Math.floor(dueDate.getTime() / 1000),
-                  reminderMode: mode,
-                  reminderCount: count,
-                  reminderSpacingSec: unitPartsToSec(parseInt(spacingVal, 10) || 1, spacingUnit),
-                  remindAtDue,
-                  reminderOffsetsSec: customOffsets,
-                }),
-              )
-            }
-          >
-            <Text>Save deadline</Text>
-          </Button>
-        </>
-      }
-    >
-      <View className="gap-4">
-        <View className="flex-row flex-wrap gap-2">
-          {(
-            [
-              ["1h", "In 1 hour"],
-              ["today5", "Today 5 pm"],
-              ["tom9", "Tomorrow 9 am"],
-            ] as const
-          ).map(([k, label]) => (
-            <Button key={k} variant="secondary" size="xs" className="rounded-full px-3" onPress={() => setQuick(k)}>
-              <Text>{label}</Text>
-            </Button>
-          ))}
-        </View>
-
-        <View className="flex-row gap-3">
-          {(["date", "time"] as const).map((m) => (
-            <Pressable
-              key={m}
-              onPress={() => setPickerMode(m)}
-              className="flex-1 gap-0.5 rounded-md border border-input bg-input/30 px-3 py-2.5 active:bg-input/60"
-            >
-              <Text className="text-xs text-muted-foreground">{m === "date" ? "Date" : "Time"}</Text>
-              <Text className="text-[15px] font-medium tabular-nums">
-                {m === "date"
-                  ? dueDate.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })
-                  : dueDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-
-        {pickerMode && (
-          <DateTimePicker
-            value={dueDate}
-            mode={pickerMode}
-            themeVariant={resolvedTheme}
-            onChange={(_, selected) => {
-              setPickerMode(null);
-              if (!selected) return;
-              const next = new Date(dueDate);
-              if (pickerMode === "date") next.setFullYear(selected.getFullYear(), selected.getMonth(), selected.getDate());
-              else next.setHours(selected.getHours(), selected.getMinutes(), 0, 0);
-              setDueDate(next);
-            }}
-          />
-        )}
-
-        <View className="gap-2">
-          <SheetLabel>Reminders</SheetLabel>
-          <ToggleGroup
-            type="single"
-            variant="outline"
-            size="sm"
-            value={mode}
-            onValueChange={(v) => v && setMode(v as ReminderMode)}
-          >
-            {(
-              [
-                ["spaced", "Spaced"],
-                ["custom", "Custom"],
-                ["none", "Off"],
-              ] as const
-            ).map(([m, label], i) => (
-              <ToggleGroupItem
-                key={m}
-                value={m}
-                isFirst={i === 0}
-                isLast={i === 2}
-                className={cn("flex-1 shrink", i > 0 && "border-l-0")}
-              >
-                <Text>{label}</Text>
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-        </View>
-
-        {mode === "spaced" && (
-          <View className="flex-row items-center gap-2">
-            <View className="flex-row items-center rounded-md border border-input">
-              <Button variant="ghost" size="icon-sm" accessibilityLabel="Fewer reminders" onPress={() => setCount((c) => Math.max(0, c - 1))}>
-                <Icon as={Minus} className="size-3.5" />
-              </Button>
-              <Text className="min-w-6 text-center text-sm tabular-nums">{count}</Text>
-              <Button variant="ghost" size="icon-sm" accessibilityLabel="More reminders" onPress={() => setCount((c) => Math.min(10, c + 1))}>
-                <Icon as={Plus} className="size-3.5" />
-              </Button>
-            </View>
-            {count > 0 && (
-              <>
-                <Text className="text-sm text-muted-foreground">every</Text>
-                <Input
-                  keyboardType="number-pad"
-                  value={spacingVal}
-                  onChangeText={setSpacingVal}
-                  className="h-9 w-14 text-center tabular-nums"
-                />
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onPress={() => setSpacingUnit((u) => (u === "min" ? "hr" : u === "hr" ? "day" : "min"))}
-                >
-                  <Text>{spacingUnit === "min" ? "minutes" : spacingUnit === "hr" ? "hours" : "days"}</Text>
-                </Button>
-              </>
-            )}
-          </View>
-        )}
-
-        {mode === "custom" && (
-          <View className="flex-row flex-wrap gap-2">
-            {CUSTOM_OFFSETS.map((o) => {
-              const active = customOffsets.includes(o.sec);
-              return (
-                <Button
-                  key={o.sec}
-                  size="xs"
-                  variant={active ? "default" : "secondary"}
-                  className="rounded-full px-3"
-                  onPress={() =>
-                    setCustomOffsets((prev) =>
-                      active ? prev.filter((x) => x !== o.sec) : [...prev, o.sec].sort((a, b) => b - a),
-                    )
-                  }
-                >
-                  <Text>{o.label} before</Text>
-                </Button>
-              );
-            })}
-          </View>
-        )}
-
-        {mode !== "none" && (
-          <View className="flex-row items-center justify-between">
-            <Text className="text-[15px]">Notify at deadline</Text>
-            <Switch checked={remindAtDue} onCheckedChange={setRemindAtDue} />
-          </View>
-        )}
-      </View>
-    </Sheet>
   );
 }

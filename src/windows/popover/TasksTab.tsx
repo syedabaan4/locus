@@ -11,6 +11,7 @@ import {
   Inbox,
   MoreHorizontal,
   Play,
+  Plus,
   Sun,
   Trash2,
 } from "lucide-react";
@@ -69,6 +70,14 @@ const FILTERS: Array<{ value: Filter; label: string }> = [
   { value: "backlog", label: "Backlog" },
   { value: "done", label: "Done" },
 ];
+
+/** "Today: 5 tasks, about 3h 10m", counting only the estimated time that is left. */
+function todayPlanLine(tasks: TaskItem[]): string {
+  const today = tasks.filter((t) => t.status === "today");
+  const leftSec = today.reduce((sum, t) => sum + Math.max(0, (t.estimatedSec ?? 0) - t.trackedSec), 0);
+  const count = today.length === 0 ? "no tasks" : today.length === 1 ? "1 task" : `${today.length} tasks`;
+  return leftSec > 0 ? `Today: ${count}, about ${formatDuration(Math.ceil(leftSec / 60) * 60)}` : `Today: ${count}`;
+}
 
 type Action = {
   id: string;
@@ -163,6 +172,37 @@ export function TasksTab({
     },
     [onTasksUpdated],
   );
+
+  // Keeps a second click from moving the same task twice before the list refreshes
+  const planning = useRef(new Set<string>());
+  const planForToday = useCallback(
+    async (task: TaskItem) => {
+      if (planning.current.has(task.id)) return;
+      planning.current.add(task.id);
+      try {
+        await api.editTask({ id: task.id, status: "today" });
+      } catch (err) {
+        planning.current.delete(task.id);
+        throw err;
+      }
+      onTasksUpdated();
+      toast(`Moved “${task.title}” to Today`, {
+        duration: 4000,
+        action: {
+          label: "Undo",
+          onClick: () => {
+            planning.current.delete(task.id);
+            void api.editTask({ id: task.id, status: "backlog" }).then(onTasksUpdated);
+          },
+        },
+      });
+    },
+    [onTasksUpdated],
+  );
+  // Once the refreshed list shows a task in Today, it can be planned again later
+  useEffect(() => {
+    for (const t of tasks) if (t.status !== "backlog") planning.current.delete(t.id);
+  }, [tasks]);
 
   const move = useCallback(
     async (index: number, dir: -1 | 1) => {
@@ -364,7 +404,20 @@ export function TasksTab({
                             ))}
                           </DropdownMenuContent>
                         </DropdownMenu>
-                        {!done && (
+                        {task.status === "backlog" && (
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            // The plus has 2px of empty space on each side of its 12px box.
+                            className="gap-0.5 rounded-full has-[>svg]:pr-2 has-[>svg]:pl-1.5"
+                            aria-label={`Add ${task.title} to Today`}
+                            onClick={() => void planForToday(task)}
+                          >
+                            <Plus />
+                            Today
+                          </Button>
+                        )}
+                        {task.status === "today" && (
                           <Hint label="Focus on this" side="left">
                             <Button
                               size="icon-sm"
@@ -389,6 +442,9 @@ export function TasksTab({
               );
             })}
           </ul>
+        )}
+        {filter === "backlog" && visible.length > 0 && (
+          <p className="px-1 pt-3 text-xs text-muted-foreground tabular">{todayPlanLine(live)}</p>
         )}
       </div>
     </div>

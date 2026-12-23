@@ -219,7 +219,7 @@ interface LocusState {
   removeCustomPreset: (id: string) => void;
 
   // Task actions
-  addTask: (title: string, status?: TaskStatus, deadline?: DeadlineDraft | null) => void;
+  addTask: (title: string, status?: TaskStatus, deadline?: DeadlineDraft | null, estimatedSec?: number | null) => void;
   editTask: (id: string, patch: { title?: string; status?: TaskStatus; notes?: string | null }) => void;
   setTaskDeadline: (id: string, draft: DeadlineDraft) => void;
   snoozeReminder: (taskId: string, sec: number) => void;
@@ -2890,10 +2890,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     triggerDeltaPush();
   },
 
-  addTask: (title, status = "today", deadline = null) => {
+  addTask: (title, status = "today", deadline = null, estimatedSec = null) => {
     const clean = title.trim();
     if (!clean) return;
-    dbCreateTask(clean, status, deadline);
+    dbCreateTask(clean, status, deadline, estimatedSec);
     set({ tasks: listTasks() });
     syncAlarmsFromDb();
     triggerDeltaPush();
