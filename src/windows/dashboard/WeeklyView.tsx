@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Play } from "lucide-react";
-import { Bar, BarChart, CartesianGrid, ComposedChart, Line, XAxis, YAxis } from "recharts";
+import { Bar, CartesianGrid, ComposedChart, Line, XAxis, YAxis } from "recharts";
 import { PageHeader } from "@/components/locus/page-header";
 import { PeriodNav } from "@/components/locus/period-nav";
 import { StatCard, StatGrid } from "@/components/locus/stat-card";
@@ -24,11 +24,6 @@ const weekConfig = {
   deep: { label: "Deep work", color: "var(--chart-1)" },
   fragmented: { label: "Fragmented", color: "var(--chart-2)" },
   quality: { label: "Quality", color: "var(--chart-3)" },
-} satisfies ChartConfig;
-
-const calibrationConfig = {
-  estimated: { label: "Estimated", color: "var(--chart-2)" },
-  actual: { label: "Actual", color: "var(--foreground)" },
 } satisfies ChartConfig;
 
 const minutes = (m: number) => formatDuration(m * 60);
@@ -73,16 +68,6 @@ export function WeeklyView() {
     [data],
   );
 
-  const calibrationData = useMemo(
-    () =>
-      (data?.calibration ?? []).slice(0, 8).map((t) => ({
-        task: t.title,
-        estimated: Math.round(t.estimatedSec / 60),
-        actual: Math.round(t.actualSec / 60),
-      })),
-    [data],
-  );
-
   const peakDay = useMemo(() => {
     if (!data?.days.length) return null;
     const best = data.days.reduce((a, b) => (b.deepSec + b.fragmentedSec > a.deepSec + a.fragmentedSec ? b : a));
@@ -94,7 +79,6 @@ export function WeeklyView() {
     : formatHumanWeekRange(weekStart, shiftDateStr(weekStart, 6));
   const isEmpty = !loading && data !== null && data.totalFocusSec === 0;
   const bi = data?.breakImpact;
-  const ratio = data?.avgEstimationRatio ?? null;
 
   return (
     <div className="space-y-6">
@@ -132,21 +116,6 @@ export function WeeklyView() {
               label="Average quality"
               value={data.avgQuality != null ? Math.round(data.avgQuality) : "—"}
               unit={data.avgQuality != null ? "/ 100" : undefined}
-            />
-            <StatCard
-              label="Estimate accuracy"
-              value={ratio != null ? ratio.toFixed(2) : "—"}
-              unit={ratio != null ? "×" : undefined}
-              tone={ratio != null && ratio > 1.15 ? "overtime" : "default"}
-              hint={
-                ratio == null
-                  ? "Needs tasks with an estimate"
-                  : ratio > 1.1
-                    ? `Tasks take ${Math.round((ratio - 1) * 100)}% longer than planned`
-                    : ratio < 0.9
-                      ? "You tend to overestimate"
-                      : "Your estimates are well calibrated"
-              }
             />
             <StatCard
               label="Break effect"
@@ -197,52 +166,6 @@ export function WeeklyView() {
                   />
                 </ComposedChart>
               </ChartContainer>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Estimated vs. actual</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {calibrationData.length === 0 ? (
-                <StateEmpty
-                  compact
-                  title="No estimated tasks yet"
-                  description="Set an estimate when you add a task on your phone."
-                />
-              ) : (
-                <ChartContainer
-                  config={calibrationConfig}
-                  className="aspect-auto w-full"
-                  style={{ height: Math.max(160, calibrationData.length * 44 + 40) }}
-                >
-                  <BarChart data={calibrationData} layout="vertical" margin={{ left: 0, right: 12 }} barGap={3}>
-                    <CartesianGrid horizontal={false} />
-                    <XAxis
-                      type="number"
-                      tickLine={false}
-                      axisLine={false}
-                      {...minuteAxis(Math.max(0, ...calibrationData.flatMap((d) => [d.estimated, d.actual])))}
-                    />
-                    <YAxis
-                      type="category"
-                      dataKey="task"
-                      tickLine={false}
-                      axisLine={false}
-                      width={150}
-                      tickFormatter={(v: string) => (v.length > 22 ? `${v.slice(0, 21)}…` : v)}
-                    />
-                    <ChartTooltip
-                      cursor={{ fill: "var(--muted)", opacity: 0.5 }}
-                      content={<ChartTooltipContent valueFormatter={(v) => minutes(v)} />}
-                    />
-                    <ChartLegend content={<ChartLegendContent />} />
-                    <Bar dataKey="estimated" fill="var(--color-estimated)" radius={4} barSize={10} />
-                    <Bar dataKey="actual" fill="var(--color-actual)" radius={4} barSize={10} />
-                  </BarChart>
-                </ChartContainer>
-              )}
             </CardContent>
           </Card>
         </>

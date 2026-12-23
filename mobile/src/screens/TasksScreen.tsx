@@ -23,7 +23,6 @@ import { Icon } from "@/components/ui/icon";
 import { Text } from "@/components/ui/text";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { formatDeadlineChip, formatDuration, taskToDeadlineDraft } from "@/format";
-import { todayPlanLine } from "@/lib/task-estimate";
 import { cn } from "@/lib/utils";
 import { useNowSec } from "@/lib/use-now";
 import { useShallow } from "zustand/react/shallow";
@@ -177,9 +176,7 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
             const deadline = t.dueAtUtc != null && !done ? formatDeadlineChip(t.dueAtUtc, nowUtc) : null;
             const metaParts: { text: string; cls?: string }[] = [];
             if (t.actualSec > 0) {
-              metaParts.push({
-                text: t.estimatedSec ? `${formatDuration(t.actualSec)} of ${formatDuration(t.estimatedSec)}` : formatDuration(t.actualSec),
-              });
+              metaParts.push({ text: formatDuration(t.actualSec) });
             }
             if (deadline) {
               metaParts.push({
@@ -261,10 +258,6 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
             );
           })}
         </View>
-      )}
-
-      {filter === "backlog" && visible.length > 0 && (
-        <Text className="text-[13px] text-muted-foreground tabular-nums">{todayPlanLine(live)}</Text>
       )}
 
       {/* Task actions (desktop context menu) */}

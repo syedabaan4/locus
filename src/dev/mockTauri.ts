@@ -60,11 +60,11 @@ let presets: Preset[] = [
 let tasks: TaskItem[] = empty
   ? []
   : [
-      { id: "t1", title: "Write architecture spec for sync engine", notes: null, tag: "Spec", estimatedSec: 7200, trackedSec: 4380, status: "today", sortOrder: 0, createdAtUtc: now, completedAtUtc: null, dueAtUtc: now + 2700, reminderMode: "spaced", reminderCount: 2, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [3600, 1800, 0] },
-      { id: "t2", title: "Review onboarding PR", notes: null, tag: "Review", estimatedSec: 2700, trackedSec: 900, status: "today", sortOrder: 1, createdAtUtc: now, completedAtUtc: null, dueAtUtc: now + 14400, reminderMode: "custom", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [3600, 900, 0] },
-      { id: "t3", title: "Draft Q1 roadmap narrative", notes: null, tag: null, estimatedSec: null, trackedSec: 0, status: "today", sortOrder: 2, createdAtUtc: now, completedAtUtc: null, dueAtUtc: null, reminderMode: "none", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [] },
-      { id: "t4", title: "Benchmark SQLite WAL settings", notes: null, tag: "Perf", estimatedSec: 3600, trackedSec: 0, status: "backlog", sortOrder: 3, createdAtUtc: now, completedAtUtc: null, dueAtUtc: now + 86400, reminderMode: "spaced", reminderCount: 2, reminderSpacingSec: 3600, remindAtDue: true, reminderOffsetsSec: [7200, 3600, 0] },
-      { id: "t5", title: "Refactor timer engine state machine", notes: null, tag: "Eng", estimatedSec: 5400, trackedSec: 6120, status: "done", sortOrder: 4, createdAtUtc: now, completedAtUtc: now, dueAtUtc: null, reminderMode: "none", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [] },
+      { id: "t1", title: "Write architecture spec for sync engine", notes: null, tag: "Spec", trackedSec: 4380, status: "today", sortOrder: 0, createdAtUtc: now, completedAtUtc: null, dueAtUtc: now + 2700, reminderMode: "spaced", reminderCount: 2, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [3600, 1800, 0] },
+      { id: "t2", title: "Review onboarding PR", notes: null, tag: "Review", trackedSec: 900, status: "today", sortOrder: 1, createdAtUtc: now, completedAtUtc: null, dueAtUtc: now + 14400, reminderMode: "custom", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [3600, 900, 0] },
+      { id: "t3", title: "Draft Q1 roadmap narrative", notes: null, tag: null, trackedSec: 0, status: "today", sortOrder: 2, createdAtUtc: now, completedAtUtc: null, dueAtUtc: null, reminderMode: "none", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [] },
+      { id: "t4", title: "Benchmark SQLite WAL settings", notes: null, tag: "Perf", trackedSec: 0, status: "backlog", sortOrder: 3, createdAtUtc: now, completedAtUtc: null, dueAtUtc: now + 86400, reminderMode: "spaced", reminderCount: 2, reminderSpacingSec: 3600, remindAtDue: true, reminderOffsetsSec: [7200, 3600, 0] },
+      { id: "t5", title: "Refactor timer engine state machine", notes: null, tag: "Eng", trackedSec: 6120, status: "done", sortOrder: 4, createdAtUtc: now, completedAtUtc: now, dueAtUtc: null, reminderMode: "none", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [] },
     ];
 
 let settings: AppSettings = {
@@ -379,16 +379,6 @@ function weekly(weekStart: string): WeeklyAnalytics {
     totalFragmentedSec: days.reduce((s, x) => s + x.fragmentedSec, 0),
     avgQuality: empty ? null : 78.7,
     days,
-    calibration: empty
-      ? []
-      : [
-          { taskId: "t1", title: "Architecture spec", estimatedSec: 7200, actualSec: 9300, ratio: 1.29 },
-          { taskId: "t5", title: "Timer engine refactor", estimatedSec: 5400, actualSec: 6120, ratio: 1.13 },
-          { taskId: "t2", title: "Onboarding PR review", estimatedSec: 2700, actualSec: 2100, ratio: 0.78 },
-          { taskId: "t6", title: "Release notes", estimatedSec: 1800, actualSec: 2400, ratio: 1.33 },
-          { taskId: "t7", title: "Interview loop prep", estimatedSec: 3600, actualSec: 3300, ratio: 0.92 },
-        ],
-    avgEstimationRatio: empty ? null : 1.09,
     breakImpact: { afterBreakAvgQuality: 83, afterBreakCount: 14, skippedBreakAvgQuality: 71, skippedBreakCount: 5, deltaPoints: 12 },
   };
 }
@@ -703,13 +693,11 @@ mockIPC(
         return a.status ? tasks.filter((t) => t.status === a.status) : tasks;
       case "add_task": {
         const title = String(a.title).trim();
-        const estimatedSec = (a.estimatedSec as number | null) ?? null;
         const t: TaskItem = {
           id: `t-${Date.now()}`,
           title,
           notes: null,
           tag: null,
-          estimatedSec,
           trackedSec: 0,
           status: (a.status as TaskItem["status"]) ?? "today",
           sortOrder: tasks.length,

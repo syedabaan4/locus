@@ -22,7 +22,6 @@ pub struct TaskItem {
     pub title: String,
     pub notes: Option<String>,
     pub tag: Option<String>,
-    pub estimated_sec: Option<i64>,
     pub tracked_sec: i64,
     pub status: String, // "today" | "backlog" | "done" | "archived"
     pub sort_order: i64,
@@ -428,16 +427,6 @@ pub struct WeeklyDayPoint {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TaskCalibrationPoint {
-    pub task_id: String,
-    pub title: String,
-    pub estimated_sec: i64,
-    pub actual_sec: i64,
-    pub ratio: f64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BreakImpactSummary {
     pub after_break_avg_quality: Option<f64>,
     pub after_break_count: i64,
@@ -456,8 +445,6 @@ pub struct WeeklyAnalytics {
     pub total_fragmented_sec: i64,
     pub avg_quality: Option<f64>,
     pub days: Vec<WeeklyDayPoint>,
-    pub calibration: Vec<TaskCalibrationPoint>,
-    pub avg_estimation_ratio: Option<f64>,
     pub break_impact: BreakImpactSummary,
 }
 
@@ -535,7 +522,7 @@ pub struct DistractionTrigger {
 #[serde(rename_all = "camelCase")]
 pub struct InsightCard {
     pub id: String,
-    pub category: String, // "peak" | "cycle" | "start_time" | "breaks" | "distraction" | "calibration"
+    pub category: String, // "peak" | "cycle" | "start_time" | "breaks" | "distraction"
     pub title: String,
     pub body: String,
     pub metric_badge: String,
@@ -612,7 +599,6 @@ pub struct SyncTaskRow {
     pub title: String,
     pub notes: Option<String>,
     pub tag: Option<String>,
-    pub estimated_sec: Option<i64>,
     pub status: String,
     pub sort_order: i64,
     pub created_at_utc: i64,

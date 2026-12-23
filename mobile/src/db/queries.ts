@@ -283,7 +283,6 @@ export function listTasks(): TaskItem[] {
     title: string;
     notes: string | null;
     tag: string | null;
-    estimated_sec: number | null;
     status: TaskStatus;
     sort_order: number;
     created_at_utc: number;
@@ -316,7 +315,6 @@ export function listTasks(): TaskItem[] {
       title: r.title,
       notes: r.notes,
       tag: r.tag,
-      estimatedSec: r.estimated_sec,
       status: r.status,
       sortOrder: r.sort_order,
       createdAtUtc: r.created_at_utc,
@@ -343,7 +341,6 @@ export function createTask(
     remindAtDue: boolean;
     reminderOffsetsSec: number[];
   } | null,
-  estimatedSec: number | null = null,
 ): TaskItem {
   const db = getDb();
   const id = generateId();
@@ -353,8 +350,8 @@ export function createTask(
 
   db.withTransactionSync(() => {
     db.runSync(
-      `INSERT INTO tasks (id, title, estimated_sec, status, sort_order, created_at_utc, updated_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [id, title.trim(), estimatedSec, status, sortOrder, nowUtc, nowUtc],
+      `INSERT INTO tasks (id, title, status, sort_order, created_at_utc, updated_at_utc) VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, title.trim(), status, sortOrder, nowUtc, nowUtc],
     );
     clearTombstoneTx(db, "task", id);
   });
@@ -1777,7 +1774,6 @@ export function collectDeltaSince(sinceUtc: number): SyncDeltaBatch {
     title: string;
     notes: string | null;
     tag: string | null;
-    estimated_sec: number | null;
     status: TaskStatus;
     sort_order: number;
     created_at_utc: number;
@@ -1804,7 +1800,6 @@ export function collectDeltaSince(sinceUtc: number): SyncDeltaBatch {
       title: r.title,
       notes: r.notes,
       tag: r.tag,
-      estimatedSec: r.estimated_sec,
       status: r.status,
       sortOrder: r.sort_order,
       createdAtUtc: r.created_at_utc,
@@ -2162,16 +2157,15 @@ export function applyDeltaBatch(batch: SyncDeltaBatch, nowUtc: number): ApplyDel
 
       db.runSync(
         `INSERT INTO tasks (
-           id, title, notes, tag, estimated_sec, status, sort_order,
+           id, title, notes, tag, status, sort_order,
            created_at_utc, completed_at_utc, due_at_utc,
            reminder_mode, reminder_count, reminder_spacing_sec, remind_at_due, reminder_offsets_json,
            updated_at_utc
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            notes = excluded.notes,
            tag = excluded.tag,
-           estimated_sec = excluded.estimated_sec,
            status = excluded.status,
            sort_order = excluded.sort_order,
            created_at_utc = excluded.created_at_utc,
@@ -2188,7 +2182,6 @@ export function applyDeltaBatch(batch: SyncDeltaBatch, nowUtc: number): ApplyDel
           t.title,
           t.notes,
           t.tag,
-          t.estimatedSec,
           t.status,
           t.sortOrder,
           t.createdAtUtc,

@@ -30,7 +30,6 @@ export interface TaskItem {
   title: string;
   notes: string | null;
   tag: string | null;
-  estimatedSec: number | null;
   status: TaskStatus;
   sortOrder: number;
   createdAtUtc: number;
@@ -285,7 +284,6 @@ export interface SyncTaskRow {
   title: string;
   notes: string | null;
   tag: string | null;
-  estimatedSec: number | null;
   status: TaskStatus;
   sortOrder: number;
   createdAtUtc: number;

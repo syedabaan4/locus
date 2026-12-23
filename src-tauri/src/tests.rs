@@ -35,8 +35,8 @@ fn app_rule_classification_matches_browser_titles_before_browser_fallback() {
 #[test]
 fn timer_gentle_overtime_and_task_switching_commits_segments_and_rollups() {
     let db = Database::open_in_memory().unwrap();
-    let t1 = create_task(&db, "Build backend", Some("core".into()), None, None).unwrap();
-    let t2 = create_task(&db, "Write tests", Some("qa".into()), None, None).unwrap();
+    let t1 = create_task(&db, "Build backend", Some("core".into()), None).unwrap();
+    let t2 = create_task(&db, "Write tests", Some("qa".into()), None).unwrap();
 
     let mut engine = TimerEngine::new(&db).unwrap();
     let presets = get_presets(&db).unwrap();
@@ -258,7 +258,7 @@ fn discard_and_restore_active_session_does_not_persist_or_pollute_rollups() {
 #[test]
 fn delete_recorded_session_cascades_and_recomputes_rollups() {
     let db = Database::open_in_memory().unwrap();
-    let t1 = create_task(&db, "Write docs", None, None, None).unwrap();
+    let t1 = create_task(&db, "Write docs", None, None).unwrap();
     let mut engine = TimerEngine::new(&db).unwrap();
     let t0_utc = chrono::Utc::now().timestamp() - 1200;
 
@@ -370,7 +370,7 @@ fn task_reminders_spaced_custom_coalescing_focus_hold_and_completion() {
     assert_eq!(custom, vec![86400, 3600, 900, 0]);
 
     let db = Database::open_in_memory().unwrap();
-    let task = create_task(&db, "Ship release notes", None, None, None).unwrap();
+    let task = create_task(&db, "Ship release notes", None, None).unwrap();
 
     // 2. Spaced reminders: 2x every 30m + at deadline, due in 2h -> fires at t0+60m, t0+90m, t0+120m
     let t0 = 1_800_000_000;
@@ -430,7 +430,7 @@ fn task_reminders_spaced_custom_coalescing_focus_hold_and_completion() {
         t0,
     )
     .unwrap();
-    update_task(&db, &task.id, None, None, None, None, Some("done".to_string())).unwrap();
+    update_task(&db, &task.id, None, None, None, Some("done".to_string())).unwrap();
     assert!(poll_due_reminders(&db, future_due, false, false)
         .unwrap()
         .is_empty());
@@ -438,11 +438,11 @@ fn task_reminders_spaced_custom_coalescing_focus_hold_and_completion() {
     // Restore from done before due time -> future reminders fire again
     let now_real = chrono::Utc::now().timestamp();
     let real_due = now_real + 7200;
-    update_task(&db, &task.id, None, None, None, None, Some("today".to_string())).unwrap();
+    update_task(&db, &task.id, None, None, None, Some("today".to_string())).unwrap();
     set_task_deadline(&db, &task.id, Some(real_due), "spaced", 1, 1800, true, &[], now_real)
         .unwrap();
-    update_task(&db, &task.id, None, None, None, None, Some("done".to_string())).unwrap();
-    update_task(&db, &task.id, None, None, None, None, Some("today".to_string())).unwrap();
+    update_task(&db, &task.id, None, None, None, Some("done".to_string())).unwrap();
+    update_task(&db, &task.id, None, None, None, Some("today".to_string())).unwrap();
     let restored = poll_due_reminders(&db, real_due - 1800, false, false).unwrap();
     assert_eq!(restored.len(), 1);
 }
@@ -1298,7 +1298,7 @@ fn sync_delta_merge_lww_tombstones_undo_and_shared_settings() {
     use crate::models::{SyncDeltaBatch, SyncSettingEntry, SyncTaskRow, SyncTombstone};
 
     let db = Database::open_in_memory().unwrap();
-    let local_task = create_task(&db, "Local original", None, Some(1500), None).unwrap();
+    let local_task = create_task(&db, "Local original", None, None).unwrap();
     let now = chrono::Utc::now().timestamp();
 
     // 1. Older remote task must NOT overwrite newer local task
@@ -1309,7 +1309,6 @@ fn sync_delta_merge_lww_tombstones_undo_and_shared_settings() {
             title: "Stale remote title".to_string(),
             notes: None,
             tag: None,
-            estimated_sec: Some(900),
             status: "today".to_string(),
             sort_order: 0,
             created_at_utc: local_task.created_at_utc,
@@ -1343,7 +1342,6 @@ fn sync_delta_merge_lww_tombstones_undo_and_shared_settings() {
                 title: "Updated from phone".to_string(),
                 notes: Some("Synced note".to_string()),
                 tag: Some("mobile".to_string()),
-                estimated_sec: Some(1800),
                 status: "today".to_string(),
                 sort_order: 0,
                 created_at_utc: local_task.created_at_utc,
@@ -1361,7 +1359,6 @@ fn sync_delta_merge_lww_tombstones_undo_and_shared_settings() {
                 title: "Phone task".to_string(),
                 notes: None,
                 tag: None,
-                estimated_sec: None,
                 status: "today".to_string(),
                 sort_order: 1,
                 created_at_utc: now,
@@ -1439,7 +1436,6 @@ fn sync_delta_merge_lww_tombstones_undo_and_shared_settings() {
             title: "Phone task".to_string(),
             notes: None,
             tag: None,
-            estimated_sec: None,
             status: "today".to_string(),
             sort_order: 1,
             created_at_utc: now,
@@ -1468,7 +1464,6 @@ fn sync_delta_merge_lww_tombstones_undo_and_shared_settings() {
             title: "Restored phone task".to_string(),
             notes: None,
             tag: None,
-            estimated_sec: None,
             status: "today".to_string(),
             sort_order: 1,
             created_at_utc: now,
@@ -2018,7 +2013,7 @@ fn remote_start_focus_command_deserializes_with_preset_task_and_rounds() {
     use crate::sync::protocol::{EncryptedInner, SyncMessage};
 
     let db = Database::open_in_memory().unwrap();
-    let task = create_task(&db, "Remote start task", None, Some(3000), None).unwrap();
+    let task = create_task(&db, "Remote start task", None, None).unwrap();
     let raw_json = format!(
         r#"{{
             "n": 42,
@@ -2341,6 +2336,7 @@ fn synced_session_without_pickups_keeps_the_stored_count() {
 
 #[test]
 fn sync_ignores_unknown_fields_but_not_unknown_messages() {
+    use crate::models::SyncTaskRow;
     use crate::sync::protocol::EncryptedInner;
 
     // Why pickups travel as a field on phone_foreground: a new message type would make a desktop
@@ -2349,6 +2345,10 @@ fn sync_ignores_unknown_fields_but_not_unknown_messages() {
     assert!(serde_json::from_str::<EncryptedInner>(known).is_ok());
     let unknown = r#"{"n":2,"msg":{"type":"something_new","sessionId":"s"}}"#;
     assert!(serde_json::from_str::<EncryptedInner>(unknown).is_err());
+
+    // Phones that haven't been updated still send the task estimates that were removed
+    let task = r#"{"id":"t","title":"Old phone","notes":null,"tag":null,"estimatedSec":1500,"status":"today","sortOrder":0,"createdAtUtc":1,"completedAtUtc":null,"dueAtUtc":null,"reminderMode":"none","reminderCount":0,"reminderSpacingSec":1800,"remindAtDue":true,"reminderOffsetsSec":[],"updatedAtUtc":1}"#;
+    assert!(serde_json::from_str::<SyncTaskRow>(task).is_ok());
 }
 
 #[test]
@@ -2361,12 +2361,12 @@ fn sync_carries_edits_and_deletes_made_within_the_same_second() {
     let b = Database::open_in_memory().unwrap();
     let now = chrono::Utc::now().timestamp();
     let send = || apply_delta_batch(&b, &collect_delta_since(&a, 0).unwrap(), now).unwrap();
-    let task = create_task(&a, "Plan the week", None, None, None).unwrap();
+    let task = create_task(&a, "Plan the week", None, None).unwrap();
     send();
 
     // "+ Today", Undo, "+ Today": each change arrives, however fast they follow each other
     for status in ["today", "backlog", "today"] {
-        update_task(&a, &task.id, None, None, None, None, Some(status.to_string())).unwrap();
+        update_task(&a, &task.id, None, None, None, Some(status.to_string())).unwrap();
         send();
         assert_eq!(get_task_by_id(&b, &task.id).unwrap().unwrap().status, status);
     }

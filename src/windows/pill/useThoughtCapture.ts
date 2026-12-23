@@ -116,7 +116,7 @@ export function useThoughtCapture() {
     }
     savingRef.current = true;
     try {
-      await api.addTask(title, null, null, "backlog");
+      await api.addTask(title, null, "backlog");
       setText("");
       if (stay) {
         setAdded((n) => n + 1);

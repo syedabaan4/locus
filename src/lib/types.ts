@@ -19,7 +19,6 @@ export interface TaskItem {
   title: string;
   notes: string | null;
   tag: string | null;
-  estimatedSec: number | null;
   trackedSec: number;
   status: "today" | "backlog" | "done" | "archived";
   sortOrder: number;
@@ -281,14 +280,6 @@ export interface WeeklyDayPoint {
   abandonedCount: number;
 }
 
-export interface TaskCalibrationPoint {
-  taskId: string;
-  title: string;
-  estimatedSec: number;
-  actualSec: number;
-  ratio: number;
-}
-
 export interface BreakImpactSummary {
   afterBreakAvgQuality: number | null;
   afterBreakCount: number;
@@ -305,8 +296,6 @@ export interface WeeklyAnalytics {
   totalFragmentedSec: number;
   avgQuality: number | null;
   days: WeeklyDayPoint[];
-  calibration: TaskCalibrationPoint[];
-  avgEstimationRatio: number | null;
   breakImpact: BreakImpactSummary;
 }
 

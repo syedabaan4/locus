@@ -3,7 +3,7 @@ use crate::db::Database;
 use crate::models::{
     ActivityEventRecord, BreakImpactSummary, DailyAnalytics, DailyTaskAllocation, MonthlyAnalytics,
     MonthlyDayPoint, MonthlyTagShare, QualityBreakdown, RibbonBlock, RibbonSegment,
-    SessionSegmentRecord, TaskCalibrationPoint, WeeklyAnalytics, WeeklyDayPoint,
+    SessionSegmentRecord, WeeklyAnalytics, WeeklyDayPoint,
 };
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::params;
@@ -622,53 +622,6 @@ pub fn get_weekly_analytics(db: &Database, week_start: &str) -> Result<WeeklyAna
             });
         }
 
-        // Task estimation calibration across tasks worked on this week (or overall with estimates)
-        let mut cal_stmt = conn
-            .prepare(
-                "
-                SELECT t.id, t.title, t.estimated_sec,
-                       COALESCE((
-                           SELECT SUM(seg.duration_sec)
-                           FROM session_segments seg
-                           WHERE seg.task_id = t.id AND seg.segment_type IN ('active', 'overtime')
-                       ), 0) AS actual_sec
-                FROM tasks t
-                WHERE t.estimated_sec IS NOT NULL AND t.estimated_sec > 0
-                ORDER BY t.created_at_utc DESC
-                LIMIT 20
-                ",
-            )
-            .map_err(|e| e.to_string())?;
-        let mut calibration = Vec::new();
-        let cal_rows = cal_stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        let mut ratio_sum = 0.0f64;
-        let mut ratio_n = 0i64;
-        for row in cal_rows {
-            let (task_id, title, estimated_sec, actual_sec) = row.map_err(|e| e.to_string())?;
-            if actual_sec <= 0 {
-                continue;
-            }
-            let ratio = actual_sec as f64 / estimated_sec as f64;
-            ratio_sum += ratio;
-            ratio_n += 1;
-            calibration.push(TaskCalibrationPoint {
-                task_id,
-                title,
-                estimated_sec,
-                actual_sec,
-                ratio: (ratio * 100.0).round() / 100.0,
-            });
-        }
-
         // Break adherence impact across historical sessions
         let break_impact = compute_break_impact_conn(conn)?;
 
@@ -684,12 +637,6 @@ pub fn get_weekly_analytics(db: &Database, week_start: &str) -> Result<WeeklyAna
                 None
             },
             days,
-            calibration,
-            avg_estimation_ratio: if ratio_n > 0 {
-                Some(((ratio_sum / ratio_n as f64) * 100.0).round() / 100.0)
-            } else {
-                None
-            },
             break_impact,
         })
     })

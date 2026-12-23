@@ -21,10 +21,9 @@ pub fn add_task(
     state: State<'_, AppState>,
     title: String,
     tag: Option<String>,
-    estimated_sec: Option<i64>,
     status: Option<String>,
 ) -> Result<TaskItem, String> {
-    let item = create_task(&state.db, &title, tag, estimated_sec, status)?;
+    let item = create_task(&state.db, &title, tag, status)?;
     let _ = app.emit("locus:tasks-changed", ());
     state.sync.notify_local_data_changed();
     Ok(item)
@@ -38,10 +37,9 @@ pub fn edit_task(
     title: Option<String>,
     notes: Option<String>,
     tag: Option<Option<String>>,
-    estimated_sec: Option<Option<i64>>,
     status: Option<String>,
 ) -> Result<TaskItem, String> {
-    let item = update_task(&state.db, &id, title, notes, tag, estimated_sec, status)?;
+    let item = update_task(&state.db, &id, title, notes, tag, status)?;
     if let Ok(mut guard) = state.timer.lock() {
         if guard.active_task_id.as_deref() == Some(id.as_str()) {
             guard.active_task_title = Some(item.title.clone());

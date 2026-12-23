@@ -1,4 +1,4 @@
-import { CalendarClock, Clock, CornerDownLeft } from "lucide-react-native";
+import { CalendarClock, CornerDownLeft } from "lucide-react-native";
 import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { AccessibilityInfo, Keyboard, View, type TextInput } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
@@ -7,8 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Text } from "@/components/ui/text";
-import { defaultDeadlineDraft, formatDateShort, formatDuration, formatTimeOfDay } from "@/format";
-import { ESTIMATE_CHOICES } from "@/lib/task-estimate";
+import { defaultDeadlineDraft, formatDateShort, formatTimeOfDay } from "@/format";
 import { useLocusStore } from "@/store/useLocusStore";
 import type { DeadlineDraft } from "@/types";
 
@@ -16,7 +15,7 @@ type List = "today" | "backlog";
 
 const LIST_LABEL: Record<List, string> = { today: "Today", backlog: "Backlog" };
 
-/** The "Add a task" box. While it's in use, chips below it set the list, estimate and deadline. */
+/** The "Add a task" box. While it's in use, chips below it set the list and deadline. */
 export function TaskComposer({ filter, onShowList }: { filter: List | "done"; onShowList: (list: List) => void }) {
   const addTask = useLocusStore((s) => s.addTask);
   const settings = useLocusStore((s) => s.settings);
@@ -24,8 +23,6 @@ export function TaskComposer({ filter, onShowList }: { filter: List | "done"; on
   const [text, setText] = useState("");
   const [focused, setFocused] = useState(false);
   const [listChoice, setListChoice] = useState<List | null>(null);
-  const [chosenSec, setChosenSec] = useState<number | null>(null);
-  const [choosingEstimate, setChoosingEstimate] = useState(false);
   const [deadline, setDeadline] = useState<DeadlineDraft | null>(null);
   const [deadlineOpen, setDeadlineOpen] = useState(false);
   const [savedTo, setSavedTo] = useState<List | null>(null);
@@ -34,13 +31,10 @@ export function TaskComposer({ filter, onShowList }: { filter: List | "done"; on
 
   const title = text.trim();
   const list = listChoice ?? (filter === "backlog" ? "backlog" : "today");
-  const inUse = focused || deadlineOpen || title !== "" || chosenSec != null || deadline != null;
+  const inUse = focused || deadlineOpen || title !== "" || deadline != null;
 
   // Once the box is put away, it follows the list on screen again
-  if (!inUse && (listChoice != null || choosingEstimate)) {
-    setListChoice(null);
-    setChoosingEstimate(false);
-  }
+  if (!inUse && listChoice != null) setListChoice(null);
 
   // Closing the keyboard with Back leaves the box focused on Android
   useEffect(() => {
@@ -57,10 +51,8 @@ export function TaskComposer({ filter, onShowList }: { filter: List | "done"; on
 
   const add = () => {
     if (!title) return;
-    addTask(title, list, deadline, chosenSec);
+    addTask(title, list, deadline);
     setText("");
-    setChosenSec(null);
-    setChoosingEstimate(false);
     setDeadline(null);
     if (filter === "done") {
       onShowList(list);
@@ -137,17 +129,6 @@ export function TaskComposer({ filter, onShowList }: { filter: List | "done"; on
             size="xs"
             variant="secondary"
             className="h-8 rounded-full"
-            accessibilityLabel={chosenSec != null ? `Estimate, ${formatDuration(chosenSec)}` : "Set an estimate"}
-            accessibilityState={{ expanded: choosingEstimate }}
-            onPress={() => setChoosingEstimate((v) => !v)}
-          >
-            <Icon as={Clock} className="size-3.5" />
-            <Text className="tabular-nums">{chosenSec != null ? formatDuration(chosenSec) : "Estimate"}</Text>
-          </Button>
-          <Button
-            size="xs"
-            variant="secondary"
-            className="h-8 rounded-full"
             accessibilityLabel={deadline?.dueAtUtc != null ? "Edit deadline and reminders" : "Set deadline and reminders"}
             onPress={openDeadline}
           >
@@ -158,32 +139,6 @@ export function TaskComposer({ filter, onShowList }: { filter: List | "done"; on
                 : "Deadline"}
             </Text>
           </Button>
-        </Animated.View>
-      )}
-
-      {inUse && choosingEstimate && (
-        <Animated.View
-          entering={FadeIn.duration(120)}
-          className="flex-row flex-wrap gap-1.5"
-          accessibilityRole="radiogroup"
-          accessibilityLabel="Estimate"
-        >
-          {[...ESTIMATE_CHOICES, null].map((sec) => (
-            <Button
-              key={sec ?? "none"}
-              size="xs"
-              variant={sec === chosenSec ? "default" : "outline"}
-              className="h-8 rounded-full"
-              role="radio"
-              accessibilityState={{ checked: sec === chosenSec }}
-              onPress={() => {
-                setChosenSec(sec);
-                setChoosingEstimate(false);
-              }}
-            >
-              <Text className="tabular-nums">{sec != null ? formatDuration(sec) : "None"}</Text>
-            </Button>
-          ))}
         </Animated.View>
       )}
 

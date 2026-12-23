@@ -314,23 +314,22 @@ fn sync_task_reminders_conn(
 }
 
 fn map_task_row(row: &rusqlite::Row) -> rusqlite::Result<TaskItem> {
-    let offsets_raw: String = row.get(15)?;
+    let offsets_raw: String = row.get(14)?;
     Ok(TaskItem {
         id: row.get(0)?,
         title: row.get(1)?,
         notes: row.get(2)?,
         tag: row.get(3)?,
-        estimated_sec: row.get(4)?,
-        tracked_sec: row.get(5)?,
-        status: row.get(6)?,
-        sort_order: row.get(7)?,
-        created_at_utc: row.get(8)?,
-        completed_at_utc: row.get(9)?,
-        due_at_utc: row.get(10)?,
-        reminder_mode: row.get(11)?,
-        reminder_count: row.get(12)?,
-        reminder_spacing_sec: row.get(13)?,
-        remind_at_due: row.get::<_, i64>(14)? != 0,
+        tracked_sec: row.get(4)?,
+        status: row.get(5)?,
+        sort_order: row.get(6)?,
+        created_at_utc: row.get(7)?,
+        completed_at_utc: row.get(8)?,
+        due_at_utc: row.get(9)?,
+        reminder_mode: row.get(10)?,
+        reminder_count: row.get(11)?,
+        reminder_spacing_sec: row.get(12)?,
+        remind_at_due: row.get::<_, i64>(13)? != 0,
         reminder_offsets_sec: parse_offsets_json(&offsets_raw),
     })
 }
@@ -339,7 +338,7 @@ pub fn list_tasks(db: &Database, status: Option<&str>) -> Result<Vec<TaskItem>, 
     db.with_conn(|conn| {
         let sql = if status.is_some() {
             "
-            SELECT t.id, t.title, t.notes, t.tag, t.estimated_sec,
+            SELECT t.id, t.title, t.notes, t.tag,
                    COALESCE((
                        SELECT SUM(s.duration_sec)
                        FROM session_segments s
@@ -354,7 +353,7 @@ pub fn list_tasks(db: &Database, status: Option<&str>) -> Result<Vec<TaskItem>, 
             "
         } else {
             "
-            SELECT t.id, t.title, t.notes, t.tag, t.estimated_sec,
+            SELECT t.id, t.title, t.notes, t.tag,
                    COALESCE((
                        SELECT SUM(s.duration_sec)
                        FROM session_segments s
@@ -395,7 +394,7 @@ pub fn get_task_by_id(db: &Database, id: &str) -> Result<Option<TaskItem>, Strin
     db.with_conn(|conn| {
         conn.query_row(
             "
-            SELECT t.id, t.title, t.notes, t.tag, t.estimated_sec,
+            SELECT t.id, t.title, t.notes, t.tag,
                    COALESCE((
                        SELECT SUM(s.duration_sec)
                        FROM session_segments s
@@ -419,11 +418,9 @@ pub fn create_task(
     db: &Database,
     raw_title: &str,
     tag: Option<String>,
-    estimated_sec_override: Option<i64>,
     status: Option<String>,
 ) -> Result<TaskItem, String> {
     let clean_title = raw_title.trim().to_string();
-    let est = estimated_sec_override;
     let st = status.unwrap_or_else(|| "today".to_string());
     let now = chrono::Utc::now().timestamp();
     let id = format!("task_{}", Uuid::new_v4().simple());
@@ -441,13 +438,13 @@ pub fn create_task(
         tx.execute(
             "
             INSERT INTO tasks (
-                id, title, notes, tag, estimated_sec, status, sort_order, created_at_utc, completed_at_utc,
+                id, title, notes, tag, status, sort_order, created_at_utc, completed_at_utc,
                 due_at_utc, reminder_mode, reminder_count, reminder_spacing_sec, remind_at_due, reminder_offsets_json,
                 updated_at_utc
             )
-            VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, NULL, NULL, 'none', 0, 1800, 1, '[]', ?7)
+            VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, NULL, NULL, 'none', 0, 1800, 1, '[]', ?6)
             ",
-            params![&id, &clean_title, &tag, est, &st, next_order, now],
+            params![&id, &clean_title, &tag, &st, next_order, now],
         )
         .map_err(|e| e.to_string())?;
         tx.execute(
@@ -462,7 +459,6 @@ pub fn create_task(
             title: clean_title,
             notes: None,
             tag,
-            estimated_sec: est,
             tracked_sec: 0,
             status: st,
             sort_order: next_order,
@@ -684,7 +680,6 @@ pub fn update_task(
     title: Option<String>,
     notes: Option<String>,
     tag: Option<Option<String>>,
-    estimated_sec: Option<Option<i64>>,
     status: Option<String>,
 ) -> Result<TaskItem, String> {
     let existing = get_task_by_id(db, id)?.ok_or_else(|| format!("Task not found: {id}"))?;
@@ -692,7 +687,6 @@ pub fn update_task(
     let new_title = title.unwrap_or(existing.title);
     let new_notes = notes.or(existing.notes);
     let new_tag = tag.unwrap_or(existing.tag);
-    let new_est = estimated_sec.unwrap_or(existing.estimated_sec);
     let new_status = status.unwrap_or(existing.status);
     let now = chrono::Utc::now().timestamp();
     let completed_at = if new_status == "done" {
@@ -706,10 +700,10 @@ pub fn update_task(
         tx.execute(
             "
             UPDATE tasks
-            SET title = ?2, notes = ?3, tag = ?4, estimated_sec = ?5, status = ?6, completed_at_utc = ?7, updated_at_utc = MAX(?8, updated_at_utc + 1)
+            SET title = ?2, notes = ?3, tag = ?4, status = ?5, completed_at_utc = ?6, updated_at_utc = MAX(?7, updated_at_utc + 1)
             WHERE id = ?1
             ",
-            params![id, new_title, new_notes, new_tag, new_est, new_status, completed_at, now],
+            params![id, new_title, new_notes, new_tag, new_status, completed_at, now],
         )
         .map_err(|e| e.to_string())?;
 
@@ -2372,7 +2366,7 @@ pub fn collect_delta_since(db: &Database, since_utc: i64) -> Result<SyncDeltaBat
         let mut tasks_stmt = conn
             .prepare(
                 "
-                SELECT id, title, notes, tag, estimated_sec, status, sort_order,
+                SELECT id, title, notes, tag, status, sort_order,
                        created_at_utc, completed_at_utc, due_at_utc, reminder_mode,
                        reminder_count, reminder_spacing_sec, remind_at_due,
                        reminder_offsets_json, updated_at_utc
@@ -2384,24 +2378,23 @@ pub fn collect_delta_since(db: &Database, since_utc: i64) -> Result<SyncDeltaBat
             .map_err(|e| e.to_string())?;
         let tasks = tasks_stmt
             .query_map(params![effective_since], |row| {
-                let offsets_raw: String = row.get(14)?;
+                let offsets_raw: String = row.get(13)?;
                 Ok(SyncTaskRow {
                     id: row.get(0)?,
                     title: row.get(1)?,
                     notes: row.get(2)?,
                     tag: row.get(3)?,
-                    estimated_sec: row.get(4)?,
-                    status: row.get(5)?,
-                    sort_order: row.get(6)?,
-                    created_at_utc: row.get(7)?,
-                    completed_at_utc: row.get(8)?,
-                    due_at_utc: row.get(9)?,
-                    reminder_mode: row.get(10)?,
-                    reminder_count: row.get(11)?,
-                    reminder_spacing_sec: row.get(12)?,
-                    remind_at_due: row.get::<_, i64>(13)? != 0,
+                    status: row.get(4)?,
+                    sort_order: row.get(5)?,
+                    created_at_utc: row.get(6)?,
+                    completed_at_utc: row.get(7)?,
+                    due_at_utc: row.get(8)?,
+                    reminder_mode: row.get(9)?,
+                    reminder_count: row.get(10)?,
+                    reminder_spacing_sec: row.get(11)?,
+                    remind_at_due: row.get::<_, i64>(12)? != 0,
                     reminder_offsets_sec: parse_offsets_json(&offsets_raw),
-                    updated_at_utc: row.get(15)?,
+                    updated_at_utc: row.get(14)?,
                 })
             })
             .map_err(|e| e.to_string())?
@@ -2867,16 +2860,15 @@ pub fn apply_delta_batch(
             tx.execute(
                 "
                 INSERT INTO tasks (
-                    id, title, notes, tag, estimated_sec, status, sort_order,
+                    id, title, notes, tag, status, sort_order,
                     created_at_utc, completed_at_utc, due_at_utc, reminder_mode,
                     reminder_count, reminder_spacing_sec, remind_at_due,
                     reminder_offsets_json, updated_at_utc
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     notes = excluded.notes,
                     tag = excluded.tag,
-                    estimated_sec = excluded.estimated_sec,
                     status = excluded.status,
                     sort_order = excluded.sort_order,
                     created_at_utc = excluded.created_at_utc,
@@ -2894,7 +2886,6 @@ pub fn apply_delta_batch(
                     t.title,
                     t.notes,
                     t.tag,
-                    t.estimated_sec,
                     t.status,
                     t.sort_order,
                     t.created_at_utc,

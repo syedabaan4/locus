@@ -51,13 +51,11 @@ export const api = {
   addTask: (
     title: string,
     tag?: string | null,
-    estimatedSec?: number | null,
     status?: string | null,
   ) =>
     invoke<TaskItem>("add_task", {
       title,
       tag: tag ?? null,
-      estimatedSec: estimatedSec ?? null,
       status: status ?? null,
     }),
   editTask: (payload: {
@@ -65,7 +63,6 @@ export const api = {
     title?: string;
     notes?: string;
     tag?: string | null;
-    estimatedSec?: number | null;
     status?: string;
   }) => invoke<TaskItem>("edit_task", payload),
   setTaskDeadline: (payload: {

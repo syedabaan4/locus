@@ -5,7 +5,6 @@ import Animated, { FadeIn } from "react-native-reanimated";
 import { BestDaysCard } from "@/components/locus/insights/best-days-card";
 import { Legend } from "@/components/locus/insights/chart";
 import { EnduranceCard } from "@/components/locus/insights/endurance-card";
-import { EstimatesCard } from "@/components/locus/insights/estimates-card";
 import { HourHeatmap } from "@/components/locus/insights/hour-heatmap";
 import { MonthCalendar } from "@/components/locus/insights/month-calendar";
 import { describeSession, sessionMeta } from "@/components/locus/insights/session-text";
@@ -29,7 +28,6 @@ import {
   getWeeklyInsights,
   type InsightCard,
   MIN_SESSIONS_PATTERN,
-  RAN_OVER_RATIO,
   summarizeDay,
 } from "@/db/insights";
 import { getDailyAnalytics } from "@/db/queries";
@@ -220,7 +218,6 @@ function WeeklyView() {
   const weekly = useMemo(() => getWeeklyInsights(weekStart), [weekStart, sessionsRevision]);
   const isCurrent = weekStart === thisWeek;
   const activeDays = weekly.days.filter((d) => d.focusSec > 0).length;
-  const ratio = weekly.avgEstimationRatio;
   const delta = weekly.breakImpact.deltaPoints;
 
   return (
@@ -258,13 +255,6 @@ function WeeklyView() {
             <StatGrid>
               <StatCard
                 first
-                label="Estimate accuracy"
-                value={ratio != null ? ratio.toFixed(2) : "—"}
-                unit={ratio != null ? "×" : undefined}
-                tone={ratio != null && ratio > RAN_OVER_RATIO ? "overtime" : "default"}
-                hint={estimateHint(ratio)}
-              />
-              <StatCard
                 label="Break effect"
                 value={delta != null ? `${delta >= 0 ? "+" : "−"}${Math.abs(delta)}` : "—"}
                 unit={delta != null ? "pts" : undefined}
@@ -285,17 +275,10 @@ function WeeklyView() {
               <WeekBars days={weekly.days} />
             </CardContent>
           </Card>
-          <EstimatesCard estimates={weekly.estimates} />
         </>
       )}
     </>
   );
-}
-
-function estimateHint(ratio: number | null): string {
-  if (ratio == null) return "Needs tasks with an estimate";
-  if (ratio > 1.1) return `Tasks take ${Math.round((ratio - 1) * 100)}% longer than planned`;
-  return ratio < 0.9 ? "You tend to overestimate" : "Your estimates are well calibrated";
 }
 
 function breakHint(b: BreakImpact): string {

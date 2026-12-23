@@ -71,14 +71,6 @@ const FILTERS: Array<{ value: Filter; label: string }> = [
   { value: "done", label: "Done" },
 ];
 
-/** "Today: 5 tasks, about 3h 10m", counting only the estimated time that is left. */
-function todayPlanLine(tasks: TaskItem[]): string {
-  const today = tasks.filter((t) => t.status === "today");
-  const leftSec = today.reduce((sum, t) => sum + Math.max(0, (t.estimatedSec ?? 0) - t.trackedSec), 0);
-  const count = today.length === 0 ? "no tasks" : today.length === 1 ? "1 task" : `${today.length} tasks`;
-  return leftSec > 0 ? `Today: ${count}, about ${formatDuration(Math.ceil(leftSec / 60) * 60)}` : `Today: ${count}`;
-}
-
 type Action = {
   id: string;
   label: string;
@@ -137,7 +129,7 @@ export function TasksTab({
       inputRef.current?.focus();
       return;
     }
-    const created = await api.addTask(title, null, null, filter === "done" ? "today" : filter);
+    const created = await api.addTask(title, null, filter === "done" ? "today" : filter);
     if (draftDeadline?.dueAtUtc != null) {
       await api.setTaskDeadline({
         id: created.id,
@@ -336,9 +328,8 @@ export function TasksTab({
               const done = task.status === "done";
               const selected = task.id === activeTaskId;
               const actions = actionsFor(task, idx);
-              const over = task.estimatedSec ? task.trackedSec > task.estimatedSec : false;
               const urgency = getTaskDeadlineUrgency(task, nowSec);
-              const hasTimeMeta = task.trackedSec > 0 || task.estimatedSec != null;
+              const hasTimeMeta = task.trackedSec > 0;
               const hasDeadlineMeta = task.dueAtUtc != null && !done;
               return (
                 <ContextMenu key={task.id}>
@@ -364,8 +355,7 @@ export function TasksTab({
                             {hasTimeMeta && (
                               <span className="inline-flex items-center gap-1">
                                 <Clock className="size-3" />
-                                <span className={cn(over && !done && "text-overtime")}>{formatDuration(task.trackedSec)}</span>
-                                {task.estimatedSec ? <span>of {formatDuration(task.estimatedSec)}</span> : <span>tracked</span>}
+                                {formatDuration(task.trackedSec)} tracked
                               </span>
                             )}
                             {hasDeadlineMeta && (
@@ -442,9 +432,6 @@ export function TasksTab({
               );
             })}
           </ul>
-        )}
-        {filter === "backlog" && visible.length > 0 && (
-          <p className="px-1 pt-3 text-xs text-muted-foreground tabular">{todayPlanLine(live)}</p>
         )}
       </div>
     </div>

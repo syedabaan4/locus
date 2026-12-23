@@ -10,8 +10,6 @@ import type { SessionKind, SessionSummaryRow, WeeklyDayPoint } from "@/types";
 import { getDb } from "./schema";
 
 export const MIN_SESSIONS_PATTERN = 10;
-/** An estimate counts as run over past this ratio of actual to estimated time. */
-export const RAN_OVER_RATIO = 1.15;
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -34,14 +32,6 @@ export interface DayRollup {
   firstSessionMinute: number;
 }
 
-export interface TaskEstimate {
-  taskId: string;
-  title: string;
-  estimatedSec: number;
-  actualSec: number;
-  ratio: number;
-}
-
 export interface BreakImpact {
   afterBreakAvgQuality: number | null;
   afterBreakCount: number;
@@ -55,8 +45,6 @@ export interface WeeklyInsights {
   totalDeepSec: number;
   avgQuality: number | null;
   days: WeeklyDayPoint[];
-  estimates: TaskEstimate[];
-  avgEstimationRatio: number | null;
   breakImpact: BreakImpact;
 }
 
@@ -223,19 +211,6 @@ export function minuteOfDay(utcSec: number, date: string): number {
 }
 
 // --- Week ---
-
-/** `rows` holds tasks with an estimate; ones never worked on are left out. */
-export function computeEstimates(rows: { taskId: string; title: string; estimatedSec: number; actualSec: number }[]): {
-  estimates: TaskEstimate[];
-  avgRatio: number | null;
-} {
-  const worked = rows.filter((r) => r.actualSec > 0);
-  const avg = mean(worked.map((r) => r.actualSec / r.estimatedSec));
-  return {
-    estimates: worked.map((r) => ({ ...r, ratio: round((r.actualSec / r.estimatedSec) * 100) / 100 })),
-    avgRatio: avg != null ? round(avg * 100) / 100 : null,
-  };
-}
 
 /** Quality after a break against quality after skipping one. `rows` are all sessions, oldest first. */
 export function computeBreakImpact(rows: ChainRow[]): BreakImpact {
@@ -574,27 +549,11 @@ export function getWeeklyInsights(weekStart: string): WeeklyInsights {
     const deepSec = r?.deepSec ?? 0;
     return { date, dayLabel, focusSec, deepSec, fragmentedSec: Math.max(0, focusSec - deepSec), avgQuality: r?.avgQuality ?? null };
   });
-  const { estimates, avgRatio } = computeEstimates(
-    getDb().getAllSync<{ taskId: string; title: string; estimatedSec: number; actualSec: number }>(
-      `SELECT t.id AS taskId, t.title, t.estimated_sec AS estimatedSec,
-              COALESCE((
-                SELECT SUM(seg.duration_sec)
-                FROM session_segments seg
-                WHERE seg.task_id = t.id AND seg.segment_type IN ('active', 'overtime')
-              ), 0) AS actualSec
-       FROM tasks t
-       WHERE t.estimated_sec > 0
-       ORDER BY t.created_at_utc DESC
-       LIMIT 20`,
-    ),
-  );
   return {
     totalFocusSec: sum(days.map((d) => d.focusSec)),
     totalDeepSec: sum(days.map((d) => d.deepSec)),
     avgQuality: avgScore(days.map((d) => d.avgQuality)),
     days,
-    estimates,
-    avgEstimationRatio: avgRatio,
     breakImpact: getBreakImpact(),
   };
 }

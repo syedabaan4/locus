@@ -1403,7 +1403,6 @@ fn handle_sync_message(
                     None,
                     None,
                     None,
-                    None,
                     Some("done".to_string()),
                 )
                 .is_ok(),
