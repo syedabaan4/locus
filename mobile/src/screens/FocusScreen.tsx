@@ -23,6 +23,8 @@ import { Screen } from "@/components/locus/screen";
 import { Sheet, SheetLabel, SheetOption } from "@/components/locus/sheet";
 import { SplitBar } from "@/components/locus/split-bar";
 import { StateEmpty } from "@/components/locus/state-empty";
+import { PencilScribble } from "@/components/locus/pencil-scribble";
+import { ThoughtSheet } from "@/components/locus/thought-sheet";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
@@ -30,6 +32,8 @@ import { Text } from "@/components/ui/text";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { BUILTIN_PRESET_IDS } from "@/db/queries";
 import { formatClock, formatDuration } from "@/format";
+import { finishSummary } from "@/lib/session-finish";
+import { useSessionFinish } from "@/lib/use-session-finish";
 import { cn } from "@/lib/utils";
 import { useNowSec } from "@/lib/use-now";
 import { locusNative } from "@/native/locusNative";
@@ -94,6 +98,10 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
   );
   const { width } = useWindowDimensions();
 
+  const finish = useSessionFinish();
+  const summary = finish ? finishSummary(finish) : null;
+
+  const [thoughtOpen, setThoughtOpen] = useState(false);
   const [cadenceOpen, setCadenceOpen] = useState(false);
   const [creatingCustom, setCreatingCustom] = useState(false);
   const [customName, setCustomName] = useState("");
@@ -192,7 +200,13 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
   const trackingOn = settings.appTrackingEnabled;
 
   // Fit the clock and its controls on one row, as in the desktop panel
-  const clockSize = Math.max(44, Math.min(64, Math.round((width - 40 - 170) / 3.05)));
+  // The clock takes what the buttons beside it leave. Widths are in multiples of the font size.
+  const controlsWidth = isOvertime ? 188 : compactControls ? 178 : 160;
+  const clockEms = 2.76 + Math.max(0, mins.length - 2) * 0.62 + (isOvertime ? 0.36 : 0);
+  const clockSize = Math.max(
+    36,
+    Math.min(64, Math.round((width - 40 - 170) / 3.05), Math.floor((width - 40 - 12 - controlsWidth) / clockEms)),
+  );
   const controlsKey = isAway
     ? "away"
     : isIdle
@@ -236,12 +250,24 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           <Text className="text-[15px] font-medium">{preset?.mode === "free" ? "Flow" : (preset?.name ?? "Classic 25 / 5")}</Text>
           {isIdle && !isMirrorLost && <Icon as={ChevronDown} className="size-4 text-muted-foreground" />}
         </Button>
-        {preset?.mode === "pomodoro" && (!isIdle || roundIndex > 1) && (
-          <Text className="text-[13px] text-muted-foreground tabular-nums">
-            Round {Math.min(roundIndex, roundsBeforeLong)} of {roundsBeforeLong}
-          </Text>
-        )}
+        <View className="flex-row items-center gap-1.5">
+          {preset?.mode === "pomodoro" && (!isIdle || roundIndex > 1) && (
+            <Text className="text-[13px] text-muted-foreground tabular-nums">
+              Round {Math.min(roundIndex, roundsBeforeLong)} of {roundsBeforeLong}
+            </Text>
+          )}
+          <Button
+            variant="ghost"
+            size="icon"
+            className="-mr-2.5"
+            accessibilityLabel="Save a thought"
+            onPress={() => setThoughtOpen(true)}
+          >
+            <Icon as={PencilScribble} className="size-[18px] text-muted-foreground" />
+          </Button>
+        </View>
       </View>
+      <ThoughtSheet open={thoughtOpen} onClose={() => setThoughtOpen(false)} />
 
       {/* Hero timer */}
       <View className="pt-4 pb-5">
@@ -279,10 +305,11 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
                   <Button
                     className="rounded-full bg-overtime px-3.5 active:bg-overtime/85"
                     disabled={isMirrorLost}
+                    accessibilityLabel="Start break"
                     onPress={startBreakNow}
                   >
                     <Icon as={Coffee} className="size-4 text-white dark:text-black" />
-                    <Text className="text-white dark:text-black">Start break</Text>
+                    <Text className="text-white dark:text-black">Break</Text>
                   </Button>
                 ) : isBreak && !isPaused ? (
                   <Button variant="secondary" className="rounded-full px-3.5" disabled={isMirrorLost} onPress={skipBreak}>
@@ -377,19 +404,42 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           </View>
         )}
 
-        <View className="mt-4 flex-row items-center justify-between gap-3">
-          <Pressable
-            className="min-h-8 min-w-0 flex-1 flex-row items-center gap-1.5 active:opacity-70"
-            disabled={isMirrorLost}
-            onPress={() => (openTasks.length > 0 ? setTaskPickerOpen(true) : onNavigateTasks())}
-            accessibilityLabel="Link a task"
-          >
-            <Icon as={Target} className="size-3.5 text-muted-foreground" />
-            <Text className={cn("shrink text-[13px]", activeTask ? "text-foreground" : "text-muted-foreground")} numberOfLines={1}>
-              {activeTask ? activeTask.title : "No task linked"}
-            </Text>
-          </Pressable>
-          {meta ? <Text className="text-[13px] text-muted-foreground tabular-nums">{meta}</Text> : null}
+        {/* Task and status, which give way to a summary for a few seconds when a session ends */}
+        <View className="mt-4 min-h-8 justify-center">
+          {summary ? (
+            <Animated.View
+              key="finish"
+              entering={FadeIn.duration(180)}
+              exiting={FadeOut.duration(120)}
+              accessibilityLiveRegion="polite"
+              className="flex-row items-center gap-2"
+            >
+              <Text className="text-[15px] font-medium tabular-nums">{summary.main}</Text>
+              {summary.detail ? (
+                <Text className="text-[15px] text-muted-foreground tabular-nums">{summary.detail}</Text>
+              ) : null}
+            </Animated.View>
+          ) : (
+            <Animated.View
+              key="task"
+              entering={FadeIn.duration(180)}
+              exiting={FadeOut.duration(120)}
+              className="flex-row items-center justify-between gap-3"
+            >
+              <Pressable
+                className="min-h-8 min-w-0 flex-1 flex-row items-center gap-1.5 active:opacity-70"
+                disabled={isMirrorLost}
+                onPress={() => (openTasks.length > 0 ? setTaskPickerOpen(true) : onNavigateTasks())}
+                accessibilityLabel="Link a task"
+              >
+                <Icon as={Target} className="size-3.5 text-muted-foreground" />
+                <Text className={cn("shrink text-[13px]", activeTask ? "text-foreground" : "text-muted-foreground")} numberOfLines={1}>
+                  {activeTask ? activeTask.title : "No task linked"}
+                </Text>
+              </Pressable>
+              {meta ? <Text className="text-[13px] text-muted-foreground tabular-nums">{meta}</Text> : null}
+            </Animated.View>
+          )}
         </View>
 
         {isMirrored && !isMirrorLost && !isAway && !timerConflict && (

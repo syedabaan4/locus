@@ -4,7 +4,7 @@ import { TextInput } from "react-native";
 import { useThemeColors } from "@/theme";
 
 // React Native Reusables input with the desktop focus treatment (border-ring on focus).
-function Input({ className, onFocus, onBlur, ...props }: React.ComponentProps<typeof TextInput> & React.RefAttributes<TextInput>) {
+function Input({ className, onFocus, onBlur, ...props }: React.ComponentProps<typeof TextInput>) {
   const [focused, setFocused] = useState(false);
   const colors = useThemeColors();
   return (

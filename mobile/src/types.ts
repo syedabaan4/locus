@@ -414,3 +414,13 @@ export interface ApplyDeltaResult {
   tombstonesApplied: number;
   changed: boolean;
 }
+
+/** A focus session of at least 5 minutes that just ended. */
+export interface SessionFinish {
+  focusSec: number;
+  deepSec: number;
+  longestToday: boolean;
+  roundsTotal: number;
+  /** Focus across the whole cycle, when this session completed its last round. */
+  cycleFocusSec: number | null;
+}

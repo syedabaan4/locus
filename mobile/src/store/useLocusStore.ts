@@ -14,6 +14,8 @@ import {
   fetchSettings,
   getActivityForDate,
   getCachedIconMap,
+  getCycleFocusSec,
+  getLongestFocusSec,
   getPhoneDistractionGuard,
   getTodayFocusSec,
   listAppRules,
@@ -51,6 +53,7 @@ import {
   type MobileConflictResolution,
   type PairedDeviceInfo,
   type Preset,
+  type SessionFinish,
   type SessionKind,
   type SessionSegmentRecord,
   type SyncStatus,
@@ -60,6 +63,7 @@ import {
   type TimerMode,
   type TimerPhase,
 } from "../types";
+import { buildSessionFinish, FINISH_MIN_SEC } from "@/lib/session-finish";
 import { useToastStore } from "./useToastStore";
 
 interface LiveActivity {
@@ -139,6 +143,8 @@ interface LocusState {
   lastFinishedSessionId: string | null;
   feelPromptUntilUtc: number | null;
   breakComplete: boolean;
+  /** Shown on the Focus screen for a few seconds, see useSessionFinish. */
+  finish: SessionFinish | null;
 
   // Live segment & activity tracking
   segments: SessionSegmentRecord[];
@@ -194,6 +200,7 @@ interface LocusState {
   startBreakNow: () => void;
   skipBreak: () => void;
   dismissBreakComplete: () => void;
+  clearFinish: () => void;
   selectPreset: (presetId: string) => void;
   setRounds: (rounds: number) => void;
   setActiveTask: (taskId: string | null) => void;
@@ -654,7 +661,9 @@ async function commitSessionAsync(params: {
   rules: AppRule[];
   overrides: Map<string, Classification>;
   trackingEnabled: boolean;
-  onDone: () => void;
+  /** Set to sum the session up on the Focus screen. */
+  finishRoundsTotal?: number;
+  onDone: (finish: SessionFinish | null) => void;
 }) {
   const finalActivities = await fetchFinalUsageActivities(
     params.trackingEnabled,
@@ -665,7 +674,7 @@ async function commitSessionAsync(params: {
     params.overrides,
     params.fallbackActivities,
   );
-  commitSession({
+  const { deepSec, localDate } = commitSession({
     id: params.id,
     kind: params.kind,
     mode: params.mode,
@@ -688,7 +697,31 @@ async function commitSessionAsync(params: {
     setSessionSubjectiveFeel(params.id, pendingFeel.feel);
     pendingFeel = null;
   }
-  params.onDone();
+  params.onDone(summarizeFinish(params, deepSec, localDate));
+}
+
+function summarizeFinish(
+  p: Parameters<typeof commitSessionAsync>[0],
+  deepSec: number,
+  localDate: string,
+): SessionFinish | null {
+  const focusSec = p.activeSec + p.overtimeSec;
+  if (p.finishRoundsTotal == null || p.kind !== "focus" || focusSec < FINISH_MIN_SEC) return null;
+  const cycleDone =
+    p.mode === "pomodoro" && (p.roundIndex ?? 0) >= p.finishRoundsTotal && p.outcome !== "abandoned";
+  return buildSessionFinish({
+    focusSec,
+    deepSec,
+    longestOtherSec: getLongestFocusSec(localDate, p.id),
+    roundsTotal: p.finishRoundsTotal,
+    cycleFocusSec: cycleDone && p.cycleGroupId ? getCycleFocusSec(p.cycleGroupId) : null,
+  });
+}
+
+/** Unless another session has started while this one was being saved. */
+function showFinish(set: StoreSet, get: StoreGet, finish: SessionFinish | null): void {
+  const { phase, breakComplete } = get();
+  if (finish && (phase === "runningBreak" || (phase === "idle" && !breakComplete))) set({ finish });
 }
 
 function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
@@ -1082,6 +1115,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
   lastFinishedSessionId: null,
   feelPromptUntilUtc: null,
   breakComplete: false,
+  finish: null,
 
   segments: [],
   currentSegmentStartUtc: 0,
@@ -2308,7 +2342,9 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       rules: snapRules,
       overrides: snapOverrides,
       trackingEnabled: snapTracking,
-      onDone: () => {
+      finishRoundsTotal: s.roundsBeforeLong,
+      onDone: (finish) => {
+        showFinish(set, get, finish);
         get().refreshData();
         triggerDeltaPush();
       },
@@ -2543,7 +2579,9 @@ export const useLocusStore = create<LocusState>((set, get) => ({
         rules: snapRules,
         overrides: snapOverrides,
         trackingEnabled: snapTracking,
-        onDone: () => {
+        finishRoundsTotal: s.roundsBeforeLong,
+        onDone: (finish) => {
+          showFinish(set, get, finish);
           if (get().phase !== "idle") {
             persistCheckpointFromState(get(), Date.now());
           }
@@ -2652,6 +2690,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     if (get().breakComplete) {
       set({ breakComplete: false });
     }
+  },
+
+  clearFinish: () => {
+    if (get().finish) set({ finish: null });
   },
 
   selectPreset: (presetId) => {

@@ -16,6 +16,7 @@ const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 export function Sheet({
   open,
   onClose,
+  onShow,
   title,
   description,
   children,
@@ -23,6 +24,8 @@ export function Sheet({
 }: {
   open: boolean;
   onClose: () => void;
+  /** Called once the sheet is on screen. */
+  onShow?: () => void;
   title: string;
   description?: string;
   children: ReactNode;
@@ -50,7 +53,7 @@ export function Sheet({
   if (!mounted) return null;
 
   return (
-    <Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
+    <Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose} onShow={onShow}>
       <KeyboardAvoidingView behavior="padding" className="flex-1 justify-end">
         <Animated.View style={backdrop} className="absolute inset-0 bg-black/40 dark:bg-black/60">
           <Pressable className="flex-1" onPress={onClose} accessibilityLabel="Close" />

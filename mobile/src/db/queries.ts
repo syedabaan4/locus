@@ -991,7 +991,7 @@ export function commitSession(params: {
   segments?: SessionSegmentRecord[];
   sourceDeviceId?: string | null;
   sourcePlatform?: SyncPlatform | null;
-}): void {
+}): { deepSec: number; localDate: string } {
   const db = getDb();
   const dt = new Date(params.startedAtUtc * 1000);
   const localDate = localDateStr(dt);
@@ -1147,6 +1147,7 @@ export function commitSession(params: {
     db.runSync("DELETE FROM active_checkpoint WHERE id = 1");
     recomputeDailyRollupTx(db, localDate);
   });
+  return { deepSec, localDate };
 }
 
 export function setSessionSubjectiveFeel(sessionId: string, feel: 1 | 2 | 3): void {
@@ -1378,6 +1379,25 @@ function recomputeDailyRollupTx(db: ReturnType<typeof getDb>, localDate: string)
       dist?.d ?? 0,
     ],
   );
+}
+
+/** The longest focus session of a day, leaving one out. */
+export function getLongestFocusSec(localDate: string, exceptId: string): number {
+  const row = getDb().getFirstSync<{ sec: number }>(
+    `SELECT COALESCE(MAX(active_sec + overtime_sec), 0) AS sec FROM sessions
+     WHERE kind = 'focus' AND local_date = ? AND id <> ?`,
+    [localDate, exceptId],
+  );
+  return row?.sec ?? 0;
+}
+
+export function getCycleFocusSec(cycleGroupId: string): number {
+  const row = getDb().getFirstSync<{ sec: number }>(
+    `SELECT COALESCE(SUM(active_sec + overtime_sec), 0) AS sec FROM sessions
+     WHERE kind = 'focus' AND cycle_group_id = ?`,
+    [cycleGroupId],
+  );
+  return row?.sec ?? 0;
 }
 
 export function getTodayFocusSec(): number {
