@@ -35,12 +35,24 @@ function pairedToast() {
   useToastStore.getState().show(name ? `Paired with ${name}` : "Paired");
 }
 
-export function PairDesktopSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function PairDesktopSheet({
+  open,
+  onClose,
+  initialMode,
+  onPaired,
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** Opens this way every time. Without it, the sheet starts with the camera and remembers the last choice. */
+  initialMode?: PairMode;
+  /** Called just before the sheet closes, in place of the "Paired" toast. */
+  onPaired?: () => void;
+}) {
   const pairWithQr = useLocusStore((s) => s.pairWithQr);
   const pairWithManualCode = useLocusStore((s) => s.pairWithManualCode);
   const [permission, requestPermission] = useCameraPermissions();
 
-  const [mode, setMode] = useState<PairMode>("scan");
+  const [mode, setMode] = useState<PairMode>(initialMode ?? "scan");
   const [actionState, setActionState] = useState<PairActionState>({ status: "idle" });
 
   const [address, setAddress] = useState("");
@@ -52,6 +64,7 @@ export function PairDesktopSheet({ open, onClose }: { open: boolean; onClose: ()
   if (open !== prevOpen) {
     setPrevOpen(open);
     setActionState({ status: "idle" });
+    if (open && initialMode) setMode(initialMode);
   }
 
   useEffect(() => {
@@ -71,7 +84,7 @@ export function PairDesktopSheet({ open, onClose }: { open: boolean; onClose: ()
     try {
       await pairWithQr(result.data);
       if (attemptId !== attemptIdRef.current) return;
-      pairedToast();
+      (onPaired ?? pairedToast)();
       handleClose();
     } catch (err) {
       if (attemptId !== attemptIdRef.current) return;
@@ -102,7 +115,7 @@ export function PairDesktopSheet({ open, onClose }: { open: boolean; onClose: ()
     try {
       await pairWithManualCode(parsed.host, parsed.port, trimmedCode);
       if (attemptId !== attemptIdRef.current) return;
-      pairedToast();
+      (onPaired ?? pairedToast)();
       handleClose();
     } catch (err) {
       if (attemptId !== attemptIdRef.current) return;

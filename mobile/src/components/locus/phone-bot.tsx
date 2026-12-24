@@ -1,9 +1,10 @@
 import { useIsFocused } from "expo-router";
 import { autoInk, BotAvatarSim, restPose } from "bot-avatars";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { AppState, PixelRatio, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppState, PixelRatio, View, type ViewInstance } from "react-native";
 import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from "react-native-reanimated";
 import Svg, { Path } from "react-native-svg";
+import { boxOf, useBotAway, useLandingPlace } from "@/components/welcome/landing";
 import { applyCue, BOX, botColors, CUE_SEC, drawBot, movement, type BotColors, type BotCueKind, type BotPose } from "@/lib/bot";
 import { takeDistraction } from "@/lib/recent-distraction";
 import { useResolvedTheme } from "@/theme";
@@ -16,9 +17,12 @@ const SIZE = 32;
 /** The bot's feet are this far above the bottom of its box. */
 const FEET = SIZE * 0.076;
 const CANVAS = (SIZE * BOX) / 100;
+/** Its radius and middle, for Loco to land on from the welcome screens. */
+const RADIUS = SIZE / 2 - FEET;
+const MIDDLE = SIZE * 0.496;
 
 /** The same colours as the notification's pictures (`scripts/bot-icons.mjs`). */
-const COLORS = {
+export const COLORS = {
   dark: { calm: "#DCE2F2", angry: "#F86B6F" },
   light: { calm: "#AEB8D2", angry: "#E5484D" },
 };
@@ -77,7 +81,7 @@ const mixHex = (a: string, b: string, k: number) =>
  * The pill's bot, beside the Focus screen's timer. It winks when Locus opens, glares if a
  * distracting app was open just before, and hops when a session ends.
  */
-export function PhoneBot({ mood, finish }: { mood: PhoneBotMood; finish: SessionFinish | null }) {
+function Bot({ mood, finish }: { mood: PhoneBotMood; finish: SessionFinish | null }) {
   const showing = useIsFocused();
   const reduced = useReducedMotion();
   const theme = useResolvedTheme();
@@ -207,6 +211,24 @@ export function PhoneBot({ mood, finish }: { mood: PhoneBotMood; finish: Session
   );
 }
 
+/** The bot by itself, for Flow. Its place stays empty until Loco has landed there from the welcome screens. */
+export function PhoneBot(props: { mood: PhoneBotMood; finish: SessionFinish | null }) {
+  const away = useBotAway();
+  const box = useRef<ViewInstance>(null);
+  useLandingPlace(
+    "bot",
+    useCallback(async () => {
+      const at = await boxOf(box);
+      return at && { x: at.x + SIZE / 2, y: at.y + MIDDLE, r: RADIUS };
+    }, []),
+  );
+  return (
+    <View ref={box} style={{ width: SIZE, height: SIZE }}>
+      {away ? null : <Bot {...props} />}
+    </View>
+  );
+}
+
 /** Between two bars: `gap-1.5`. */
 const BAR_GAP = 6;
 /** How far its middle stays inside the ends of the row, so it hangs over neither. */
@@ -243,11 +265,21 @@ export function BotOnBars({
   }, [left, x, width, reduced]);
   const place = useAnimatedStyle(() => ({ transform: [{ translateX: left.get() }] }));
 
+  const away = useBotAway();
+  const bars = useRef<ViewInstance>(null);
+  useLandingPlace(
+    "bot",
+    useCallback(async () => {
+      const at = width > 0 ? await boxOf(bars) : null;
+      return at && { x: at.x + x + SIZE / 2, y: at.y + FEET - SIZE + MIDDLE, r: RADIUS };
+    }, [x, width]),
+  );
+
   return (
-    <View className="absolute inset-0" pointerEvents="none" onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
-      {width > 0 && (
+    <View ref={bars} className="absolute inset-0" pointerEvents="none" onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      {width > 0 && !away && (
         <Animated.View style={[{ position: "absolute", left: 0, bottom: "100%", marginBottom: -FEET }, place]}>
-          <PhoneBot mood={mood} finish={finish} />
+          <Bot mood={mood} finish={finish} />
         </Animated.View>
       )}
     </View>

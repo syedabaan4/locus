@@ -248,6 +248,14 @@ export function savePreset(preset: Preset): Preset {
   return { ...preset, id, roundsBeforeLong };
 }
 
+/**
+ * Makes a preset this phone's usual one. `updated_at_utc` stays as it is on purpose: the choice must
+ * not replace the usual preset of a computer that is paired later.
+ */
+export function setDefaultPreset(id: string): void {
+  getDb().runSync("UPDATE presets SET is_default = (id = ?)", [id]);
+}
+
 export function deletePreset(id: string): void {
   if (BUILTIN_PRESET_IDS.has(id)) {
     throw new Error("Built-in cadences cannot be deleted.");
@@ -1632,6 +1640,24 @@ export function setStayConnected(enabled: boolean): void {
   getDb().runSync(
     "INSERT INTO sync_meta (key, value) VALUES ('stay_connected', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     [enabled ? "1" : "0"],
+  );
+}
+
+/**
+ * The step the welcome screens are on, or null once they are done. A phone that has never saved one
+ * starts at the first, whether Locus is new on it or was updated. This phone only, so not synced.
+ */
+export function getWelcomeStep(): number | null {
+  const db = getDb();
+  const row = db.getFirstSync<{ value: string }>("SELECT value FROM sync_meta WHERE key = 'welcome_step'");
+  if (!row) return 0;
+  return row.value === "done" ? null : Math.max(0, parseInt(row.value, 10) || 0);
+}
+
+export function saveWelcomeStep(step: number | null): void {
+  getDb().runSync(
+    "INSERT INTO sync_meta (key, value) VALUES ('welcome_step', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    [step == null ? "done" : String(step)],
   );
 }
 

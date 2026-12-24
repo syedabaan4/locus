@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import { AppState } from "react-native";
+import { AppState, Linking, PermissionsAndroid, Platform } from "react-native";
 import { create } from "zustand";
 import {
   cacheAppIcon,
@@ -29,8 +29,11 @@ import {
   savePreset as dbSavePreset,
   saveSettings,
   setDefaultAppClassification,
+  setDefaultPreset,
   setPhoneDistractionGuard as dbSetPhoneDistractionGuard,
   getStayConnected,
+  getWelcomeStep,
+  saveWelcomeStep,
   setStayConnected as dbSetStayConnected,
   setSessionSubjectiveFeel,
   setTaskDeadline as dbSetTaskDeadline,
@@ -125,6 +128,8 @@ interface DiscardedBackup {
 
 interface LocusState {
   ready: boolean;
+  /** The step the welcome screens are on, or null once they are done. This phone only. */
+  welcomeStep: number | null;
   presets: Preset[];
   tasks: TaskItem[];
   rules: AppRule[];
@@ -182,6 +187,10 @@ interface LocusState {
 
   // Lifecycle & actions
   init: () => void;
+  setWelcomeStep: (step: number) => void;
+  finishWelcome: () => void;
+  /** Asks for notifications with Android's own dialog. True if Locus may show them. */
+  askForNotifications: () => Promise<boolean>;
   tick: () => void;
   onAppForeground: () => void;
   refreshData: () => void;
@@ -212,6 +221,8 @@ interface LocusState {
   skipBreak: () => void;
   clearFinish: () => void;
   selectPreset: (presetId: string) => void;
+  /** Selects a cadence and keeps it for the next launch too. */
+  setUsualPreset: (presetId: string) => void;
   setRounds: (rounds: number) => void;
   setActiveTask: (taskId: string | null) => void;
   submitFeel: (feel: 1 | 2 | 3) => void;
@@ -259,6 +270,25 @@ let lastNotifBaseMs: number | null = null;
 let discardedBackup: DiscardedBackup | null = null;
 let pendingFeel: { sessionId: string; feel: 1 | 2 | 3 } | null = null;
 let notifPermRequested = false;
+
+/** Opens Android's page for Locus. Resolves once the app is in front again. */
+function visitAppSettings(): Promise<void> {
+  return new Promise((resolve) => {
+    let away = false;
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state !== "active") {
+        away = true;
+      } else if (away) {
+        sub.remove();
+        resolve();
+      }
+    });
+    Linking.openSettings().catch(() => {
+      sub.remove();
+      resolve();
+    });
+  });
+}
 
 type StoreSet = (
   partial: Partial<LocusState> | ((state: LocusState) => Partial<LocusState>),
@@ -1360,6 +1390,7 @@ const EMPTY_ACTIVITY: ActivitySummary = {
 
 export const useLocusStore = create<LocusState>((set, get) => ({
   ready: false,
+  welcomeStep: null,
   presets: [],
   tasks: [],
   rules: [],
@@ -1422,6 +1453,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
     set({
       ready: true,
+      welcomeStep: getWelcomeStep(),
       presets,
       tasks,
       rules,
@@ -1492,6 +1524,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
                 Array.isArray(parsed.sessionOverrides) ? parsed.sessionOverrides : [],
               ),
               breakComplete: false,
+              // The session comes first. `onAppForeground` brings the welcome screens once it is over
+              welcomeStep: null,
             });
             const counters = computeDisplayCounters(get(), nowMs);
             set({
@@ -1812,8 +1846,40 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     tickerHandle = setInterval(() => get().tick(), 1000);
   },
 
+  setWelcomeStep: (step) => {
+    saveWelcomeStep(step);
+    set({ welcomeStep: step });
+  },
+
+  finishWelcome: () => {
+    saveWelcomeStep(null);
+    set({ welcomeStep: null });
+  },
+
+  askForNotifications: async () => {
+    // Asked here, so the first Start doesn't ask again straight after a no
+    notifPermRequested = true;
+    if (Platform.OS === "android" && Platform.Version >= 33) {
+      let dialog = false;
+      const sub = AppState.addEventListener("change", (state) => {
+        if (state !== "active") dialog = true;
+      });
+      const answer = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(() => null);
+      sub.remove();
+      // Refused twice before, so Android doesn't ask any more and only its settings can change it
+      if (answer === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN && !dialog) await visitAppSettings();
+    }
+    return (await locusNative.getPermissions()).notifications;
+  },
+
   onAppForeground: () => {
-    pushTimerNotification(get(), Date.now(), true);
+    const s = get();
+    pushTimerNotification(s, Date.now(), true);
+    // Held back at launch by a session that was still open, as after an update in the middle of one
+    const free = s.phase === "idle" && s.companion.kind === "none";
+    if (s.ready && s.welcomeStep === null && free && !s.finish && s.feelPromptUntilUtc == null) {
+      set({ welcomeStep: getWelcomeStep() });
+    }
   },
 
   pairWithQr: async (rawQr) => {
@@ -2846,6 +2912,16 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       elapsedSec: 0,
       overtimeSec: 0,
     });
+  },
+
+  setUsualPreset: (presetId) => {
+    const p = get().presets.find((x) => x.id === presetId);
+    if (!p || get().companion.kind === "mirroring") return;
+    if (!p.isDefault) {
+      setDefaultPreset(p.id);
+      set({ presets: listPresets() });
+    }
+    get().selectPreset(p.id);
   },
 
   setRounds: (rounds) => {

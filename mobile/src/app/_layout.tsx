@@ -7,9 +7,10 @@ import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
 import { useEffect, useMemo } from "react";
-import { AppState, Platform } from "react-native";
+import { AppState, Platform, View } from "react-native";
 import { Uniwind } from "uniwind";
 import { Toaster } from "@/components/locus/toaster";
+import { Welcome } from "@/components/welcome/welcome";
 import { useLocusStore } from "@/store/useLocusStore";
 import { locusSyncClient } from "@/sync/client";
 import { useUpdateStore } from "@/update/useUpdateStore";
@@ -28,6 +29,7 @@ export default function RootLayout() {
   const syncUsageFromOs = useLocusStore((s) => s.syncUsageFromOs);
   const ready = useLocusStore((s) => s.ready);
   const themeMode = useLocusStore((s) => s.settings.theme);
+  const welcoming = useLocusStore((s) => s.welcomeStep !== null);
 
   const resolvedTheme = useResolvedTheme();
   const colors = useThemeColors();
@@ -41,21 +43,22 @@ export default function RootLayout() {
         void syncUsageFromOs().then(() => refreshActivity());
         void locusSyncClient.onAppForeground();
         useUpdateStore.getState().onForeground();
-        if (useLocusStore.getState().settings.autoCheckUpdates) useUpdateStore.getState().checkIfDue();
+        const { settings, welcomeStep } = useLocusStore.getState();
+        if (settings.autoCheckUpdates && welcomeStep === null) useUpdateStore.getState().checkIfDue();
       }
     });
     return () => sub.remove();
   }, [init, tick, onAppForeground, refreshActivity, syncUsageFromOs]);
 
-  // Quiet update check shortly after launch, if allowed (same as the desktop app).
+  // Quiet update check shortly after launch, if allowed (same as the desktop app). Not over the welcome screens.
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || welcoming) return;
     useUpdateStore.getState().start();
     const t = setTimeout(() => {
       if (useLocusStore.getState().settings.autoCheckUpdates) useUpdateStore.getState().checkIfDue();
     }, 5000);
     return () => clearTimeout(t);
-  }, [ready]);
+  }, [ready, welcoming]);
 
   useEffect(() => {
     if (ready) {
@@ -87,7 +90,11 @@ export default function RootLayout() {
   return (
     <ThemeProvider value={navTheme}>
       <StatusBar style={resolvedTheme === "light" ? "dark" : "light"} />
-      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }} />
+      {/* The welcome screens lie over the app, so a screen reader shouldn't find what's underneath */}
+      <View collapsable={false} className="flex-1" importantForAccessibility={welcoming ? "no-hide-descendants" : "auto"}>
+        <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }} />
+      </View>
+      <Welcome />
       <Toaster />
       <PortalHost />
     </ThemeProvider>

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { AppState, Image, Pressable, useWindowDimensions, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppState, Image, Pressable, useWindowDimensions, View, type ViewInstance } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import {
   Check,
@@ -33,6 +33,7 @@ import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Text } from "@/components/ui/text";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { boxOf, useLandingPlace } from "@/components/welcome/landing";
 import { BUILTIN_PRESET_IDS } from "@/db/queries";
 import { formatClock, formatDuration } from "@/format";
 import { finishSummary } from "@/lib/session-finish";
@@ -211,6 +212,15 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
     36,
     Math.min(64, Math.round((width - 40 - 170) / 3.05), Math.floor((width - 40 - 12 - controlsWidth) / clockEms)),
   );
+  // The welcome screens end by turning the number chosen there into this clock
+  const clockRef = useRef<ViewInstance>(null);
+  useLandingPlace(
+    "clock",
+    useCallback(async () => {
+      const at = await boxOf(clockRef);
+      return at && { x: at.x, y: at.y, size: clockSize };
+    }, [clockSize]),
+  );
   const controlsKey = isAway
     ? "away"
     : isIdle
@@ -276,7 +286,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
       {/* Hero timer */}
       <View className="pt-4 pb-5">
         <View className="flex-row items-center justify-between gap-3">
-          <View className="flex-row items-baseline">
+          <View ref={clockRef} className="flex-row items-baseline">
             {isOvertime && (
               <Text className={cn("mr-0.5 font-semibold", digitColor)} style={{ fontSize: clockSize * 0.55 }}>
                 +
