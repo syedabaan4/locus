@@ -16,8 +16,10 @@
       "backgroundColor": "#0a0a0c",
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
-        "backgroundColor": "#0a0a0c",
-        "foregroundImage": "./assets/icon.png"
+        "backgroundColor": "#0f1024",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false
     },

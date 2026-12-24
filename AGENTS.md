@@ -33,10 +33,11 @@ The production build prints a size warning for the dashboard chunk, which is abo
 pill.html, popover.html, dashboard.html   Vite entry points, one per window
 .github/workflows/{ci,release}.yml        GitHub Actions CI; tagged releases build the NSIS installer and Android APK
 scripts/demo/                             README demo recorder (stage.html + record.mjs, dev only)
+scripts/app-icons.mjs                     Draws both apps' icon files (see App icon)
 scripts/bot-icons.mjs                     Draws the bot pictures for the phone's notifications
 mobile/                                   Expo Android app (own AGENTS.md: UI stack, dev loop, Windows build)
 src/
-  assets/app-icon.png                     Dashboard brand icon and favicon (mirrors src-tauri/icons/)
+  assets/app-icon.png                     Small version of the icon: dashboard, favicon, tray, taskbar
   windows/{pill,popover,dashboard}/       Each window's app; main.tsx mounts it
   windows/pill/PillBot.tsx                The pill's animated bot (bot-avatars), its moods and tuning
   windows/pill/useBotMood.ts              Which mood the bot is in, and its one-off reactions
@@ -230,6 +231,14 @@ The pill shows a bot from [`bot-avatars`](https://libraries.dev/bots) (MIT, no d
   - A click calls `sim.poke()`, a hop and full turn. The eyes and head follow the cursor while it is within about three head widths, but not while the bot is angry.
 - **Library props we don't use but could.** 18 body `type`s; `face: "mouth"`; `shading` `plastic`/`fabric`/`smooth`/`flat`, with `light`, `shadow`, `highlight`, `rim`, `spread`, `depth` and `roundness`; `brightness`; wear (`hat`, `glasses`, `headphones`, `bowTie`, `accessoryColor`); `whirl`; and the full jump shape (`jumpTime`, `jumpSquash*`, `jumpSpin`, `jumpLean` and others). The full list is in `node_modules/bot-avatars/dist/index.d.ts`. With our own renderer, these map to `BotAvatarDrawConfig` fields, or to `sim.setJump()` and `sim.setTurn()`.
 
+## App icon
+
+Loco, the bot, coming up like the sun against a night sky. `scripts/app-icons.mjs` draws every file for both apps, so change the drawing there and run it again; never edit the PNGs.
+
+- **Small sizes.** At 40 px and below Loco is taller with bigger eyes, and more so at 20 px and below. The `.ico` holds both. Tauri's default window icon is the largest picture in the `.ico`, so the tray and the dashboard window use `SMALL_ICON` (`lib.rs`) instead.
+- **Android.** The sky and Loco are separate layers, plus a one-colour version for themed icons. That one is Loco's whole round face (`FACE` in the script, the same path as `ic_stat_bot_awake.xml`), because Nothing's launcher shrinks and centres whatever shape it gets, and the rising Loco looks too low there. Run `npx expo prebuild -p android` in `mobile/` afterwards.
+- **Status bar.** `ic_stat_locus.xml` is the same dome, for every notification but the timer, which shows the whole bot.
+
 ## Platform notes
 
 - **Windows only.** The Win32 code in `platform/windows/` sits behind `cfg(windows)`.
@@ -237,7 +246,7 @@ The pill shows a bot from [`bot-avatars`](https://libraries.dev/bots) (MIT, no d
   - pill: 340×84 (`TOP_MARGIN_LOGICAL = 0`, `PILL_TOP_GUTTER_LOGICAL = 14`, so the collapsed notch sits flush at the top bezel while the expanded pill sits cleanly below)
   - popover: 448×592 on a screen with at least 1032 logical px of usable height (the 27" 1080p monitor it was designed on). On shorter screens `position_popover_window` shrinks the window and zooms the webview by the same factor (`popover_zoom_for`, floor 0.6, never above 1), so the popover keeps the same share of the screen and the page still lays out at 448×592 CSS px. A taller dragged panel adds its extra height to the window (`popover_layout` in `overlay.rs` works out the tallest that fits below the pill). While dragging, the window opens to that tallest size so the panel can follow the pointer, then shrinks back on release. The user's own scale multiplies the screen zoom (`popover_zoom_range`, floor 0.6). The window is always wide enough for the largest scale and clipped to the panel's width with a window region (`clip_window_sides`), because moving its left edge makes the panel flash sideways. A window with a region gets the classic title bar painted on it when it opens, so `suppress_popover_title_bar` swallows those messages. So `innerWidth` is not the visible width: menus and tooltips get their limits from `CollisionBoundaryContext`. During a corner drag the page scales the panel with the CSS `scale` property, and on release `set_popover_scale` moves it into the webview zoom; `usePopoverScale` tracks `devicePixelRatio` so the handover isn't visible. The page keeps the top gutter the same size on screen at any user scale.
 - **Pill input.** Rust hit-tests the cursor for the pill (`pill_cursor_hit_state` in `overlay.rs`) using `hit_width_logical`, `pill_scale`, `notch_scale`, and notch collapsed/expanded state. When the pill's visible width changes, the frontend must call `api.setPillHitWidth`.
-- **Window chrome.** `commands/windows.rs` sets the dashboard background to `Color(18, 18, 21)` so it doesn't flash white on open, and explicitly attaches `app.default_window_icon()`.
+- **Window chrome.** `commands/windows.rs` sets the dashboard background to `Color(18, 18, 21)` so it doesn't flash white on open, and explicitly attaches `SMALL_ICON`.
 
 ## Git
 

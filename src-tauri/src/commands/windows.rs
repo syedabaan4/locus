@@ -495,9 +495,7 @@ pub fn open_dashboard_blocking(app: AppHandle, tab: Option<String>) -> Result<()
         .resizable(true)
         .decorations(true)
         .visible(true);
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone()).map_err(|e| format!("Failed setting dashboard icon: {e}"))?;
-    }
+    builder = builder.icon(crate::SMALL_ICON).map_err(|e| format!("Failed setting dashboard icon: {e}"))?;
     let win = builder
         .build()
         .map_err(|e| format!("Failed opening dashboard window: {e}"))?;

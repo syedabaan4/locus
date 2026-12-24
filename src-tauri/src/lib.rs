@@ -27,6 +27,10 @@ use tauri::{
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
+/// For the tray, the title bar and the taskbar. Tauri's own default is the largest picture in the .ico, whose eyes are
+/// too small there.
+pub(crate) const SMALL_ICON: tauri::image::Image<'static> = tauri::include_image!("../src/assets/app-icon.png");
+
 #[cfg(target_os = "windows")]
 use crate::platform::windows::{browser_url, fullscreen, icons, overlay, power, watcher};
 
@@ -337,26 +341,24 @@ pub fn run() {
                 ],
             )?;
 
-            if let Some(icon) = app.default_window_icon() {
-                let _tray = TrayIconBuilder::with_id("locus-tray")
-                    .icon(icon.clone())
-                    .tooltip("Locus — Focus & Insights")
-                    .menu(&tray_menu)
-                    .show_menu_on_left_click(false)
-                    .on_tray_icon_event(|tray, event| {
-                        if let TrayIconEvent::Click {
-                            button: MouseButton::Left,
-                            button_state: MouseButtonState::Up,
-                            ..
-                        } = event
-                        {
-                            let app = tray.app_handle();
-                            let state = app.state::<AppState>();
-                            let _ = toggle_popover_impl(app, &state, false);
-                        }
-                    })
-                    .build(app)?;
-            }
+            let _tray = TrayIconBuilder::with_id("locus-tray")
+                .icon(SMALL_ICON)
+                .tooltip("Locus — Focus & Insights")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        let state = app.state::<AppState>();
+                        let _ = toggle_popover_impl(app, &state, false);
+                    }
+                })
+                .build(app)?;
 
             app.on_menu_event(|app_handle, event| {
                 let state = app_handle.state::<AppState>();
