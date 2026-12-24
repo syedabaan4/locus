@@ -19,7 +19,7 @@ import {
 } from "lucide-react-native";
 import { CLASSIFICATION_DOT, CLASSIFICATION_LABEL, CLASSIFICATIONS } from "@/components/locus/classification";
 import { NextRoundPulse } from "@/components/locus/next-round-pulse";
-import { PhoneBot } from "@/components/locus/phone-bot";
+import { BotOnBars, PhoneBot } from "@/components/locus/phone-bot";
 import { PhoneUseLine } from "@/components/locus/phone-use";
 import { RollingDigits } from "@/components/locus/rolling-digits";
 import { Screen } from "@/components/locus/screen";
@@ -193,14 +193,10 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
     : isIdle || !plannedSec
       ? 0
       : Math.min(1, elapsedSec / Math.max(1, plannedSec));
+  const botMood = phase === "runningBreak" ? "asleep" : isFocusActive ? "awake" : "idle";
+  const hasRounds = preset?.mode === "pomodoro";
   const showFeel =
     !isFocusSession && !isBreakDone && feelPromptUntilUtc != null && lastFinishedSessionId != null;
-
-  // The bot sits at the end of the lines about the computer. Their buttons need that place themselves.
-  const showsMirrorLine = isMirrored && !isMirrorLost && !isAway;
-  const mirrorLineHasButton = isFocusActive && (!phoneDistractionGuard || usageAccess === false);
-  const showsStartsOn = isIdle && !isBreakDone && !isMirrored && syncStatus.connected && pairedDevice != null;
-  const botBesideLine = showsStartsOn || (showsMirrorLine && !mirrorLineHasButton);
 
   const showingSession = isFocusSession && activityScope === "session";
   const shownActivity = showingSession ? sessionActivity : todayActivity;
@@ -278,7 +274,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
       <ThoughtSheet open={thoughtOpen} onClose={() => setThoughtOpen(false)} />
 
       {/* Hero timer */}
-      <View className={cn("pt-4", botBesideLine ? "pb-5" : "pb-11")}>
+      <View className="pt-4 pb-5">
         <View className="flex-row items-center justify-between gap-3">
           <View className="flex-row items-baseline">
             {isOvertime && (
@@ -365,7 +361,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           </Animated.View>
         </View>
 
-        {preset?.mode === "pomodoro" && (
+        {hasRounds && (
           <View className="mt-5 flex-row items-center gap-2.5">
             <View className="flex-1 flex-row gap-1.5">
               {Array.from({ length: roundsBeforeLong }).map((_, i) => {
@@ -388,6 +384,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
                   </View>
                 );
               })}
+              <BotOnBars round={roundIndex} rounds={roundsBeforeLong} progress={isOvertime ? 1 : roundProgress} mood={botMood} finish={finish} />
             </View>
             <View className="flex-row items-center gap-0.5">
               <Button
@@ -414,7 +411,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
         )}
 
         {/* Task and status, which give way to a summary for a few seconds when a session ends */}
-        <View className="mt-4 min-h-8 justify-center">
+        <View className={cn("mt-4 min-h-8 justify-center", !hasRounds && "pr-10")}>
           {summary ? (
             <Animated.View
               key="finish"
@@ -449,10 +446,16 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
               {meta ? <Text className="text-[13px] text-muted-foreground tabular-nums">{meta}</Text> : null}
             </Animated.View>
           )}
+          {/* Flow has no bars to sit on */}
+          {!hasRounds && (
+            <View className="absolute -right-0.5">
+              <PhoneBot mood={botMood} finish={finish} />
+            </View>
+          )}
         </View>
 
-        {showsMirrorLine && (
-          <View className={cn("mt-2 gap-1", botBesideLine && "pr-14")}>
+        {isMirrored && !isMirrorLost && !isAway && (
+          <View className="mt-2 gap-1">
             <View className="flex-row items-center justify-between gap-2">
               <Text className="min-w-0 flex-1 text-xs text-muted-foreground" numberOfLines={1}>
                 {isFocusActive
@@ -492,16 +495,11 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           </View>
         )}
 
-        {showsStartsOn && (
-          <Text className="mt-2 pr-14 text-xs text-muted-foreground" numberOfLines={1}>
+        {isIdle && !isBreakDone && !isMirrored && syncStatus.connected && pairedDevice && (
+          <Text className="mt-2 text-xs text-muted-foreground" numberOfLines={1}>
             Starts on {pairedDevice.name}
           </Text>
         )}
-
-        {/* Its feet are on whatever comes next */}
-        <View className="absolute right-1 bottom-0" style={{ transform: [{ translateY: 3 }] }}>
-          <PhoneBot mood={phase === "runningBreak" ? "asleep" : isFocusActive ? "awake" : "idle"} finish={finish} />
-        </View>
       </View>
 
       {/* Remote away prompt */}
@@ -574,7 +572,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
       )}
 
       {/* Activity (the desktop panel's Today tab) */}
-      <View className="gap-4 border-t border-border pt-5">
+      <View className="gap-4 pt-2">
         <View className="flex-row items-start justify-between gap-3">
           <View className="flex-1">
             {total > 0 ? (

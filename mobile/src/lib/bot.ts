@@ -23,7 +23,8 @@ const RIM = 0.95;
 const EYE_GAP = 25;
 /** The face sits on a ball this big, so turning the head slides it round. */
 const FACE_RADIUS = 30;
-const FACE_SCALE = 1.12;
+/** Larger than the library draws it, as on the pill, so the eyes read at this size. */
+const FACE_SCALE = 1.28;
 
 export type BotPose = BotAvatarPose & {
   /** 0–1: slanted eyelids. The library has no angry face. */

@@ -28,7 +28,7 @@ export function PhoneUseLine({ use, focusSec, showApps }: { use: PhoneUse; focus
   const moreApps = showApps ? use.apps.length - apps.length : 0;
 
   return (
-    <View className="gap-3 border-t border-border py-5">
+    <View className="mb-3 gap-3 border-b border-border pt-2 pb-5">
       <View className="flex-row items-baseline justify-between gap-3">
         <Text className="shrink text-[15px] text-muted-foreground tabular-nums">
           {untouchedSec < 60 ? (

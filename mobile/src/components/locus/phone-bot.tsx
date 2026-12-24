@@ -1,8 +1,8 @@
 import { useIsFocused } from "expo-router";
 import { autoInk, BotAvatarSim, restPose } from "bot-avatars";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AppState, View } from "react-native";
-import { useReducedMotion } from "react-native-reanimated";
+import { AppState, PixelRatio, View } from "react-native";
+import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from "react-native-reanimated";
 import Svg, { Path } from "react-native-svg";
 import { applyCue, BOX, botColors, CUE_SEC, drawBot, movement, type BotColors, type BotCueKind, type BotPose } from "@/lib/bot";
 import { takeDistraction } from "@/lib/recent-distraction";
@@ -12,7 +12,9 @@ import type { SessionFinish } from "@/types";
 /** awake: attentive, for focus. idle: looks around more. asleep: on a break. */
 export type PhoneBotMood = "awake" | "idle" | "asleep";
 
-const SIZE = 44;
+const SIZE = 32;
+/** The bot's feet are this far above the bottom of its box. */
+const FEET = SIZE * 0.076;
 const CANVAS = (SIZE * BOX) / 100;
 
 /** The same colours as the notification's pictures (`scripts/bot-icons.mjs`). */
@@ -27,7 +29,7 @@ const TINTS = 10;
 const FRAME_MS = 20;
 const CALM_MS = 66;
 /** Smaller moves than this, in the 100 units the bot is wide, aren't drawn. About half a pixel. */
-const VISIBLE = 0.45;
+const VISIBLE = 0.6;
 /** Faster than this, in units a second, needs every frame. */
 const QUICK = 8;
 const SPEED = 0.7;
@@ -38,6 +40,8 @@ const FINISH_DELAY_MS = 250;
 
 /** Locus was already opened since it was launched, so coming back to the tab isn't an opening. */
 let launched = false;
+/** The session it last hopped for, kept here because it changes place between rounds and Flow. */
+let cheered: SessionFinish | null = null;
 
 const simState = (mood: PhoneBotMood) => (mood === "asleep" ? "sleeping" : "default");
 
@@ -70,7 +74,7 @@ const mixHex = (a: string, b: string, k: number) =>
     .join("")}`;
 
 /**
- * The pill's bot, at the end of the Focus screen's timer. It winks when Locus opens, glares if a
+ * The pill's bot, beside the Focus screen's timer. It winks when Locus opens, glares if a
  * distracting app was open just before, and hops when a session ends.
  */
 export function PhoneBot({ mood, finish }: { mood: PhoneBotMood; finish: SessionFinish | null }) {
@@ -84,7 +88,6 @@ export function PhoneBot({ mood, finish }: { mood: PhoneBotMood; finish: Session
   });
   const [pose, setPose] = useState(() => poseFor(null, mood));
   const cue = useRef<{ kind: BotCueKind; at: number } | null>(null);
-  const cheered = useRef<SessionFinish | null>(null);
 
   useEffect(() => sim.setState(simState(mood)), [sim, mood]);
 
@@ -134,8 +137,8 @@ export function PhoneBot({ mood, finish }: { mood: PhoneBotMood; finish: Session
     const start = (opened: boolean) => {
       stop();
       last = 0;
-      if (finish && cheered.current !== finish) {
-        cheered.current = finish;
+      if (finish && cheered !== finish) {
+        cheered = finish;
         play("cheer", opened ? OPEN_DELAY_MS : FINISH_DELAY_MS);
       } else if (opened) {
         play(mood === "awake" && takeDistraction() ? "glare" : "wink", OPEN_DELAY_MS);
@@ -200,6 +203,53 @@ export function PhoneBot({ mood, finish }: { mood: PhoneBotMood; finish: Session
           <Path key={i} d={d} fill={front} />
         ))}
       </Svg>
+    </View>
+  );
+}
+
+/** Between two bars: `gap-1.5`. */
+const BAR_GAP = 6;
+/** How far its middle stays inside the ends of the row, so it hangs over neither. */
+const START_INSET = 12;
+const END_INSET = 6;
+
+/** The bot standing on the current round's bar, at the point the round has reached. Goes inside the row of bars. */
+export function BotOnBars({
+  round,
+  rounds,
+  progress,
+  mood,
+  finish,
+}: {
+  round: number;
+  rounds: number;
+  progress: number;
+  mood: PhoneBotMood;
+  finish: SessionFinish | null;
+}) {
+  const reduced = useReducedMotion();
+  const [width, setWidth] = useState(0);
+  const bar = (width - BAR_GAP * (rounds - 1)) / rounds;
+  const reached = (Math.min(Math.max(1, round), rounds) - 1) * (bar + BAR_GAP) + bar * progress;
+  // Whole pixels, so it only moves when there is something to see
+  const x = PixelRatio.roundToNearestPixel(Math.min(width - END_INSET, Math.max(START_INSET, reached)) - SIZE / 2);
+
+  const left = useSharedValue(0);
+  const placed = useRef(false);
+  useEffect(() => {
+    if (width === 0) return;
+    left.set(placed.current && !reduced ? withTiming(x, { duration: 420, easing: Easing.out(Easing.cubic) }) : x);
+    placed.current = true;
+  }, [left, x, width, reduced]);
+  const place = useAnimatedStyle(() => ({ transform: [{ translateX: left.get() }] }));
+
+  return (
+    <View className="absolute inset-0" pointerEvents="none" onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      {width > 0 && (
+        <Animated.View style={[{ position: "absolute", left: 0, bottom: "100%", marginBottom: -FEET }, place]}>
+          <PhoneBot mood={mood} finish={finish} />
+        </Animated.View>
+      )}
     </View>
   );
 }
