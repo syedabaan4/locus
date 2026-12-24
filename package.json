@@ -1,7 +1,7 @@
 {
   "name": "locus",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Local-first Windows 11 floating focus timer, task list, and analytics app.",
   "license": "MIT",
   "homepage": "https://github.com/syedabaan4/locus",
