@@ -69,7 +69,7 @@ export function Sheet({
             <View className="flex-1 gap-0.5">
               <Text className="text-base font-semibold">{title}</Text>
               {description ? (
-                <Text className="text-[13px] text-muted-foreground" numberOfLines={1}>
+                <Text className="text-[13px] text-muted-foreground" numberOfLines={3}>
                   {description}
                 </Text>
               ) : null}
