@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status bar icon: the bot asleep on a break. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M12,2.2 a9.8,9.8 0 1,1 0,19.6 a9.8,9.8 0 1,1 0,-19.6 z M5.9,11.4 q0.9,-0.9 1.7,0 q0.9,0.9 1.8,0 q0.8,-0.9 1.7,0 q-2.6,3.9 -5.2,0 z M12.9,11.4 q0.9,-0.9 1.7,0 q0.9,0.9 1.8,0 q0.8,-0.9 1.7,0 q-2.6,3.9 -5.2,0 z"
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd" />
+</vector>

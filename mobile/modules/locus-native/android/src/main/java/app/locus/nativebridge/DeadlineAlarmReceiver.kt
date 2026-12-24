@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import java.text.SimpleDateFormat
@@ -42,7 +43,7 @@ class DeadlineAlarmReceiver : BroadcastReceiver() {
       }
     }
 
-    fun postAlertNotification(
+    internal fun postAlertNotification(
       context: Context,
       notifId: Int,
       title: String,
@@ -50,6 +51,7 @@ class DeadlineAlarmReceiver : BroadcastReceiver() {
       taskId: String?,
       dueAtMs: Long,
       taskTitle: String?,
+      mood: BotMood? = null,
     ) {
       FocusTimerService.ensureChannels(context)
       val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -68,10 +70,8 @@ class DeadlineAlarmReceiver : BroadcastReceiver() {
         null
       }
 
-      val smallIcon = R.drawable.ic_stat_locus
-
       val builder = NotificationCompat.Builder(context, FocusTimerService.CHANNEL_ALERTS)
-        .setSmallIcon(smallIcon)
+        .setSmallIcon(mood?.statusIcon ?: R.drawable.ic_stat_locus)
         .setContentTitle(title)
         .setContentText(body)
         .setAutoCancel(true)
@@ -79,6 +79,7 @@ class DeadlineAlarmReceiver : BroadcastReceiver() {
         .setCategory(NotificationCompat.CATEGORY_REMINDER)
         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
 
+      if (mood == BotMood.ANGRY) builder.setLargeIcon(Icon.createWithResource(context, R.drawable.bot_angry_large))
       if (contentPending != null) builder.setContentIntent(contentPending)
 
       if (!taskId.isNullOrBlank()) {

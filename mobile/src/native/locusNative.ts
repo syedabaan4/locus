@@ -2,6 +2,9 @@ import { Platform } from "react-native";
 import { requireOptionalNativeModule, type EventSubscription } from "expo-modules-core";
 import type { AndroidPermissionsStatus } from "../types";
 
+/** What the bot on a notification is doing: awake in focus, dozing on a break, red at a distracting app. */
+export type BotMood = "awake" | "resting" | "angry";
+
 export interface TimerNotificationPayload {
   active: boolean;
   title: string;
@@ -18,6 +21,7 @@ export interface TimerNotificationPayload {
   cycle?: TimerCycle | null;
   /** Short text for the status bar chip while no clock is running. */
   chipText?: string | null;
+  mood?: BotMood;
 }
 
 export interface TimerCycle {
@@ -234,6 +238,8 @@ export const locusNative = {
     body: string;
     taskId?: string | null;
     vibrate: boolean;
+    /** Shows the bot in place of the Locus mark. */
+    mood?: BotMood;
   }): Promise<void> {
     if (!nativeMod) return;
     await nativeMod.notifyAlert(JSON.stringify(payload));

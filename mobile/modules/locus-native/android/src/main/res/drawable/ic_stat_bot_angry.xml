@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status bar icon: the bot glaring while a distracting app is open. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M12,2.2 a9.8,9.8 0 1,1 0,19.6 a9.8,9.8 0 1,1 0,-19.6 z M6.2,8.4 L10.9,11.1 a1.2,1.2 0 0,1 0.5,1.6 a2.7,2.7 0 0,1 -5.2,-1.2 z M17.8,8.4 L13.1,11.1 a1.2,1.2 0 0,0 -0.5,1.6 a2.7,2.7 0 0,0 5.2,-1.2 z"
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd" />
+</vector>

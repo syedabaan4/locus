@@ -33,6 +33,7 @@ The production build prints a size warning for the dashboard chunk, which is abo
 pill.html, popover.html, dashboard.html   Vite entry points, one per window
 .github/workflows/{ci,release}.yml        GitHub Actions CI; tagged releases build the NSIS installer and Android APK
 scripts/demo/                             README demo recorder (stage.html + record.mjs, dev only)
+scripts/bot-icons.mjs                     Draws the bot pictures for the phone's notifications
 mobile/                                   Expo Android app (own AGENTS.md: UI stack, dev loop, Windows build)
 src/
   assets/app-icon.png                     Dashboard brand icon and favicon (mirrors src-tauri/icons/)

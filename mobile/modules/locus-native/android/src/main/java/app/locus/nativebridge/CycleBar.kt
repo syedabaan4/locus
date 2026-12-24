@@ -3,7 +3,6 @@ package app.locus.nativebridge
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
-import androidx.annotation.DrawableRes
 import androidx.core.app.NotificationCompat
 import androidx.core.graphics.drawable.IconCompat
 import org.json.JSONException
@@ -40,7 +39,7 @@ internal class CycleBar private constructor(
     return position != shownSec && (ended || abs(position - shownSec) >= totalSec / 300)
   }
 
-  fun style(context: Context, nowMs: Long): NotificationCompat.ProgressStyle {
+  fun style(context: Context, nowMs: Long, mood: BotMood): NotificationCompat.ProgressStyle {
     // Android adjusts these if they don't stand out from the notification's background
     val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
     val dark = night == Configuration.UI_MODE_NIGHT_YES
@@ -60,11 +59,8 @@ internal class CycleBar private constructor(
     shownSec = positionSec(nowMs)
     return style
       .setProgress(shownSec)
-      .setProgressTrackerIcon(tinted(context, R.drawable.ic_timer_position, colorOf(segments[current])))
+      .setProgressTrackerIcon(IconCompat.createWithResource(context, mood.picture))
   }
-
-  private fun tinted(context: Context, @DrawableRes icon: Int, color: Int) =
-    IconCompat.createWithResource(context, icon).setTint(color)
 
   companion object {
     /** Android draws one plain segment when there are more than this. */

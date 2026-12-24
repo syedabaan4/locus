@@ -905,6 +905,8 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
   const cycle = timerCycle(s, elapsedSec);
   payload.cycle = cycle;
   if (s.phase === "paused") payload.chipText = awaySinceMs != null ? "Away" : "Paused";
+  payload.mood =
+    s.phase === "runningBreak" ? "resting" : monitorUsage && activeDistractionApp !== null ? "angry" : "awake";
 
   // Whole seconds make the base wander by up to a second, which isn't worth a new notification
   const baseMs = payload.chronometerBaseMs;
@@ -913,7 +915,7 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
       ? Math.abs(baseMs - lastNotifBaseMs) < 3000
       : baseMs === lastNotifBaseMs;
   const cycleKey = cycle ? `${cycle.current}:${cycle.segments.map((seg) => seg.sec).join(",")}` : "";
-  const key = `${payload.active}|${payload.monitorUsage ? 1 : 0}|${isMirrored}|${awaySinceMs != null}|${s.phase}|${payload.title}|${payload.subtitle}|${payload.countDown}|${cycleKey}`;
+  const key = `${payload.active}|${payload.monitorUsage ? 1 : 0}|${isMirrored}|${awaySinceMs != null}|${s.phase}|${payload.title}|${payload.subtitle}|${payload.countDown}|${payload.mood}|${cycleKey}`;
   if (!force && sameClock && key === lastNotifKey) return;
   lastNotifKey = key;
   lastNotifBaseMs = baseMs;
@@ -1724,6 +1726,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
                   ? `${classified.appName} counts against your focus on ${cur.companion.kind === "mirroring" ? cur.companion.ownerName?.trim() || "your computer" : "your computer"}.`
                   : `${classified.appName} is open during focus.`,
                 vibrate: cur.settings.soundEnabled,
+                mood: "angry",
               });
             }
           }
@@ -1799,6 +1802,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
           void get().syncUsageFromOs();
         }
       }
+      // The bot turns red, or calms down, with the app in front
+      pushTimerNotification(get(), Date.now());
     });
 
     if (tickerHandle) clearInterval(tickerHandle);

@@ -57,6 +57,7 @@ class FocusTimerService : Service() {
     const val EXTRA_MONITOR_USAGE = "monitor_usage"
     const val EXTRA_CYCLE = "cycle"
     const val EXTRA_CHIP_TEXT = "chip_text"
+    const val EXTRA_MOOD = "mood"
     const val EXTRA_SEQ = "seq"
     const val DISTRACTION_NOTIF_ID = 4060
 
@@ -452,10 +453,10 @@ class FocusTimerService : Service() {
     val showStop = intent.getBooleanExtra(EXTRA_SHOW_STOP, false)
 
     val contentPending = openAppIntent()
-    val smallIcon = R.drawable.ic_stat_locus
+    val mood = BotMood.of(intent.getStringExtra(EXTRA_MOOD)) ?: BotMood.AWAKE
 
     val builder = NotificationCompat.Builder(this, CHANNEL_TIMER)
-      .setSmallIcon(smallIcon)
+      .setSmallIcon(mood.statusIcon)
       .setContentTitle(title)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
@@ -494,7 +495,7 @@ class FocusTimerService : Service() {
     }
 
     if (cycle != null) {
-      builder.setStyle(cycle.style(this, System.currentTimeMillis()))
+      builder.setStyle(cycle.style(this, System.currentTimeMillis(), mood))
       // The status bar chip counts along with the clock above, or shows this text without one.
       // Android turns the chip off without a word for a notification that isn't ongoing, has no
       // title, is colorized, or uses custom views.
