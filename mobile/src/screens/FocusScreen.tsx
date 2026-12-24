@@ -19,6 +19,7 @@ import {
 } from "lucide-react-native";
 import { CLASSIFICATION_DOT, CLASSIFICATION_LABEL, CLASSIFICATIONS } from "@/components/locus/classification";
 import { NextRoundPulse } from "@/components/locus/next-round-pulse";
+import { PhoneBot } from "@/components/locus/phone-bot";
 import { PhoneUseLine } from "@/components/locus/phone-use";
 import { RollingDigits } from "@/components/locus/rolling-digits";
 import { Screen } from "@/components/locus/screen";
@@ -195,6 +196,12 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
   const showFeel =
     !isFocusSession && !isBreakDone && feelPromptUntilUtc != null && lastFinishedSessionId != null;
 
+  // The bot sits at the end of the lines about the computer. Their buttons need that place themselves.
+  const showsMirrorLine = isMirrored && !isMirrorLost && !isAway;
+  const mirrorLineHasButton = isFocusActive && (!phoneDistractionGuard || usageAccess === false);
+  const showsStartsOn = isIdle && !isBreakDone && !isMirrored && syncStatus.connected && pairedDevice != null;
+  const botBesideLine = showsStartsOn || (showsMirrorLine && !mirrorLineHasButton);
+
   const showingSession = isFocusSession && activityScope === "session";
   const shownActivity = showingSession ? sessionActivity : todayActivity;
   const total = shownActivity.totalTrackedSec;
@@ -271,7 +278,7 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
       <ThoughtSheet open={thoughtOpen} onClose={() => setThoughtOpen(false)} />
 
       {/* Hero timer */}
-      <View className="pt-4 pb-5">
+      <View className={cn("pt-4", botBesideLine ? "pb-5" : "pb-11")}>
         <View className="flex-row items-center justify-between gap-3">
           <View className="flex-row items-baseline">
             {isOvertime && (
@@ -444,8 +451,8 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           )}
         </View>
 
-        {isMirrored && !isMirrorLost && !isAway && (
-          <View className="mt-2 gap-1">
+        {showsMirrorLine && (
+          <View className={cn("mt-2 gap-1", botBesideLine && "pr-14")}>
             <View className="flex-row items-center justify-between gap-2">
               <Text className="min-w-0 flex-1 text-xs text-muted-foreground" numberOfLines={1}>
                 {isFocusActive
@@ -485,11 +492,16 @@ export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }
           </View>
         )}
 
-        {isIdle && !isBreakDone && !isMirrored && syncStatus.connected && pairedDevice && (
-          <Text className="mt-2 text-xs text-muted-foreground" numberOfLines={1}>
+        {showsStartsOn && (
+          <Text className="mt-2 pr-14 text-xs text-muted-foreground" numberOfLines={1}>
             Starts on {pairedDevice.name}
           </Text>
         )}
+
+        {/* Its feet are on whatever comes next */}
+        <View className="absolute right-1 bottom-0" style={{ transform: [{ translateY: 3 }] }}>
+          <PhoneBot mood={phase === "runningBreak" ? "asleep" : isFocusActive ? "awake" : "idle"} finish={finish} />
+        </View>
       </View>
 
       {/* Remote away prompt */}

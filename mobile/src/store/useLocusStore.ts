@@ -71,6 +71,7 @@ import {
   trackRemoteFocus,
   type RemoteFocus,
 } from "@/lib/phone-use";
+import { noteDistraction } from "@/lib/recent-distraction";
 import { buildSessionFinish, FINISH_MIN_SEC } from "@/lib/session-finish";
 import { useToastStore } from "./useToastStore";
 
@@ -1714,6 +1715,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
           : (cur.sessionOverrides.get(ovKey) ?? classified.classification);
 
         if (finalCls === "distracting") {
+          noteDistraction(nowMs);
           if (activeDistractionApp?.pkg !== pkg) {
             activeDistractionApp = { pkg, appName: classified.appName, isGame: ev.isGame };
             const prevAlert = lastDistractionAlertByPkg.get(pkg) ?? 0;
