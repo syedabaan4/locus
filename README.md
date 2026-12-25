@@ -15,7 +15,7 @@ Locus runs as a small notch or pill at the top of your screen, with a drop-down 
 The Android app keeps you in the session when you're away from the keyboard. Paired with your computer over local Wi-Fi, it shows and controls the same timer, keeps tasks and sessions in sync, and can count distracting phone apps against your focus. Without a computer nearby, it runs the timer itself. It's built with Expo and React Native in [`mobile/`](mobile/).
 
 <p align="center">
-  <img src="docs/demo.gif" width="1000" alt="Locus demo: the top-edge notch expands on hover, starts a focus session, turns red on a distracting app, counts into overtime, takes a break, opens the drop-down panel with Today, Tasks and Insights tabs, then the analytics window with Daily, Weekly, Patterns and Settings views" />
+  <img src="docs/demo.gif" width="1000" alt="Locus demo: Loco, a small round bot, sits on the horizon as the rising sun, then leaps into the timer at the top of the screen. The sky turns green during focus, red when a cat video comes up, gold in overtime and blue on a break. A thought is saved without stopping the timer, the drop-down panel and the analytics window open, a session started on the phone appears on the computer, and Loco leaps back to the horizon." />
 </p>
 
 ## What it does
@@ -112,13 +112,15 @@ See [`mobile/AGENTS.md`](mobile/AGENTS.md) for the development loop, release bui
 
 ### Re-record the demo
 
-The README demo is scripted against the browser preview. With `pnpm dev` running, put a background image at `scripts/demo/wallpaper.webp` and run:
+The README demo is scripted against the browser preview. With `pnpm dev` running, run:
 
 ```bash
 node scripts/demo/record.mjs
 ```
 
-It drives Microsoft Edge headlessly and needs `ffmpeg` on `PATH` (or in the `FFMPEG` environment variable). It writes `docs/demo.gif` and a full-quality `scripts/demo/out/demo.mp4`. Add `--stills` to save a screenshot per scene instead.
+It drives Microsoft Edge headlessly and needs `ffmpeg` on `PATH` (or in the `FFMPEG` environment variable). It writes `docs/demo.gif` and a full-quality `scripts/demo/out/demo.mp4`. Add `--stills` to save one picture per scene instead, or `--every 10` for a quick look at every tenth frame.
+
+The story is in `scripts/demo/film.mjs`. The pill, panel and analytics window are the real pages with sample data. The phone is drawn in `stage.html`, so update it there when the phone app's Focus screen changes.
 
 ## Contributing
 

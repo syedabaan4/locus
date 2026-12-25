@@ -1,199 +1,169 @@
 /**
- * Records the README demo: drives scripts/demo/stage.html in headless Edge,
- * captures frames over the DevTools screencast, and encodes docs/demo.gif (for the README)
- * and scripts/demo/out/demo.mp4 (full quality, to upload through GitHub's editor).
+ * Films the README demo: plays film.mjs on scripts/demo/stage.html in headless Edge and encodes
+ * docs/demo.gif, plus scripts/demo/out/demo.mp4 at full quality to upload through GitHub's editor.
  *
  *   pnpm dev                      (in another terminal)
  *   node scripts/demo/record.mjs
  *
- * Needs Microsoft Edge (ships with Windows 11) and ffmpeg (winget install Gyan.FFmpeg).
- * Put the background image at scripts/demo/wallpaper.webp. Set FFMPEG to the ffmpeg
- * path if it isn't on PATH, and DEMO_URL if the dev server isn't on localhost:1420.
+ * Time on the stage is virtual (clock.js), so every frame is exact however slowly it is drawn, and
+ * several browsers can each film a part. Needs Microsoft Edge (ships with Windows 11) and ffmpeg
+ * (winget install Gyan.FFmpeg). Set FFMPEG if it isn't on PATH, and DEMO_URL if the dev server
+ * isn't on localhost:1420.
+ *
+ *   --stills        one picture per scene, no film
+ *   --every 10      only every tenth frame, for a quick look
+ *   --encode        encode the frames already in out/
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { film } from "./film.mjs";
+import { encodeGif } from "./gif.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const ROOT = join(HERE, "..", "..");
 const OUT = join(HERE, "out");
 const FRAMES = join(OUT, "frames");
+const GIF = join(HERE, "..", "..", "docs", "demo.gif");
 const BASE = process.env.DEMO_URL ?? "http://localhost:1420";
 const FFMPEG = process.env.FFMPEG ?? "ffmpeg";
-const STILLS = process.argv.includes("--stills");
+const FPS = 25;
+const FRAME_MS = 1000 / FPS;
 
-rmSync(OUT, { recursive: true, force: true });
-mkdirSync(FRAMES, { recursive: true });
+const flag = (name) => process.argv.includes(`--${name}`);
+const option = (name, fallback) => (flag(name) ? Number(process.argv[process.argv.indexOf(`--${name}`) + 1]) : fallback);
+const WORKERS = option("workers", 3);
+const EVERY = option("every", 1);
 
-const browser = await chromium.launch({ channel: "msedge", headless: true });
-const page = await browser.newPage({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 2 });
-await page.goto(`${BASE}/scripts/demo/stage.html`);
-await page.waitForFunction(() => window.stage?.ready(), null, { timeout: 30_000 });
-await page.evaluate(() => window.stage.setup());
-await page.waitForTimeout(1500); // fonts, first data loads
+const pad = (n) => String(n).padStart(5, "0");
+const DONE = Symbol("done");
 
-// ── helpers ─────────────────────────────────────────────────────────────────
-const st = (fn, ...args) => page.evaluate(([f, a]) => window.stage[f](...a), [fn, args]);
-const wait = (ms) => page.waitForTimeout(ms);
-let stillIndex = 0;
-let t0 = 0;
-const still = async (name) => {
-  if (STILLS) await page.screenshot({ path: join(OUT, `${String(++stillIndex).padStart(2, "0")}-${name}.png`) });
-  else if (process.env.DEMO_TIMING) console.log(`${((Date.now() - t0) / 1000).toFixed(1)}s ${name}`);
-};
-
-async function moveTo(p, ms = 700) {
-  await st("moveCursor", p.x, p.y, ms);
-  await page.mouse.move(p.x, p.y);
+/** Plays the film, filming the frames for which `wanted(n)` is true, and stops before `end`. */
+async function play({ page, cdp }, { wanted, end = Infinity, onMark }) {
+  let frame = 0;
+  const call = (fn, ...args) => page?.evaluate(([f, a]) => window.stage[f](...a), [fn, args]);
+  const shoot = async (file) => {
+    const { data } = await cdp.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true });
+    writeFileSync(file, Buffer.from(data, "base64"));
+  };
+  let owed = 0;
+  const run = async (ms) => {
+    owed += ms / FRAME_MS;
+    let n = Math.round(owed);
+    owed -= n;
+    let skip = 0;
+    for (; n > 0; n--) {
+      if (frame >= end) throw DONE;
+      skip++;
+      if (page && wanted(frame)) {
+        await call("frames", skip);
+        skip = 0;
+        await shoot(join(FRAMES, `${pad(frame)}.png`));
+      }
+      frame++;
+    }
+    if (skip) await call("frames", skip);
+  };
+  const moveTo = async (p, ms) => {
+    if (!page) return run(ms);
+    await call("to", { curX: p.x, curY: p.y }, ms, "inOut");
+    await run(ms);
+    await page.mouse.move(p.x, p.y);
+  };
+  const press = async () => {
+    await call("to", { press: 1 }, 60);
+    await run(80);
+    await call("to", { press: 0 }, 140);
+  };
+  const stage = new Proxy({}, {
+    get: (_, name) => {
+      if (name === "press") return press;
+      return (...args) => call(name, ...args) ?? { x: 0, y: 0 };
+    },
+  });
+  const click = async (name, selector, text, ms) => {
+    await moveTo(await stage.locate(name, selector, text), ms);
+    // It may have moved in the meantime
+    const at = await stage.locate(name, selector, text);
+    await run(80);
+    await press();
+    await page?.mouse.click(at.x, at.y);
+    await call("blur");
+  };
+  const type = async (text, ms) => {
+    for (const ch of text) {
+      await page?.keyboard.type(ch);
+      await run(ch === " " ? ms * 1.5 : ms);
+    }
+  };
+  const mark = (name) => onMark?.(name, frame);
+  try {
+    await film({ stage, run, click, moveTo, type, press: (key) => page?.keyboard.press(key), mark });
+  } catch (e) {
+    if (e !== DONE) throw e;
+  }
+  return frame;
 }
 
-async function click(p, ms = 600) {
-  await moveTo(p, ms);
-  await wait(120);
-  await st("press");
-  await page.mouse.click(p.x, p.y);
-  await st("blurAll");
+async function open() {
+  const browser = await chromium.launch({ channel: "msedge", headless: true });
+  const context = await browser.newContext({ viewport: { width: 1200, height: 675 }, deviceScaleFactor: 2 });
+  await context.addInitScript({ path: join(HERE, "clock.js") });
+  // The camera zooms in on the pill, so its canvas needs the pixels for that
+  await context.addInitScript(() => {
+    if (location.pathname === "/pill.html") Object.defineProperty(window, "devicePixelRatio", { value: 8 });
+  });
+  const page = await context.newPage();
+  page.on("pageerror", (e) => console.error("page:", e.message));
+  page.on("console", (m) => m.type() === "error" && !m.text().includes("404") && console.error("console:", m.text()));
+  await page.goto(`${BASE}/scripts/demo/stage.html`, { waitUntil: "commit" });
+  await page.waitForFunction(() => window.stage?.ready(), null, { timeout: 60_000, polling: 100 }).catch(async (e) => {
+    throw new Error(`the stage did not load: ${e.message}`);
+  });
+  await page.evaluate(() => window.stage.setup());
+  return { browser, page, cdp: await context.newCDPSession(page) };
 }
 
-const at = (frame, selector, text = null) => st("locate", frame, selector, text);
-const PILL = "#root > div > div";
+if (!flag("encode")) {
+  rmSync(OUT, { recursive: true, force: true });
+  mkdirSync(FRAMES, { recursive: true });
+  const marks = [];
+  const total = await play({}, { wanted: () => false, onMark: (name, frame) => marks.push({ name, frame }) });
+  console.log(`${total} frames, ${(total / FPS).toFixed(1)} s`);
+  console.log(marks.map((m) => `${m.name} ${(m.frame / FPS).toFixed(1)}`).join(" · "));
 
-// ── capture ─────────────────────────────────────────────────────────────────
-const frames = [];
-const cdp = await page.context().newCDPSession(page);
-cdp.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
-  const file = join(FRAMES, `${String(frames.length).padStart(5, "0")}.jpg`);
-  writeFileSync(file, Buffer.from(data, "base64"));
-  frames.push({ file, t: metadata.timestamp });
-  void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined);
-});
-
-// Start on the whole desktop; the first scene zooms in on the notch.
-await st("camera", 1, 800, 0, 800, 0, true);
-await wait(300);
-t0 = Date.now();
-if (!STILLS) await cdp.send("Page.startScreencast", { format: "jpeg", quality: 92, maxWidth: 1600, maxHeight: 900 });
-
-// ── scenes ──────────────────────────────────────────────────────────────────
-// 1. Idle notch, hover, start a focus session
-await wait(800);
-await st("camera", 3.2, 800, 0, 800, 0);
-await wait(1200);
-await still("idle-notch");
-await moveTo(await at("pill", PILL), 900);
-await st("hover", true);
-await wait(800);
-await still("idle-hover");
-await click(await at("pill", '[aria-label="Start focus"]'), 500);
-await wait(1350);
-await still("focus-open");
-
-// 2. Leave: the pill tucks into its compact running state
-await st("hover", false);
-await moveTo({ x: 1240, y: 640 }, 800);
-await wait(1200);
-await still("focus-compact");
-
-// 3. A distracting app turns the clock red
-await st("timer", { currentAppClassification: "distracting", currentAppName: "YouTube" });
-await wait(1300);
-await still("distracted");
-await st("timer", { currentAppClassification: "focused", currentAppName: "VS Code" });
-await wait(550);
-
-// 4. Time runs out: gentle overtime keeps counting
-await st("timer", { remainingSec: 2, elapsedSec: 1498 });
-await wait(3000);
-await still("overtime");
-
-// 5. Hover, take a break, pause and resume
-await moveTo(await at("pill", PILL), 800);
-await st("hover", true);
-await wait(550);
-await click(await at("pill", '[aria-label="Take break now"]'), 450);
-await wait(1300);
-await still("break");
-await click(await at("pill", '[aria-label="Pause"]'), 400);
-await wait(1050);
-await still("paused");
-await click(await at("pill", '[aria-label="Resume"]'), 300);
-await wait(700);
-await st("hover", false);
-await moveTo({ x: 1240, y: 700 }, 700);
-
-// 6. Zoom out and open the panel
-await st("camera", 1.35, 800, 0, 800, 0);
-await wait(1250); // let the 1100 ms camera move finish before measuring targets
-await moveTo(await at("pill", PILL), 800);
-await st("hover", true);
-await wait(300);
-await click(await at("pill", PILL), 200);
-await st("popover", true);
-await wait(1600);
-await still("popover-today");
-await click(await at("popover", '[role="tab"]', "Tasks"), 700);
-await wait(1600);
-await still("popover-tasks");
-await click(await at("popover", '[role="tab"]', "Insights"), 500);
-await wait(1600);
-await still("popover-insights");
-
-// 7. Close the panel, open the dashboard
-await st("popover", false);
-await st("hover", false);
-await moveTo({ x: 1490, y: 700 }, 700);
-await st("camera", 1, 800, 0, 800, 0);
-await wait(700);
-await st("window", true);
-await wait(1600);
-await still("dashboard-daily");
-for (const view of ["Weekly", "Patterns"]) {
-  await click(await at("dashboard", '[data-sidebar="menu-button"]', view), 700);
-  await wait(1600);
-  await still(`dashboard-${view.toLowerCase()}`);
+  const t0 = Date.now();
+  // The first page makes Vite bundle what the stage needs, and the others can then load at once
+  const first = await open();
+  const part = Math.ceil(total / WORKERS);
+  await Promise.all(
+    Array.from({ length: WORKERS }, async (_, i) => {
+      const [from, to] = [i * part, Math.min(total, (i + 1) * part)];
+      const window = i === 0 ? first : await open();
+      const scene = (n) => marks.some((m) => n === Math.max(0, m.frame - 1));
+      try {
+        await play(window, { wanted: (n) => n >= from && n < to && (flag("stills") ? scene(n) : n % EVERY === 0), end: to });
+      } finally {
+        await window.browser.close();
+        console.log(`part ${i + 1} of ${WORKERS}: ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+      }
+    }),
+  );
+  console.log(`filmed in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 }
-await click(await at("dashboard", '[data-sidebar="menu-button"]', "Settings"), 700);
-await wait(900);
-await click(await at("dashboard", '[role="tab"][aria-label="Pill"]'), 600);
-await wait(1450);
-await still("settings-pill");
-await wait(500);
 
-// ── encode ──────────────────────────────────────────────────────────────────
-if (STILLS) {
-  await browser.close();
-  console.log(`stills written to ${OUT}`);
-  process.exit(0);
+if (!flag("stills") && EVERY === 1) {
+  const ff = (args) => execFileSync(FFMPEG, ["-hide_banner", "-loglevel", "error", "-y", ...args], { stdio: "inherit" });
+  const mp4 = join(OUT, "demo.mp4");
+  const t0 = Date.now();
+  await Promise.all([
+    encodeGif({ ffmpeg: FFMPEG, input: join(FRAMES, "%05d.png"), count: readdirSync(FRAMES).length, width: option("width", 1200), fps: FPS, out: GIF, workers: 8 }),
+    new Promise((resolve) => {
+      ff(["-framerate", String(FPS), "-i", join(FRAMES, "%05d.png"), "-vf", "scale=1920:-2:flags=lanczos,format=yuv420p", "-c:v", "libx264", "-crf", "17", "-preset", "medium", "-movflags", "+faststart", mp4]);
+      resolve();
+    }),
+  ]);
+  const mb = (p) => `${(statSync(p).size / 1024 / 1024).toFixed(1)} MB`;
+  console.log(`${GIF} ${mb(GIF)} · ${mp4} ${mb(mp4)} · encoded in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 }
-await cdp.send("Page.stopScreencast");
-const endT = Date.now() / 1000;
-await browser.close();
-
-const lines = [];
-frames.forEach((f, i) => {
-  const next = frames[i + 1]?.t ?? Math.max(f.t + 0.5, Math.min(endT, f.t + 2));
-  lines.push(`file '${f.file.replaceAll("\\", "/")}'`, `duration ${Math.max(0.001, next - f.t).toFixed(4)}`);
-});
-lines.push(`file '${frames.at(-1).file.replaceAll("\\", "/")}'`);
-const list = join(OUT, "frames.txt");
-writeFileSync(list, lines.join("\n"));
-
-// The GIF goes in the README. GitHub only plays video uploaded through its editor,
-// so the full-quality MP4 stays in out/ for that.
-const docs = join(ROOT, "docs");
-mkdirSync(docs, { recursive: true });
-const mp4 = join(OUT, "demo.mp4");
-const gif = join(docs, "demo.gif");
-const ff = (args) => execFileSync(FFMPEG, ["-hide_banner", "-loglevel", "error", "-y", ...args], { stdio: "inherit" });
-
-ff(["-f", "concat", "-safe", "0", "-i", list, "-vf", "fps=30,format=yuv420p",
-  "-c:v", "libx264", "-crf", "18", "-preset", "slow", "-movflags", "+faststart", mp4]);
-ff(["-i", mp4, "-vf",
-  // ordered dithering keeps the gradient wallpaper stable between frames, which keeps the file under 10 MB
-  "fps=12,scale=1000:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=200:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle",
-  gif]);
-
-const mb = (p) => (statSync(p).size / 1024 / 1024).toFixed(1);
-console.log(`${frames.length} frames · ${mp4} ${mb(mp4)} MB · ${gif} ${mb(gif)} MB`);
