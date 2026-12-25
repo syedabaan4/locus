@@ -39,6 +39,7 @@ mobile/                                   Expo Android app (own AGENTS.md: UI st
 src/
   assets/app-icon.png                     Small version of the icon: dashboard, favicon, tray, taskbar
   windows/{pill,popover,dashboard}/       Each window's app; main.tsx mounts it
+  windows/dashboard/recap/                The week played as a sunrise (see Week recap)
   windows/pill/PillBot.tsx                The pill's animated bot (bot-avatars), its moods and tuning
   windows/pill/useBotMood.ts              Which mood the bot is in, and its one-off reactions
   windows/pill/useSessionFinish.ts        The summary shown on the pill when a focus session ends
@@ -230,6 +231,15 @@ The pill shows a bot from [`bot-avatars`](https://libraries.dev/bots) (MIT, no d
   - Reduced motion draws one still pose per mood and runs no animation loop.
   - A click calls `sim.poke()`, a hop and full turn. The eyes and head follow the cursor while it is within about three head widths, but not while the bot is angry.
 - **Library props we don't use but could.** 18 body `type`s; `face: "mouth"`; `shading` `plastic`/`fabric`/`smooth`/`flat`, with `light`, `shadow`, `highlight`, `rim`, `spread`, `depth` and `roundness`; `brightness`; wear (`hat`, `glasses`, `headphones`, `bowTie`, `accessoryColor`); `whirl`; and the full jump shape (`jumpTime`, `jumpSquash*`, `jumpSpin`, `jumpLean` and others). The full list is in `node_modules/bot-avatars/dist/index.d.ts`. With our own renderer, these map to `BotAvatarDrawConfig` fields, or to `sim.setJump()` and `sim.setTurn()`.
+
+## Week recap
+
+"Play the week" in the Weekly view plays the week over the whole dashboard window, in about 16 seconds. Each day with focus pushes a ring out from Loco, night turns to dawn, and the last frame stays as a poster that "Save picture" writes to Downloads.
+
+- **One function of time.** `drawStory(ctx, story, t)` in `story.ts` draws any moment on a canvas, words included. The player, skipping, reduced motion (which shows only the last frame) and the saved picture all use it, so keep state out of it.
+- **Only good news.** It mentions the best day, more focus than the week before, and deep time if it was at least half. A smaller or scattered week isn't pointed out. A day without focus is a "Day off", and the current week stops at today.
+- **Scenery.** `landscape.ts` and `loco.ts` started as copies of the README demo's (`scripts/demo/`) and are separate on purpose. Their hex colours are an illustration's palette, an exception to the token rule. bot-avatars clears the canvas under the bot, so `drawLoco` draws on its own and copies it over.
+- **Desktop only** so far.
 
 ## App icon
 

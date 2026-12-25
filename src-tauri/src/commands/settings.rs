@@ -174,6 +174,72 @@ pub fn remove_app_rule(
     Ok(())
 }
 
+/// Where exports and pictures go: the user's Downloads folder.
+fn downloads_dir(state: &AppState) -> std::path::PathBuf {
+    let dir = std::env::var_os("USERPROFILE")
+        .map(|p| std::path::PathBuf::from(p).join("Downloads"))
+        .unwrap_or_else(|| state.db.data_dir().to_path_buf());
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+#[tauri::command]
+pub fn save_week_picture(
+    state: State<'_, AppState>,
+    week_start: String,
+    png_base64: String,
+) -> Result<String, String> {
+    let path = write_week_picture(&downloads_dir(&state), &week_start, &png_base64)?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+const MAX_PICTURE_BYTES: usize = 30 * 1024 * 1024;
+
+/// Writes "Locus week 2026-12-21.png" into `dir`, numbered if that name is taken.
+pub(crate) fn write_week_picture(
+    dir: &std::path::Path,
+    week_start: &str,
+    png_base64: &str,
+) -> Result<std::path::PathBuf, String> {
+    use base64::Engine;
+    use std::io::Write;
+
+    let date = chrono::NaiveDate::parse_from_str(week_start, "%Y-%m-%d")
+        .map_err(|e| format!("Invalid week_start date: {e}"))?
+        .format("%Y-%m-%d");
+    if png_base64.len() > MAX_PICTURE_BYTES / 3 * 4 + 4 {
+        return Err("The picture is too large".to_string());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png_base64)
+        .map_err(|e| format!("Failed reading the picture: {e}"))?;
+    if bytes.len() > MAX_PICTURE_BYTES {
+        return Err("The picture is too large".to_string());
+    }
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("The picture is not a PNG".to_string());
+    }
+
+    for n in 1..1000 {
+        let name = match n {
+            1 => format!("Locus week {date}.png"),
+            _ => format!("Locus week {date} ({n}).png"),
+        };
+        let path = dir.join(name);
+        // create_new fails if the file exists, so nothing is ever overwritten
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(&bytes)
+                    .map_err(|e| format!("Failed writing the picture: {e}"))?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Failed writing the picture: {e}")),
+        }
+    }
+    Err("Too many pictures of this week in Downloads".to_string())
+}
+
 #[tauri::command]
 pub fn export_data(state: State<'_, AppState>, format: String) -> Result<String, String> {
     let content = match format.as_str() {
@@ -185,10 +251,7 @@ pub fn export_data(state: State<'_, AppState>, format: String) -> Result<String,
         "locus-export-{}.{ext}",
         chrono::Local::now().format("%Y%m%d-%H%M%S")
     );
-    let out_dir = std::env::var_os("USERPROFILE")
-        .map(|p| std::path::PathBuf::from(p).join("Downloads"))
-        .unwrap_or_else(|| state.db.data_dir().to_path_buf());
-    let _ = std::fs::create_dir_all(&out_dir);
+    let out_dir = downloads_dir(&state);
     let full_path = out_dir.join(filename);
     std::fs::write(&full_path, content).map_err(|e| format!("Failed writing export: {e}"))?;
     Ok(full_path.to_string_lossy().to_string())

@@ -838,6 +838,8 @@ mockIPC(
         return null;
       case "export_data":
         return `C:\\Users\\you\\Downloads\\locus-export.${a.format}`;
+      case "save_week_picture":
+        return `C:\\Users\\you\\Downloads\\Locus week ${a.weekStart}.png`;
       case "open_capture":
         void emit("locus:capture-open", { viaShortcut: false });
         return null;

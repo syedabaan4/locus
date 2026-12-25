@@ -19,6 +19,7 @@ import {
 import { api, onSessionsChanged } from "@/lib/api";
 import { currentWeekStartStr, formatDuration, formatHumanWeekRange, minuteAxis, shiftDateStr } from "@/lib/format";
 import type { WeeklyAnalytics } from "@/lib/types";
+import { WeekRecap } from "./recap/WeekRecap";
 
 const weekConfig = {
   deep: { label: "Deep work", color: "var(--chart-1)" },
@@ -32,6 +33,7 @@ export function WeeklyView() {
   const [weekStart, setWeekStart] = useState(() => currentWeekStartStr());
   const [data, setData] = useState<WeeklyAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
+  const [recapFrom, setRecapFrom] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -84,8 +86,26 @@ export function WeeklyView() {
     <div className="space-y-6">
       <PageHeader
         title={isCurrent ? "This week" : "Weekly review"}
-        actions={<PeriodNav unit="week" label={range} onPrev={prev} onNext={next} onReset={reset} isCurrent={isCurrent} />}
+        actions={
+          <>
+            {data && !loading && !isEmpty && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={(e) => {
+                  const box = e.currentTarget.getBoundingClientRect();
+                  setRecapFrom({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+                }}
+              >
+                <Play className="fill-current" />
+                Play the week
+              </Button>
+            )}
+            <PeriodNav unit="week" label={range} onPrev={prev} onNext={next} onReset={reset} isCurrent={isCurrent} />
+          </>
+        }
       />
+      {data && recapFrom && <WeekRecap week={data} origin={recapFrom} onClose={() => setRecapFrom(null)} />}
 
       {loading ? (
         <ViewSkeleton label="Loading weekly analytics" />

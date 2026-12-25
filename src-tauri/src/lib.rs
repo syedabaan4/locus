@@ -198,6 +198,7 @@ pub fn run() {
             commands::settings::reclassify_app,
             commands::settings::remove_app_rule,
             commands::settings::export_data,
+            commands::settings::save_week_picture,
             commands::windows::toggle_popover,
             commands::windows::hide_popover,
             commands::windows::set_pill_offset,

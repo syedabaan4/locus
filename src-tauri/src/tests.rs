@@ -2607,3 +2607,28 @@ fn idle_time_from_before_the_session_is_not_away_time() {
     assert_eq!(engine.phase, TimerPhase::AwayPrompt);
     assert_eq!(engine.snapshot(300_000, t0 + 300).away_sec, 300);
 }
+
+#[test]
+fn week_picture_is_checked_and_never_overwrites() {
+    use crate::commands::settings::write_week_picture;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let dir = std::env::temp_dir().join(format!("locus-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let first = b"\x89PNG\r\n\x1a\nfirst".to_vec();
+    let second = b"\x89PNG\r\n\x1a\nsecond".to_vec();
+
+    let a = write_week_picture(&dir, "2026-12-21", &STANDARD.encode(&first)).unwrap();
+    let b = write_week_picture(&dir, "2026-12-21", &STANDARD.encode(&second)).unwrap();
+    assert_eq!(a, dir.join("Locus week 2026-12-21.png"));
+    assert_eq!(b, dir.join("Locus week 2026-12-21 (2).png"));
+    assert_eq!(std::fs::read(&a).unwrap(), first);
+    assert_eq!(std::fs::read(&b).unwrap(), second);
+
+    assert!(write_week_picture(&dir, "2026-12-21", &STANDARD.encode(b"GIF89a")).is_err());
+    assert!(write_week_picture(&dir, "2026-12-21", "not base64!").is_err());
+    assert!(write_week_picture(&dir, "..\\2026-12-21", &STANDARD.encode(&first)).is_err());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

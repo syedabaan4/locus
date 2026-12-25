@@ -26,6 +26,7 @@ The Android app keeps you in the session when you're away from the keyboard. Pai
 - Full-screen detection automatically hides or dims the pill when a game or video goes full screen.
 - The drop-down panel holds Today, Tasks, and Insights tabs, supports task deadlines with custom-spaced reminders, and uses undoable deletes (`Ctrl+Z`).
 - The analytics window breaks down Daily, Weekly, Monthly, and Patterns views, tracks foreground app distractions with custom rules, and exports to JSON or CSV.
+- Play the week in the Weekly view: each day adds a ring to the sky around Loco, thicker the more you focused, until the sun is up. The last frame can be saved as a picture.
 - On Android: a live timer notification, phone app tracking with its own rules, deadline reminders, and pairing with the desktop by QR code for sync and phone distraction counting.
 - Both apps check GitHub Releases for signed updates and install them in place. You can turn this off.
 

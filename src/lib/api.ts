@@ -100,6 +100,9 @@ export const api = {
   ) => invoke<void>("reclassify_app", { appExe, displayLabel, classification, scope: scope ?? "always" }),
   removeAppRule: (id: number) => invoke<void>("remove_app_rule", { id }),
   exportData: (format: "json" | "csv") => invoke<string>("export_data", { format }),
+  /** Saves the weekly recap's picture to Downloads and returns where it went. */
+  saveWeekPicture: (weekStart: string, pngBase64: string) =>
+    invoke<string>("save_week_picture", { weekStart, pngBase64 }),
 
   togglePopover: () => invoke<boolean>("toggle_popover"),
   hidePopover: () => invoke<void>("hide_popover"),
