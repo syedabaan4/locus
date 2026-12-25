@@ -35,6 +35,7 @@ pill.html, popover.html, dashboard.html   Vite entry points, one per window
 scripts/demo/                             README demo recorder (dev only): film.mjs is the story, stage.* and world.js the set, record.mjs films it
 scripts/app-icons.mjs                     Draws both apps' icon files (see App icon)
 scripts/bot-icons.mjs                     Draws the bot pictures for the phone's notifications
+site/                                     Website with the playable app, not hosted yet. Run: node node_modules/vite/bin/vite.js --config site/vite.config.ts
 mobile/                                   Expo Android app (own AGENTS.md: UI stack, dev loop, Windows build)
 src/
   assets/app-icon.png                     Small version of the icon: dashboard, favicon, tray, taskbar

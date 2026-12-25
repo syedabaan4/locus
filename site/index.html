@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Locus is a focus timer that lives at the top of your screen, for Windows 11 and Android." />
+    <meta name="theme-color" content="#141531" />
+    <title>Locus</title>
+    <link rel="icon" href="../src/assets/app-icon.png" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main>
+      <section id="hero">
+        <canvas id="back"></canvas>
+        <canvas id="loco"></canvas>
+        <canvas id="front"></canvas>
+        <div id="title">
+          <h1 id="word" aria-label="Locus"></h1>
+          <p id="tagline">A focus timer that lives at the top of your screen</p>
+        </div>
+        <button id="wake" type="button" aria-label="Try Locus with Loco"></button>
+        <div id="talk" aria-live="polite"><p id="line"></p></div>
+        <div id="video" aria-hidden="true">
+          <div class="bar"><i></i><i></i><i></i><span>Cats knocking things over, 3 hour special</span></div>
+          <canvas id="cat" width="1080" height="640"></canvas>
+          <div class="progress"><b></b></div>
+        </div>
+        <div id="buttons"><button id="try" type="button">Try it here</button><a href="#download">Download</a></div>
+      </section>
+
+      <section id="analytics">
+        <h2>See where the day went</h2>
+        <p>The analytics window has your days, weeks and months, and the hours you focus best. This one has sample data.</p>
+        <div id="window">
+          <iframe id="dashboard" title="Locus analytics window" loading="lazy" src="./dashboard.html?tab=daily"></iframe>
+        </div>
+      </section>
+
+      <section id="download">
+        <h2>Download Locus</h2>
+        <p>All your data stays on your device.</p>
+        <ul>
+          <li>
+            <h3>Windows 11</h3>
+            <p>The timer, tasks and analytics.</p>
+            <a class="main" href="https://github.com/syedabaan4/locus/releases/latest">Download for Windows</a>
+          </li>
+          <li>
+            <h3>Android 7 or newer</h3>
+            <p>Works by itself, or shares one timer with your computer over Wi-Fi.</p>
+            <a class="main" href="https://github.com/syedabaan4/locus/releases/latest">Download for Android</a>
+          </li>
+        </ul>
+        <p class="small">Both links open the latest release on GitHub. Locus is open source under the MIT License: <a href="https://github.com/syedabaan4/locus">read the code</a>.</p>
+      </section>
+    </main>
+
+    <div id="desk">
+      <iframe id="popover" title="Locus panel" src="./popover.html?state=idle" tabindex="-1"></iframe>
+      <iframe id="pill" title="Locus timer" src="./pill.html?state=idle"></iframe>
+    </div>
+    <canvas id="flyer"></canvas>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
