@@ -13,7 +13,7 @@
     <main>
       <section id="hero">
         <canvas id="back"></canvas>
-        <canvas id="loco"></canvas>
+        <canvas id="loco" hidden></canvas>
         <canvas id="front"></canvas>
         <div id="title">
           <h1 id="word" aria-label="Locus"></h1>
@@ -33,7 +33,7 @@
         <h2>See where the day went</h2>
         <p>The analytics window has your days, weeks and months, and the hours you focus best. This one has sample data.</p>
         <div id="window">
-          <iframe id="dashboard" title="Locus analytics window" loading="lazy" src="./dashboard.html?tab=daily"></iframe>
+          <iframe id="dashboard" title="Locus analytics window" data-src="./dashboard.html?tab=daily&state=idle"></iframe>
         </div>
       </section>
 
@@ -57,10 +57,10 @@
     </main>
 
     <div id="desk">
-      <iframe id="popover" title="Locus panel" src="./popover.html?state=idle" tabindex="-1"></iframe>
+      <iframe id="popover" title="Locus panel" data-src="./popover.html?state=idle" tabindex="-1"></iframe>
       <iframe id="pill" title="Locus timer" src="./pill.html?state=idle"></iframe>
     </div>
-    <canvas id="flyer"></canvas>
+    <canvas id="flyer" hidden></canvas>
     <script type="module" src="./main.js"></script>
   </body>
 </html>

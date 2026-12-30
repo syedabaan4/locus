@@ -22,7 +22,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
   ],
-  resolve: { alias: { "@": resolve(here, "..", "src") } },
+  resolve: { alias: { "@": resolve(here, "..", "src"), recharts: resolve(here, "app", "charts.jsx") } },
   server: { port: 1421, strictPort: true, fs: { allow: [resolve(here, "..")] } },
   build: {
     outDir: resolve(here, "dist"),

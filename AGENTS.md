@@ -35,7 +35,7 @@ pill.html, popover.html, dashboard.html   Vite entry points, one per window
 scripts/demo/                             README demo recorder (dev only): film.mjs is the story, stage.* and world.js the set, record.mjs films it
 scripts/app-icons.mjs                     Draws both apps' icon files (see App icon)
 scripts/bot-icons.mjs                     Draws the bot pictures for the phone's notifications
-site/                                     Website with the playable app, not hosted yet. Run: node node_modules/vite/bin/vite.js --config site/vite.config.ts
+site/                                     Website with the playable app, not hosted yet (see Website)
 mobile/                                   Expo Android app (own AGENTS.md: UI stack, dev loop, Windows build)
 src/
   assets/app-icon.png                     Small version of the icon: dashboard, favicon, tray, taskbar
@@ -248,6 +248,14 @@ The pill shows a bot from [`bot-avatars`](https://libraries.dev/bots) (MIT, no d
 - **Only good news.** It mentions the best day, more focus than the week before, and deep time if it was at least half. A smaller or scattered week isn't pointed out. A day without focus is a "Day off", and the current week stops at today.
 - **Scenery.** `landscape.ts` and `loco.ts` started as copies of the README demo's (`scripts/demo/`) and are separate on purpose. Their hex colours are an illustration's palette, an exception to the token rule. bot-avatars clears the canvas under the bot, so `drawLoco` draws on its own and copies it over.
 - **Desktop only** so far.
+
+## Website
+
+`site/` runs the real pill, panel and dashboard pages in iframes on the preview's fake backend, under the README demo's sky. It is static and uses relative paths, so it can be hosted in any folder.
+
+- **Run and build.** `node node_modules/vite/bin/vite.js --config site/vite.config.ts` serves it on port 1421. Add `build` after `vite.js` to write `site/dist`. Judge speed only on the build: the dev server sends hundreds of small files.
+- **Charts.** The site swaps recharts for `site/app/charts.jsx`, a small copy of the parts the dashboard uses, because mounting recharts froze the page. A new recharts import in the dashboard has to be added there or the site's build fails, and a new prop on an existing chart is ignored without a word. The desktop app keeps recharts.
+- **Loading.** The pages load one after another (pill, panel, dashboard), and the next sky is painted ahead so that its wave only copies pixels. Keep heavy work out of the leap, the wave and scrolling.
 
 ## App icon
 

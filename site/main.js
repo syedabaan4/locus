@@ -20,26 +20,41 @@ const inOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 const W = 1200;
 const H = 675;
 const view = { w: 0, h: 0, s: 1, x: 0, y: 0, dpr: 1, pillS: 1, popS: 1 };
-const layers = ["back", "loco", "front", "flyer"].map($);
-const [back, locoLayer, front, flyer] = layers.map((el) => el.getContext("2d"));
+const layers = ["back", "front"].map((id) => $(id).getContext("2d"));
+/** The next land, painted once; a wave then only copies it. */
+const stills = layers.map(() => document.createElement("canvas").getContext("2d"));
 /** Loco on the horizon, in page pixels, with his eyes above the hill. */
 const home = { x: 0, y: 0, size: 0 };
 
 function layout() {
   const hero = $("hero");
+  const dpr = Math.min(2, devicePixelRatio);
+  // A phone's address bar also resizes the page as it hides, but not the landscape
+  const same = view.w === hero.clientWidth && view.h === hero.clientHeight && view.dpr === dpr;
   view.w = hero.clientWidth;
   view.h = hero.clientHeight;
-  view.dpr = Math.min(2, devicePixelRatio);
+  view.dpr = dpr;
   view.s = Math.max(view.w / W, view.h / H);
   view.x = (view.w - W * view.s) / 2;
   view.y = view.h - H * view.s;
-  for (const el of layers) {
-    el.width = view.w * view.dpr;
-    el.height = (el.id === "flyer" ? innerHeight : view.h) * view.dpr;
-  }
   home.size = Math.min(310 * view.s, view.w * 0.62);
   home.x = view.w / 2;
   home.y = view.y + 524 * view.s - home.size * (view.w < 700 ? 0.25 : 0.19);
+  if (!same) {
+    for (const { canvas } of [...layers, ...stills]) {
+      canvas.width = view.w * view.dpr;
+      canvas.height = view.h * view.dpr;
+    }
+    for (const id of ["loco", "flyer"]) {
+      const el = $(id);
+      const side = Math.ceil(home.size * BOT_AVATAR_OVERSCAN * ROOM);
+      el.width = el.height = side * view.dpr;
+      el.style.width = el.style.height = `${side}px`;
+    }
+    drawn = stillName = "";
+    wave = null;
+    dirty = true;
+  }
   Object.assign($("wake").style, { left: `${home.x - home.size * 0.42}px`, top: `${home.y - home.size * 0.42}px`, width: `${home.size * 0.84}px`, height: `${home.size * 0.6}px` });
 
   view.pillS = Math.min(1.6, Math.max(1.25, innerWidth / 900), (innerWidth - 8) / 340);
@@ -52,56 +67,90 @@ function layout() {
   const scale = Math.max(0.62, box.clientWidth / 1112);
   box.style.height = `${720 * scale}px`;
   $("dashboard").style.transform = `scale(${scale})`;
-  dirty = true;
 }
 
 // ── The sky ──
 const place = { zoom: 1, panX: 0, panY: 0, glowX: 600, glowY: 524, glowR: 0.74, stars: 0, lamp: 0 };
 let skyName = "dawn";
-let land = { ...place, sky: SKIES.dawn.map(toLab) };
-let before = null;
-let waveStart = 0;
+let land = SKIES.dawn.map(toLab);
+/** When the new land set out from the pill, or null while nothing moves. */
+let wave = null;
 const WAVE_MS = 1200;
+let dirty = true;
+/** Which sky the stills show. The likely next one is painted ahead, so that a click starts its wave at once. */
+let stillName = "";
+const NEXT = { dawn: "focus", focus: "gold", drift: "focus", gold: "rest", rest: "dawn" };
+function prepare(name) {
+  if (stillName === name) return;
+  stillName = name;
+  const next = SKIES[name].map(toLab);
+  stills.forEach((ctx, i) => paint(ctx, i, next));
+}
+const prepareNext = () => void quiet().then(() => wave === null && scrollY < view.h && prepare(NEXT[skyName]));
 
 function sky(name) {
   if (name === skyName) return;
+  // One that's still on its way gets there at once
+  if (wave !== null) layers.forEach((ctx, i) => copy(ctx, stills[i]));
   skyName = name;
-  before = calm.matches ? null : land;
-  land = { ...place, sky: SKIES[name].map(toLab) };
-  waveStart = performance.now();
-  document.documentElement.style.setProperty("--ground", toCss(land.sky[9]));
-  dirty = true;
+  land = SKIES[name].map(toLab);
+  wave = null;
+  document.documentElement.style.setProperty("--ground", toCss(land[9]));
+  if (calm.matches || scrollY > view.h) {
+    dirty = true;
+    return;
+  }
+  prepare(name);
+  wave = performance.now();
 }
 
-function drawLand(now) {
+function wipe(ctx) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+}
+function copy(ctx, still) {
+  wipe(ctx);
+  ctx.drawImage(still.canvas, 0, 0);
+}
+/** Canvas pixels from the landscape's own units. */
+function onLand(ctx) {
+  const k = view.s * view.dpr;
+  ctx.setTransform(k, 0, 0, k, view.x * view.dpr, view.y * view.dpr);
+}
+function paint(ctx, i, colours) {
+  wipe(ctx);
+  onLand(ctx);
+  (i ? drawFront : drawBack)(ctx, colours, place);
+}
+
+/** The new land spreads over the old one, which is already there and needs no drawing. */
+function drawWave(now) {
+  const p = clamp((now - wave) / WAVE_MS);
+  if (p >= 1) {
+    layers.forEach((ctx, i) => copy(ctx, stills[i]));
+    wave = null;
+    prepareNext();
+    return;
+  }
   // From the pill to past the furthest corner
   const from = { x: W / 2, y: (26 * view.pillS - view.y) / view.s };
-  const p = clamp((now - waveStart) / WAVE_MS);
   const r = 1420 * (0.25 * p + 0.75 * p * p);
-  if (p >= 1) before = null;
-  for (const [ctx, paint] of [[back, drawBack], [front, drawFront]]) {
-    const k = view.s * view.dpr;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-    ctx.setTransform(k, 0, 0, k, view.x * view.dpr, view.y * view.dpr);
-    if (before) paint(ctx, before.sky, before);
+  layers.forEach((ctx, i) => {
     ctx.save();
-    if (before) {
-      ctx.beginPath();
-      ctx.arc(from.x, from.y, r, 0, 7);
-      ctx.clip();
-      if (ctx === front) ctx.clearRect(-W, -H, W * 3, H * 3);
-    }
-    paint(ctx, land.sky, land);
+    onLand(ctx);
+    ctx.beginPath();
+    ctx.arc(from.x, from.y, r, 0, 7);
+    ctx.clip();
+    copy(ctx, stills[i]);
     ctx.restore();
-    if (before && ctx === front) {
-      ctx.lineWidth = 14;
-      ctx.strokeStyle = toCss(land.sky[1]);
-      ctx.beginPath();
-      ctx.arc(from.x, from.y, r, 0, 7);
-      ctx.stroke();
-    }
-  }
+  });
+  const [, front] = layers;
+  onLand(front);
+  front.lineWidth = 14;
+  front.strokeStyle = toCss(land[1]);
+  front.beginPath();
+  front.arc(from.x, from.y, r, 0, 7);
+  front.stroke();
 }
 
 // ── Loco, drawn as the pill draws him ──
@@ -126,15 +175,28 @@ const eyes = { x: 0, y: 0, toX: 0, toY: 0 };
 const CROUCH_MS = 240;
 const LEAP_MS = 900;
 
-function drawLoco(ctx, x, y, size, pose) {
+/** Each has a canvas just big enough for him, which moves along: "loco" behind the hills, "flyer" over everything. */
+const ROOM = 1.15;
+let drawn = "";
+function drawLoco(id, x, y, size, pose) {
+  // Standing still, he needs no drawing
+  const next = [id, x, y, size, pose.sx, pose.sy, pose.yaw, pose.blinkL, pose.lookX.toFixed(2), pose.lookY.toFixed(2)].join();
+  if (next === drawn) return;
+  drawn = next;
+  const el = $(id);
   const middle = (size * BOT_AVATAR_OVERSCAN) / 2;
-  ctx.setTransform(view.dpr, 0, 0, view.dpr, (x - middle) * view.dpr, (y - middle - size * BOT_AVATAR_RISE) * view.dpr);
+  const edge = (size * BOT_AVATAR_OVERSCAN * (ROOM - 1)) / 2;
+  const [left, top] = [x - middle - edge, y - middle - size * BOT_AVATAR_RISE - edge];
+  // Whole pixels, with the rest of the way inside the canvas, so he stays sharp
+  const [px, py] = [left, top].map((v) => Math.floor(v * view.dpr) / view.dpr);
+  const ctx = el.getContext("2d");
+  wipe(ctx);
+  ctx.setTransform(view.dpr, 0, 0, view.dpr, (left - px + edge) * view.dpr, (top - py + edge) * view.dpr);
   drawBotAvatarFrame(ctx, size, pose, look);
+  el.style.transform = `translate(${px}px, ${py}px)`;
+  $("loco").hidden = id !== "loco";
+  $("flyer").hidden = id !== "flyer";
 }
-const wipe = (ctx) => {
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-};
 
 /** Where the pill draws its own, in page pixels. */
 function pillLoco() {
@@ -146,9 +208,6 @@ function pillLoco() {
 }
 
 function drawBot(now) {
-  wipe(locoLayer);
-  wipe(flyer);
-  if (where === "pill") return;
   const pose = restPose("default");
   if (where === "home") {
     const b = clamp((now - blinkAt) / 170);
@@ -156,7 +215,7 @@ function drawBot(now) {
     pose.blinkL = pose.blinkR = b < 1 ? Math.sin(b * Math.PI) : 0;
     pose.lookX = eyes.x;
     pose.lookY = eyes.y;
-    drawLoco(locoLayer, home.x, home.y, home.size, pose);
+    drawLoco("loco", home.x, home.y, home.size, pose);
     return;
   }
   const t = now - leapStart;
@@ -165,7 +224,7 @@ function drawBot(now) {
     pose.sy = 1 - 0.14 * k;
     pose.sx = 1 + 0.08 * k;
     pose.lookY = -3 * k;
-    drawLoco(locoLayer, home.x, home.y + home.size * 0.04 * k, home.size, pose);
+    drawLoco("loco", home.x, home.y + home.size * 0.04 * k, home.size, pose);
     return;
   }
   const p = clamp((t - CROUCH_MS) / LEAP_MS);
@@ -178,7 +237,7 @@ function drawBot(now) {
   const top = $("hero").getBoundingClientRect().top;
   const x = home.x + (end.x - home.x) * (0.35 * p + 0.65 * inOut(p));
   const y = home.y + top + (end.y - home.y - top) * e - 160 * p * (1 - p);
-  drawLoco(p < 0.12 ? locoLayer : flyer, x, y, home.size + (16 * view.pillS - home.size) * inOut(p), pose);
+  drawLoco(p < 0.12 ? "loco" : "flyer", x, y, home.size + (16 * view.pillS - home.size) * inOut(p), pose);
   if (p > 0.3 && !letters[0].loose) scatter();
   if (p > 0.45) hold();
   if (p >= 1) landed();
@@ -251,10 +310,10 @@ let afterLanding = null;
 function landed() {
   where = "pill";
   hideBot(false);
+  $("loco").hidden = $("flyer").hidden = true;
   $("title").ariaHidden = "true";
   $("buttons").classList.remove("away");
   if (!calm.matches) pill.animate([{ translate: "0 -8px" }, { translate: "0 0" }], { duration: 380, easing: "cubic-bezier(0.34, 1.7, 0.6, 1)" });
-  dirty = true;
   told = "";
   tell();
   afterLanding?.();
@@ -397,17 +456,18 @@ function watchPill() {
 }
 
 // ── Frames, drawn only while something moves ──
-let dirty = true;
 let last = performance.now();
 const cat = $("cat").getContext("2d");
 function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  if (scrollY < view.h && (dirty || before)) {
-    dirty = false;
-    drawLand(now);
-    if (where === "pill") drawBot(now);
+  if (scrollY < view.h) {
+    if (wave !== null) drawWave(now);
+    else if (dirty) {
+      dirty = false;
+      layers.forEach((ctx, i) => paint(ctx, i, land));
+    }
   }
   eyes.x += (eyes.toX - eyes.x) * Math.min(1, dt * 9);
   eyes.y += (eyes.toY - eyes.y) * Math.min(1, dt * 9);
@@ -424,12 +484,36 @@ function frame(now) {
 
 layout();
 requestAnimationFrame(frame);
-const waiting = setInterval(() => {
-  if (!ready(pill) || !ready(popover)) return;
-  clearInterval(waiting);
-  hideBot(true);
-  app(pill).settings({ pillDeadlineIndicator: false });
-  app(popover).popover(false, true);
-  watchPill();
-  document.body.dataset.ready = "";
-}, 60);
+
+// ── The app's pages, one after the other so that nothing on screen stutters ──
+const until = (check) =>
+  new Promise((done) => {
+    const look = () => (check() ? done() : setTimeout(look, 40));
+    look();
+  });
+const idle = () => new Promise((done) => (window.requestIdleCallback ? requestIdleCallback(done, { timeout: 600 }) : setTimeout(done, 120)));
+/** Not while Loco leaps or the sky changes. */
+const quiet = async () => {
+  await until(() => where !== "leaping" && wave === null);
+  await idle();
+};
+const load = async (frame) => {
+  frame.src = frame.dataset.src;
+  await until(() => ready(frame));
+  frame.classList.add("loaded");
+};
+const near = new Promise((done) => {
+  const watch = new IntersectionObserver(([e]) => e.isIntersecting && (watch.disconnect(), done()), { rootMargin: "60% 0px" });
+  watch.observe($("window"));
+});
+
+await until(() => ready(pill));
+hideBot(true);
+app(pill).settings({ pillDeadlineIndicator: false });
+watchPill();
+document.body.dataset.ready = "";
+prepareNext();
+
+const panelLoaded = quiet().then(() => load(popover)).then(() => app(popover).popover(open, true));
+// The analytics window comes last, unless someone is already on their way to it
+void Promise.race([near, panelLoaded.then(quiet)]).then(() => load($("dashboard")));

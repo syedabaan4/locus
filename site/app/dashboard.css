@@ -1,0 +1,30 @@
+/* Charts arrive the way they do in the app: bars grow, lines are drawn from the left */
+.chart-bars {
+  animation: chart-grow 400ms ease;
+}
+.chart-reveal {
+  transform-box: fill-box;
+  animation: chart-reveal 1500ms ease;
+}
+.chart-tip {
+  transition: transform 400ms ease;
+}
+@keyframes chart-grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes chart-reveal {
+  from {
+    transform: scaleX(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chart-bars,
+  .chart-reveal {
+    animation: none;
+  }
+  .chart-tip {
+    transition: none;
+  }
+}
