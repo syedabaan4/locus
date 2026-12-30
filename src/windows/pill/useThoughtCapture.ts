@@ -101,6 +101,12 @@ export function useThoughtCapture() {
     };
   }, [open]);
 
+  // "Not saved" takes some of the box's room, so bring the end of the text back into view.
+  useEffect(() => {
+    const input = inputRef.current;
+    if (failed && input) input.scrollLeft = input.scrollWidth;
+  }, [failed]);
+
   useEffect(() => {
     if (!saved) return;
     const id = window.setTimeout(() => setSaved(null), saved.hint ? SAVED_WITH_HINT_MS : SAVED_MS);
@@ -118,6 +124,7 @@ export function useThoughtCapture() {
     try {
       await api.addTask(title, null, "backlog");
       setText("");
+      setFailed(false);
       if (stay) {
         setAdded((n) => n + 1);
       } else {
@@ -140,6 +147,9 @@ export function useThoughtCapture() {
     } else if (e.key === "Escape") {
       e.preventDefault();
       close();
+    } else if (e.key === "Tab") {
+      // Nothing else to move to, and the box would lose the cursor
+      e.preventDefault();
     }
   };
 

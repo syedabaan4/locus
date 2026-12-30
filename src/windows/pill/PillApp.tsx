@@ -15,6 +15,7 @@ import { formatClockFlat } from "@/lib/format";
 import type { AppSettings, Preset, TaskItem, TimerPhase } from "@/lib/types";
 import { useTimerStore } from "@/stores/useTimerStore";
 import { ActiveBot, IdleBot } from "./PillBot";
+import { PillButton } from "./PillButton";
 import { RollingDigits } from "./RollingDigits";
 import {
   FADE_EASE as EASE_OUT_CUBIC,
@@ -35,6 +36,8 @@ import { useThoughtCapture } from "./useThoughtCapture";
 
 /** The pill's stage is 340px wide, and the shadow needs some of it. */
 const MAX_PILL_W = 320;
+/** The space after each button in the active pill. */
+const BTN_GAP = 2;
 
 type PillViewKey = "notch" | "dormant-orb" | "dormant-bar" | "active";
 
@@ -139,6 +142,7 @@ export function PillApp() {
   const isExpanded = isHovered || popoverOpen || takenOver;
   // A finish, or a thought being typed or just saved, takes the buttons' place
   const showControls = isExpanded && !takenOver;
+  const saveFailed = capturing && capture.failed;
   const showClock = !finish && !capture.saved && !(capturing && phase === "idle");
   const isDistracted = isFocus && !capturing && snapshot?.currentAppClassification === "distracting";
   const bot = useBotMood(
@@ -164,7 +168,10 @@ export function PillApp() {
   // Even integer line-height so centered digits sit on an exact integer Y inside the even-height pill bar
   const clockLineHeightPx = Math.round((clockFontPx * 1.24) / 2) * 2;
   const labelFontPx = +(12 * pillScale).toFixed(1);
-  const dotPx = +(3.5 * pillScale).toFixed(1);
+  // Whole device pixels, or neighbouring dots come out different widths
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  const dotPx = Math.round(3.5 * pillScale * dpr) / dpr;
+  const dotGapPx = Math.round(3 * dpr) / dpr;
 
   const isPomodoro = (finish?.mode ?? snapshot?.mode) === "pomodoro";
   const showPomodoroDots =
@@ -686,22 +693,32 @@ export function PillApp() {
       ? `Round ${roundIdx}`
       : "Ready";
 
-  const pencilButton = (
-    <button
-      type="button"
-      data-no-drag="true"
+  const pencilButton = (hitLeft: number, hitRight: number) => (
+    <PillButton
       aria-label="Save a thought"
       onClick={handleCapture}
       title="Save a thought (Ctrl+Alt+N)"
-      style={{ width: btnPx, height: btnPx }}
-      className="shrink-0 transition-[transform,background-color,color] duration-150 active:scale-95 rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/14 cursor-pointer"
+      size={btnPx}
+      hitLeft={hitLeft}
+      hitRight={hitRight}
+      style={{ pointerEvents: "auto" }}
+      className="transition-[transform,background-color,color] group-active:scale-95 text-white/85 group-hover:text-white group-hover:bg-white/14"
     >
       <Pencil aria-hidden="true" strokeWidth={1.75} style={{ width: iconSmPx, height: iconSmPx }} />
-    </button>
+    </PillButton>
   );
-  // Room for the clock beside the box: about 0.62em a digit
-  const captureRight = showClock
-    ? activePadX + Math.ceil((isAway ? 4 : clockStr.length) * clockFontPx * 0.62) + Math.round(8 * pillScale)
+  // The tucked pencil can overlap its neighbours. The click areas then meet halfway.
+  const pencilHitL = Math.min(0, BTN_GAP - pencilTuckL) / 2;
+  const pencilSpaceR = BTN_GAP - pencilTuckR;
+  const pencilHitR = pencilSpaceR < 0 ? pencilSpaceR / 2 : pencilSpaceR;
+  // Room for what's beside the box: about 0.62em a digit, and 4.7em for "Not saved"
+  const captureBesideW = saveFailed
+    ? Math.ceil(labelFontPx * 4.7)
+    : showClock
+      ? Math.ceil((isAway ? 4 : clockStr.length) * clockFontPx * 0.62)
+      : 0;
+  const captureRight = captureBesideW
+    ? activePadX + captureBesideW + Math.round(8 * pillScale)
     : Math.round(12 * pillScale);
 
   return (
@@ -839,31 +856,24 @@ export function PillApp() {
                   </span>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-0.5">
-                {!popoverOpen && pencilButton}
+                <div className="flex h-full shrink-0 items-center gap-0.5">
+                {!popoverOpen && pencilButton(2, 2)}
                 {/* Single persistent circular action slot — pure-opacity crossfade on permanent GPU layers (zero snap) */}
-                <div
-                  style={{ width: btnPx, height: btnPx }}
-                  className="relative shrink-0"
-                >
-                  <button
-                    type="button"
-                    data-no-drag="true"
-                    tabIndex={popoverOpen ? -1 : 0}
-                    aria-hidden={popoverOpen || undefined}
+                <div style={{ width: btnPx }} className="relative h-full shrink-0">
+                  <PillButton
+                    inert={popoverOpen}
                     aria-label="Start focus"
                     onClick={(e) => void handleStartFocus(e)}
                     title="Start focus"
+                    size={btnPx}
+                    hitRight={dormantPadR}
                     style={{
-                      width: btnPx,
-                      height: btnPx,
                       opacity: popoverOpen ? 0 : 1,
                       transform: "translate3d(0, 0, 0)",
                       willChange: "opacity",
-                      pointerEvents: popoverOpen ? "none" : "auto",
-                      transition: `opacity 160ms ${FADE_EASE_CSS}, background-color 150ms ease`,
+                      transition: `opacity 160ms ${FADE_EASE_CSS}`,
                     }}
-                    className="absolute inset-0 rounded-full bg-primary hover:bg-primary/85 active:bg-primary/75 text-primary-foreground flex items-center justify-center cursor-pointer"
+                    className="transition-[background-color] bg-primary group-hover:bg-primary/85 group-active:bg-primary/75 text-primary-foreground"
                   >
                     <Play
                       aria-hidden="true"
@@ -871,20 +881,21 @@ export function PillApp() {
                       style={{ width: iconSmPx, height: iconSmPx }}
                       className="fill-current translate-x-[0.5px]"
                     />
-                  </button>
+                  </PillButton>
 
                   <span
                     aria-hidden={!popoverOpen || undefined}
                     style={{
                       width: chevBtnPx,
                       height: chevBtnPx,
+                      top: (dormantBarH - chevBtnPx) / 2,
                       opacity: popoverOpen ? 1 : 0,
                       transform: "translate3d(0, 0, 0)",
                       willChange: "opacity",
                       pointerEvents: "none",
                       transition: `opacity 160ms ${FADE_EASE_CSS}`,
                     }}
-                    className="absolute inset-0 rounded-full bg-white/[0.11] flex items-center justify-center text-white/90"
+                    className="absolute left-0 rounded-full bg-white/[0.11] flex items-center justify-center text-white/90"
                   >
                     <ChevronDown
                       aria-hidden="true"
@@ -942,6 +953,7 @@ export function PillApp() {
                       ref={finishDotsRef}
                       style={{
                         left: dotsLeft,
+                        gap: dotGapPx,
                         opacity: showDots ? 1 : 0,
                         transform: "translate3d(0, 0, 0)",
                         willChange: "opacity",
@@ -950,7 +962,7 @@ export function PillApp() {
                             ? `opacity 170ms ${FADE_EASE_CSS} ${reducedMotion ? 0 : 60}ms`
                             : `opacity 90ms ${FADE_EASE_CSS}`,
                       }}
-                      className="pointer-events-none absolute top-0 bottom-0 flex items-center gap-[3px]"
+                      className="pointer-events-none absolute top-0 bottom-0 flex items-center"
                     >
                       {roundsTotal <= 6 ? (
                         Array.from({ length: roundsTotal }).map((_, i) => {
@@ -1066,9 +1078,7 @@ export function PillApp() {
                           spellCheck={false}
                           maxLength={200}
                           style={{ fontSize: labelFontPx, height: pillBarH }}
-                          className={`w-full min-w-0 cursor-text select-text bg-transparent font-medium tracking-tight outline-none placeholder:text-white/45 ${
-                            capture.failed ? "text-distract" : "text-white/90"
-                          }`}
+                          className="w-full min-w-0 cursor-text select-text bg-transparent font-medium tracking-tight text-white/90 outline-none placeholder:text-white/45"
                         />
                       </motion.div>
                     )}
@@ -1082,14 +1092,30 @@ export function PillApp() {
                       top: 0,
                       bottom: 0,
                       right: 0,
-                      opacity: capturing ? 0.6 : 1,
+                      opacity: capturing && !saveFailed ? 0.6 : 1,
                       transition: `opacity 160ms ${FADE_EASE_CSS}`,
                       willChange: "transform, opacity",
                     }}
                     className="pointer-events-none"
                   >
                     <AnimatePresence initial={false}>
-                      {!showClock ? null : isAway ? (
+                      {saveFailed ? (
+                        <motion.span
+                          key="not-saved"
+                          role="alert"
+                          initial={swapMotion.initial}
+                          animate={swapMotion.animate}
+                          exit={swapMotion.exit}
+                          style={{
+                            fontSize: labelFontPx,
+                            transform: "translate3d(0, 0, 0)",
+                            willChange: "opacity",
+                          }}
+                          className="absolute right-0 top-0 bottom-0 inline-flex items-center whitespace-nowrap leading-none font-medium tracking-tight text-distract select-none"
+                        >
+                          Not saved
+                        </motion.span>
+                      ) : !showClock ? null : isAway ? (
                         <motion.span
                           key="away"
                           initial={swapMotion.initial}
@@ -1147,12 +1173,13 @@ export function PillApp() {
 
                   {/* Right-anchored controls overlay — persistent GPU layer (zero promotion/demotion snap) */}
                   <div
+                    // Hidden buttons would still take Tab, then Enter, while a thought is typed
+                    inert={!showControls}
                     style={{
                       right: activeControlsRightInset,
                       opacity: showControls ? 1 : 0,
                       transform: "translate3d(0, 0, 0)",
                       willChange: "opacity",
-                      pointerEvents: showControls ? "auto" : "none",
                       transition: showControls
                         ? `opacity 170ms ${FADE_EASE_CSS} ${reducedMotion ? 0 : 60}ms`
                         : `opacity 80ms ${FADE_EASE_CSS}`,
@@ -1170,19 +1197,18 @@ export function PillApp() {
                         exit={{ width: 0, opacity: 0 }}
                         transition={{ width: widthMotion, opacity: { duration: 0.14, ease: EASE_OUT_CUBIC } }}
                         style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
-                        className="flex shrink-0 overflow-hidden"
+                        className="flex h-full shrink-0 overflow-hidden"
                       >
-                      <button
-                        type="button"
-                        data-no-drag="true"
+                      <PillButton
                         aria-label="Take break now"
                         onClick={(e) => void handleBreakNow(e)}
                         title="Take break now"
-                        style={{ width: btnPx, height: btnPx }}
-                        className="shrink-0 transition-[transform,background-color,color] duration-150 active:scale-95 rounded-full flex items-center justify-center text-overtime hover:brightness-110 hover:bg-white/14 cursor-pointer"
+                        size={btnPx}
+                        hitRight={BTN_GAP}
+                        className="transition-[transform,background-color,color] group-active:scale-95 text-overtime group-hover:brightness-110 group-hover:bg-white/14"
                       >
                         <Coffee aria-hidden="true" strokeWidth={1.75} style={{ width: iconMdPx, height: iconMdPx }} />
-                      </button>
+                      </PillButton>
                       </motion.div>
                     )}
 
@@ -1194,19 +1220,18 @@ export function PillApp() {
                         exit={{ width: 0, opacity: 0 }}
                         transition={{ width: widthMotion, opacity: { duration: 0.14, ease: EASE_OUT_CUBIC } }}
                         style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
-                        className="flex shrink-0 overflow-hidden"
+                        className="flex h-full shrink-0 overflow-hidden"
                       >
-                      <button
-                        type="button"
-                        data-no-drag="true"
+                      <PillButton
                         aria-label="Skip break"
                         onClick={(e) => void handleSkipBreak(e)}
                         title="Skip break"
-                        style={{ width: btnPx, height: btnPx }}
-                        className="shrink-0 transition-[transform,background-color,color] duration-150 active:scale-95 rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/14 cursor-pointer"
+                        size={btnPx}
+                        hitRight={BTN_GAP}
+                        className="transition-[transform,background-color,color] group-active:scale-95 text-white/85 group-hover:text-white group-hover:bg-white/14"
                       >
                         <SkipForward aria-hidden="true" strokeWidth={1.75} style={{ width: iconMdPx, height: iconMdPx }} />
-                      </button>
+                      </PillButton>
                       </motion.div>
                     )}
                     {isBreakDone && (
@@ -1218,19 +1243,20 @@ export function PillApp() {
                           exit={{ width: 0, opacity: 0 }}
                           transition={{ width: widthMotion, opacity: { duration: 0.14, ease: EASE_OUT_CUBIC } }}
                           style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
-                          className="flex shrink-0 overflow-hidden"
+                          className="flex h-full shrink-0 overflow-hidden"
                         >
-                          <button
-                            type="button"
-                            data-no-drag="true"
+                          <PillButton
                             aria-label={snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Start round ${roundIdx}` : "Start focus"}
                             onClick={(e) => void handleStartFocus(e)}
                             title={snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Start round ${roundIdx}` : "Start focus"}
-                            style={{ width: btnPx, height: btnPx, marginLeft: iconEdgePx }}
-                            className="shrink-0 transition-[transform,background-color,filter] duration-150 active:scale-95 rounded-full bg-focus hover:brightness-110 text-black flex items-center justify-center cursor-pointer"
+                            size={btnPx}
+                            hitLeft={iconEdgePx}
+                            hitRight={BTN_GAP}
+                            style={{ marginLeft: 0 }}
+                            className="transition-[transform,background-color,filter] group-active:scale-95 bg-focus group-hover:brightness-110 text-black"
                           >
                             <Play aria-hidden="true" strokeWidth={1.75} style={{ width: iconSmPx, height: iconSmPx }} className="fill-current translate-x-[0.5px]" />
-                          </button>
+                          </PillButton>
                         </motion.div>
                         <motion.div
                           key="dismiss-break"
@@ -1239,33 +1265,33 @@ export function PillApp() {
                           exit={{ width: 0, opacity: 0 }}
                           transition={{ width: widthMotion, opacity: { duration: 0.14, ease: EASE_OUT_CUBIC } }}
                           style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
-                          className="flex shrink-0 overflow-hidden"
+                          className="flex h-full shrink-0 overflow-hidden"
                         >
-                          <button
-                            type="button"
-                            data-no-drag="true"
+                          <PillButton
                             aria-label="Dismiss to idle"
                             onClick={(e) => void handleDismissBreakComplete(e)}
                             title="Dismiss to idle"
-                            style={{ width: btnPx, height: btnPx }}
-                            className="shrink-0 transition-[transform,background-color,color] duration-150 active:scale-95 rounded-full flex items-center justify-center text-white/55 hover:text-white hover:bg-white/14 cursor-pointer"
+                            size={btnPx}
+                            hitRight={BTN_GAP}
+                            className="transition-[transform,background-color,color] group-active:scale-95 text-white/55 group-hover:text-white group-hover:bg-white/14"
                           >
                             <X aria-hidden="true" strokeWidth={1.85} style={{ width: iconMdPx, height: iconMdPx }} />
-                          </button>
+                          </PillButton>
                         </motion.div>
                       </>
                     )}
                     </AnimatePresence>
 
+                    {/* On top of its neighbours, but only the button itself takes presses */}
                     <span
                       style={{
                         marginLeft: -pencilTuckL,
-                        marginRight: 2 - pencilTuckR,
+                        marginRight: BTN_GAP - pencilTuckR,
                         transition: reducedMotion ? undefined : `margin ${SHELL_MS}ms ${SHELL_EASE_CSS}`,
                       }}
-                      className="flex shrink-0"
+                      className="pointer-events-none relative z-10 flex h-full shrink-0"
                     >
-                      {pencilButton}
+                      {pencilButton(pencilHitL, pencilHitR)}
                     </span>
 
                     <AnimatePresence initial={false}>
@@ -1277,16 +1303,15 @@ export function PillApp() {
                         exit={{ width: 0, opacity: 0 }}
                         transition={{ width: widthMotion, opacity: { duration: 0.14, ease: EASE_OUT_CUBIC } }}
                         style={{ transform: "translate3d(0, 0, 0)", willChange: "opacity" }}
-                        className="flex shrink-0 overflow-hidden"
+                        className="flex h-full shrink-0 overflow-hidden"
                       >
-                      <button
-                        type="button"
-                        data-no-drag="true"
+                      <PillButton
                         aria-label={isPaused ? "Resume" : "Pause"}
                         onClick={(e) => void handleTogglePause(e)}
                         title={isPaused ? "Resume" : "Pause"}
-                        style={{ width: btnPx, height: btnPx }}
-                        className="relative shrink-0 transition-[transform,background-color,color] duration-150 active:scale-95 rounded-full flex items-center justify-center text-white/90 hover:text-white hover:bg-white/14 cursor-pointer"
+                        size={btnPx}
+                        hitRight={BTN_GAP}
+                        className="transition-[transform,background-color,color] group-active:scale-95 text-white/90 group-hover:text-white group-hover:bg-white/14"
                       >
                         <Play
                           aria-hidden="true"
@@ -1314,7 +1339,7 @@ export function PillApp() {
                           }}
                           className="absolute fill-current"
                         />
-                      </button>
+                      </PillButton>
                       </motion.div>
                     )}
                     </AnimatePresence>

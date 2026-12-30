@@ -42,6 +42,7 @@ src/
   windows/{pill,popover,dashboard}/       Each window's app; main.tsx mounts it
   windows/dashboard/recap/                The week played as a sunrise (see Week recap)
   windows/pill/PillBot.tsx                The pill's animated bot (bot-avatars), its moods and tuning
+  windows/pill/PillButton.tsx             The pill's round buttons, with click areas as tall as the pill
   windows/pill/useBotMood.ts              Which mood the bot is in, and its one-off reactions
   windows/pill/useSessionFinish.ts        The summary shown on the pill when a focus session ends
   windows/pill/useThoughtCapture.ts       The pill's one-line box for a stray thought
@@ -169,7 +170,8 @@ After a focus session of 5 minutes or more, the popover asks "How did that feel?
 The pill turns into a one-line box that saves to Backlog, without opening the popover or touching the timer. It opens from the pencil shown on hover, "Save a thought" in the right-click menu, or `Ctrl+Alt+N`.
 
 - **Keyboard focus.** The pill window is `WS_EX_NOACTIVATE` and never takes focus otherwise. All three ways go through `open_capture_impl`, which focuses the pill and then sends `locus:capture-open`; the page never opens the box by itself. `close_capture` hands focus back to the window in `PREVIOUS_FOREGROUND`, but only if the pill still has it. That window is remembered when the cursor reaches the pill, because a click may already put the pill in front.
-- **Keys.** Enter saves and closes, Shift+Enter saves and stays open, Esc or the shortcut closes. Clicking another window closes it too. Closing always keeps the unfinished text for next time.
+- **Keys.** Enter saves and closes, Shift+Enter saves and stays open, Esc or the shortcut closes. Clicking another window closes it too. Closing always keeps the unfinished text for next time. Tab does nothing, and the hidden buttons are `inert`: they once took Tab, and Enter then paused the session.
+- **A failed save** keeps the text and shows "Not saved" where the clock was, until the text changes or a save works.
 - **Layout.** Like the finish, it takes over the `active` layer and holds the pill open (`takenOver` in `PillApp.tsx`). The clock stays, dimmed. A session finish that is still running waits until the box closes.
 - **Shortcut hint.** "Ctrl+Alt+N works too" follows the first three saves, and never shows again once the shortcut has been used (`locus:capture-hint` in localStorage).
 - **Plain text only.** Dates in the text are deliberately not parsed.
@@ -260,6 +262,7 @@ Loco, the bot, coming up like the sun against a night sky. `scripts/app-icons.mj
   - pill: 340×84 (`TOP_MARGIN_LOGICAL = 0`, `PILL_TOP_GUTTER_LOGICAL = 14`, so the collapsed notch sits flush at the top bezel while the expanded pill sits cleanly below)
   - popover: 448×592 on a screen with at least 1032 logical px of usable height (the 27" 1080p monitor it was designed on). On shorter screens `position_popover_window` shrinks the window and zooms the webview by the same factor (`popover_zoom_for`, floor 0.6, never above 1), so the popover keeps the same share of the screen and the page still lays out at 448×592 CSS px. A taller dragged panel adds its extra height to the window (`popover_layout` in `overlay.rs` works out the tallest that fits below the pill). While dragging, the window opens to that tallest size so the panel can follow the pointer, then shrinks back on release. The user's own scale multiplies the screen zoom (`popover_zoom_range`, floor 0.6). The window is always wide enough for the largest scale and clipped to the panel's width with a window region (`clip_window_sides`), because moving its left edge makes the panel flash sideways. A window with a region gets the classic title bar painted on it when it opens, so `suppress_popover_title_bar` swallows those messages. So `innerWidth` is not the visible width: menus and tooltips get their limits from `CollisionBoundaryContext`. During a corner drag the page scales the panel with the CSS `scale` property, and on release `set_popover_scale` moves it into the webview zoom; `usePopoverScale` tracks `devicePixelRatio` so the handover isn't visible. The page keeps the top gutter the same size on screen at any user scale.
 - **Pill input.** Rust hit-tests the cursor for the pill (`pill_cursor_hit_state` in `overlay.rs`) using `hit_width_logical`, `pill_scale`, `notch_scale`, and notch collapsed/expanded state. When the pill's visible width changes, the frontend must call `api.setPillHitWidth`.
+- **Pill buttons.** Use `PillButton`. A press that misses a button opens the popover, so click areas fill the pill's height and meet without gaps or overlaps, even where the circles overlap. Round dots are sized in whole device pixels, or they come out uneven.
 - **Window chrome.** `commands/windows.rs` sets the dashboard background to `Color(18, 18, 21)` so it doesn't flash white on open, and explicitly attaches `SMALL_ICON`.
 
 ## Git
