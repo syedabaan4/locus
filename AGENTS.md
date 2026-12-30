@@ -31,11 +31,11 @@ The production build prints a size warning for the dashboard chunk, which is abo
 
 ```
 pill.html, popover.html, dashboard.html   Vite entry points, one per window
-.github/workflows/{ci,release}.yml        GitHub Actions CI; tagged releases build the NSIS installer and Android APK
+.github/workflows/{ci,release,pages}.yml  GitHub Actions CI; tagged releases build the NSIS installer and Android APK; pages.yml puts the website live
 scripts/demo/                             README demo recorder (dev only): film.mjs is the story, stage.* and world.js the set, record.mjs films it
 scripts/app-icons.mjs                     Draws both apps' icon files (see App icon)
 scripts/bot-icons.mjs                     Draws the bot pictures for the phone's notifications
-site/                                     Website with the playable app, not hosted yet (see Website)
+site/                                     Website with the playable app (see Website)
 mobile/                                   Expo Android app (own AGENTS.md: UI stack, dev loop, Windows build)
 src/
   assets/app-icon.png                     Small version of the icon: dashboard, favicon, tray, taskbar
@@ -251,7 +251,7 @@ The pill shows a bot from [`bot-avatars`](https://libraries.dev/bots) (MIT, no d
 
 ## Website
 
-`site/` runs the real pill, panel and dashboard pages in iframes on the preview's fake backend, under the README demo's sky. It is static and uses relative paths, so it can be hosted in any folder.
+`site/` runs the real pill, panel and dashboard pages in iframes on the preview's fake backend, under the README demo's sky. It is static and uses relative paths, so it can be hosted in any folder. Every push to `main` builds it and deploys it to GitHub Pages at `https://syedabaan4.github.io/locus/` (`pages.yml`).
 
 - **Run and build.** `node node_modules/vite/bin/vite.js --config site/vite.config.ts` serves it on port 1421. Add `build` after `vite.js` to write `site/dist`. Judge speed only on the build: the dev server sends hundreds of small files.
 - **Charts.** The site swaps recharts for `site/app/charts.jsx`, a small copy of the parts the dashboard uses, because mounting recharts froze the page. A new recharts import in the dashboard has to be added there or the site's build fails, and a new prop on an existing chart is ignored without a word. The desktop app keeps recharts.
