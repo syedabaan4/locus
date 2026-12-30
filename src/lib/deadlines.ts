@@ -91,17 +91,18 @@ export function getTaskDeadlineUrgency(task: TaskItem, nowSec = Math.floor(Date.
   return "upcoming";
 }
 
-export function getOverallDeadlineUrgency(
+/** The task whose deadline comes first, if that is close or already past. */
+export function getPressingDeadline(
   tasks: TaskItem[],
   nowSec = Math.floor(Date.now() / 1000),
-): "none" | "approaching" | "overdue" {
-  let result: "none" | "approaching" | "overdue" = "none";
+): { title: string; dueAtUtc: number; urgency: "approaching" | "overdue" } | null {
+  let first: ReturnType<typeof getPressingDeadline> = null;
   for (const t of tasks) {
-    const u = getTaskDeadlineUrgency(t, nowSec);
-    if (u === "overdue") return "overdue";
-    if (u === "approaching") result = "approaching";
+    const urgency = getTaskDeadlineUrgency(t, nowSec);
+    if (t.dueAtUtc == null || (urgency !== "approaching" && urgency !== "overdue")) continue;
+    if (!first || t.dueAtUtc < first.dueAtUtc) first = { title: t.title, dueAtUtc: t.dueAtUtc, urgency };
   }
-  return result;
+  return first;
 }
 
 export function formatDeadlineLabel(dueAtUtc: number, nowSec = Math.floor(Date.now() / 1000)): string {

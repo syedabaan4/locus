@@ -43,6 +43,7 @@ src/
   windows/dashboard/recap/                The week played as a sunrise (see Week recap)
   windows/pill/PillBot.tsx                The pill's animated bot (bot-avatars), its moods and tuning
   windows/pill/PillButton.tsx             The pill's round buttons, with click areas as tall as the pill
+  windows/pill/pillIcons.tsx              Solid icons that match Lucide's filled play and pause
   windows/pill/useBotMood.ts              Which mood the bot is in, and its one-off reactions
   windows/pill/useSessionFinish.ts        The summary shown on the pill when a focus session ends
   windows/pill/useThoughtCapture.ts       The pill's one-line box for a stray thought
@@ -182,6 +183,7 @@ The pill turns into a one-line box that saves to Backlog, without opening the po
 
 Focus pauses as Away after the idle threshold, or on unlock or wake after 2 minutes or more. The popover, and the phone for a session here, then ask one thing: "Leave it out" (`resume`) or "Count it" (`count_offline`). Both carry on with the session. Stopping and discarding are the normal buttons afterwards, so don't add them back to the prompt.
 
+- **On the pill.** Away never stays a notch: the pill opens by itself and stays open (`heldOpen` in `PillApp.tsx`) until it is answered.
 - **The time shown** is `away_total_sec`, worked out live, and is exactly what "Count it" adds. The phone counts on from the number it was sent.
 - **Counting** more than the round had left makes the rest overtime (`count_as_focus`), and the next `tick` ends the round.
 - **Leaving out** idle time takes it from overtime first. Someone who left before the round was over gets the rest of the round back.
@@ -262,7 +264,8 @@ Loco, the bot, coming up like the sun against a night sky. `scripts/app-icons.mj
   - pill: 340×84 (`TOP_MARGIN_LOGICAL = 0`, `PILL_TOP_GUTTER_LOGICAL = 14`, so the collapsed notch sits flush at the top bezel while the expanded pill sits cleanly below)
   - popover: 448×592 on a screen with at least 1032 logical px of usable height (the 27" 1080p monitor it was designed on). On shorter screens `position_popover_window` shrinks the window and zooms the webview by the same factor (`popover_zoom_for`, floor 0.6, never above 1), so the popover keeps the same share of the screen and the page still lays out at 448×592 CSS px. A taller dragged panel adds its extra height to the window (`popover_layout` in `overlay.rs` works out the tallest that fits below the pill). While dragging, the window opens to that tallest size so the panel can follow the pointer, then shrinks back on release. The user's own scale multiplies the screen zoom (`popover_zoom_range`, floor 0.6). The window is always wide enough for the largest scale and clipped to the panel's width with a window region (`clip_window_sides`), because moving its left edge makes the panel flash sideways. A window with a region gets the classic title bar painted on it when it opens, so `suppress_popover_title_bar` swallows those messages. So `innerWidth` is not the visible width: menus and tooltips get their limits from `CollisionBoundaryContext`. During a corner drag the page scales the panel with the CSS `scale` property, and on release `set_popover_scale` moves it into the webview zoom; `usePopoverScale` tracks `devicePixelRatio` so the handover isn't visible. The page keeps the top gutter the same size on screen at any user scale.
 - **Pill input.** Rust hit-tests the cursor for the pill (`pill_cursor_hit_state` in `overlay.rs`) using `hit_width_logical`, `pill_scale`, `notch_scale`, and notch collapsed/expanded state. When the pill's visible width changes, the frontend must call `api.setPillHitWidth`.
-- **Pill buttons.** Use `PillButton`. A press that misses a button opens the popover, so click areas fill the pill's height and meet without gaps or overlaps, even where the circles overlap. Round dots are sized in whole device pixels, or they come out uneven.
+- **Deadline dot.** One dot sits on the pill's lower-right curve in every shape, placed by `applyDom` from the corner radius. Hovering the pill names the task in the tooltip.
+- **Pill buttons.** Use `PillButton`, with solid icons in the same white. A start button is always `bg-primary`. A press that misses a button opens the popover, so click areas fill the pill's height and meet without gaps or overlaps, even where the circles overlap. Round dots are sized in whole device pixels, or they come out uneven.
 - **Window chrome.** `commands/windows.rs` sets the dashboard background to `Color(18, 18, 21)` so it doesn't flash white on open, and explicitly attaches `SMALL_ICON`.
 
 ## Git

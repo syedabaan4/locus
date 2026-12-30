@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Coffee, Pause, Pencil, Play, SkipForward, X } from "lucide-react";
+import { ChevronDown, Pause, Play } from "lucide-react";
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/react";
 import {
   api,
@@ -10,7 +10,7 @@ import {
   onTasksChanged,
 } from "@/lib/api";
 import { playChime } from "@/lib/audio";
-import { getOverallDeadlineUrgency } from "@/lib/deadlines";
+import { formatDeadlineLabel, getPressingDeadline } from "@/lib/deadlines";
 import { formatClockFlat } from "@/lib/format";
 import type { AppSettings, Preset, TaskItem, TimerPhase } from "@/lib/types";
 import { useTimerStore } from "@/stores/useTimerStore";
@@ -30,6 +30,7 @@ import {
   snapSpring,
   stepSpring,
 } from "./pillMotion";
+import { CrossSolid, CupSolid, PencilSolid, SkipSolid } from "./pillIcons";
 import { useBotMood } from "./useBotMood";
 import { finishSummary, useSessionFinish } from "./useSessionFinish";
 import { useThoughtCapture } from "./useThoughtCapture";
@@ -140,6 +141,8 @@ export function PillApp() {
   const isAway = phase === "awayPrompt";
   const isFocus = phase === "runningFocus";
   const isExpanded = isHovered || popoverOpen || takenOver;
+  // Away asks for an answer, so it doesn't stay a notch
+  const heldOpen = takenOver || isAway;
   // A finish, or a thought being typed or just saved, takes the buttons' place
   const showControls = isExpanded && !takenOver;
   const saveFailed = capturing && capture.failed;
@@ -158,6 +161,7 @@ export function PillApp() {
   const notchScale = Math.min(2.0, Math.max(0.7, settings?.notchScale ?? 1));
   const idleStyle = settings?.idlePillStyle ?? "notch";
   const notchWhileActive = idleStyle === "notch" && (settings?.notchWhileActive ?? false);
+  const isActiveNotch = notchWhileActive && !isExpanded && !heldOpen;
   // Keep button and icon sizes even integers so icons sit on exact integer margins inside
   // circular buttons and buttons sit on exact margins inside the even-height pill bar.
   const btnPx = Math.round((18 * pillScale) / 2) * 2;
@@ -226,7 +230,8 @@ export function PillApp() {
   })();
   const showDots = finishLayout ? finishLayout.dots : showPomodoroDots && isExpanded;
 
-  // Target pill geometry synced cleanly with Rust cursor hit-testing
+  // Target pill geometry synced cleanly with Rust cursor hit-testing. Expanded widths leave about
+  // the same space before the clock as the resting pill does.
   // All floating pill bars share a uniform 28px height so icons/text never shift vertically on hover
   const { width: targetWidth, height: targetHeight } = (() => {
     if (finishLayout) return { width: finishLayout.width, height: sc(28, 28).height };
@@ -236,33 +241,33 @@ export function PillApp() {
       if (isHovered) return sc(128, 28);
       return idleStyle === "notch" ? scNotch(40, 7) : sc(26, 26);
     }
-    if (notchWhileActive && !isExpanded) {
+    if (isActiveNotch) {
       return scNotch(40, 7);
     }
     if (isOvertime) {
-      return isExpanded ? sc(220, 28) : sc(108, 28);
+      return isExpanded ? sc(186, 28) : sc(108, 28);
     }
     if (isBreak) {
-      return isExpanded ? sc(208, 28) : sc(100, 28);
+      return isExpanded ? sc(178, 28) : sc(100, 28);
     }
     if (isBreakDone) {
-      return isExpanded ? sc(showPomodoroDots ? 228 : 200, 28) : sc(104, 28);
+      return isExpanded ? sc(showPomodoroDots ? 220 : 186, 28) : sc(104, 28);
     }
     if (isAway) {
-      return isExpanded ? sc(186, 28) : sc(96, 28);
+      return isExpanded ? sc(142, 28) : sc(96, 28);
     }
     if (isPaused) {
-      return isExpanded ? sc(showPomodoroDots ? 222 : 196, 28) : sc(100, 28);
+      return isExpanded ? sc(showPomodoroDots ? 194 : 160, 28) : sc(100, 28);
     }
     // runningFocus
-    return isExpanded ? sc(showPomodoroDots ? 222 : 196, 28) : sc(100, 28);
+    return isExpanded ? sc(showPomodoroDots ? 194 : 160, 28) : sc(100, 28);
   })();
 
   const targetRadius = targetHeight / 2;
 
   useEffect(() => {
-    void api.setPillHitWidth(targetWidth, takenOver);
-  }, [targetWidth, takenOver]);
+    void api.setPillHitWidth(targetWidth, heldOpen);
+  }, [targetWidth, heldOpen]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || dragRef.current.active) return;
@@ -357,12 +362,12 @@ export function PillApp() {
       if (popoverOpen || isHovered) return "dormant-bar";
       return idleStyle === "notch" ? "notch" : "dormant-orb";
     }
-    if (notchWhileActive && !isExpanded) return "notch";
+    if (isActiveNotch) return "notch";
     return "active";
   })();
 
   const notchProgress = (() => {
-    if (isOvertime || isAway || isBreakDone) return 1;
+    if (isOvertime || isBreakDone) return 1;
     if (snapshot?.mode === "free" && (isFocus || isPaused)) return 1;
     const planned = snapshot?.plannedSec;
     if (!planned || planned <= 0) return 0.12;
@@ -370,7 +375,7 @@ export function PillApp() {
   })();
 
   const notchFillClass = (() => {
-    if (isOvertime || isAway) return "bg-overtime";
+    if (isOvertime) return "bg-overtime";
     if (isBreakDone) return "bg-break break-done-breathe";
     if (isBreak) return "bg-break";
     if (isPaused) return "bg-white/45";
@@ -468,22 +473,15 @@ export function PillApp() {
   // Keep bar width even to match notchWidth (40 * 0.05k is always even) so left/right margins are exact integers
   const notchBarWidth = Math.round((24 * notchScale) / 2) * 2;
   const notchBarHeight = Math.max(1.5, +(2 * notchScale).toFixed(1));
-  const deadlineUrgency =
-    (settings?.pillDeadlineIndicator ?? true) ? getOverallDeadlineUrgency(tasks, nowSec) : "none";
-  const deadlineDotClass =
-    deadlineUrgency === "overdue"
-      ? "bg-distract"
-      : deadlineUrgency === "approaching"
-        ? "bg-overtime"
-        : null;
-  const deadlineFillClass =
-    deadlineUrgency === "overdue"
-      ? "fill-distract"
-      : deadlineUrgency === "approaching"
-        ? "fill-overtime"
-        : null;
-  const notchDeadlineSvgPx = Math.max(6, Math.round(7 * notchScale));
-  const pillDeadlineDotPx = Math.max(4, Math.round(4.5 * pillScale));
+  const deadline = (settings?.pillDeadlineIndicator ?? true) ? getPressingDeadline(tasks, nowSec) : null;
+  const hasDeadline = deadline !== null;
+  const targetDeadlineDotPx = Math.max(6, Math.round(7 * (isNotchCollapsed ? notchScale : pillScale)));
+  const pillTitle = [
+    deadline && `${deadline.title}: ${formatDeadlineLabel(deadline.dueAtUtc, nowSec).replace(/^./, (c) => c.toLowerCase())}`,
+    `${popoverOpen ? "Close" : "Open"} Locus (Ctrl+Alt+L)`,
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const pillBarH = sc(28, 28).height;
   const dormantHoverW = sc(128, 28).width;
@@ -512,9 +510,9 @@ export function PillApp() {
   const activeClockRightInset = showControls
     ? activeControlsRightInset + activeControlsWidth + dividerGap
     : activePadX;
-  const targetActiveLayoutW = viewKey === "active" ? targetWidth : sc(222, 28).width;
-  // Clock right edge relative to pill center: stays almost stationary on focus expand (+41 -> +42)
-  // and glides cleanly on phase switches without fighting shell width expansion.
+  const targetActiveLayoutW = viewKey === "active" ? targetWidth : sc(194, 28).width;
+  // Clock right edge relative to pill center, so it glides on hover and phase switches without
+  // fighting the shell's own width change.
   const targetClockRightX = targetActiveLayoutW / 2 - activeClockRightInset;
 
   const pillY = isDragging ? 12.5 : isNotchCollapsed ? 0 : 14;
@@ -530,6 +528,7 @@ export function PillApp() {
   const dormantInnerRef = useRef<HTMLDivElement | null>(null);
   const activeInnerRef = useRef<HTMLDivElement | null>(null);
   const activeClockRef = useRef<HTMLDivElement | null>(null);
+  const deadlineDotRef = useRef<SVGSVGElement | null>(null);
 
   const springsRef = useRef({
     w: createSpring(targetWidth),
@@ -540,6 +539,7 @@ export function PillApp() {
     dormantW: createSpring(targetDormantW),
     activeW: createSpring(targetActiveLayoutW),
     clockRightX: createSpring(targetClockRightX),
+    dot: createSpring(targetDeadlineDotPx),
   });
   const rafRef = useRef<number>(0);
   const lastFrameRef = useRef<number>(0);
@@ -570,6 +570,13 @@ export function PillApp() {
       const rt = Math.max(0, s.rTop.value);
       const rb = Math.max(0, s.rBot.value);
       shellSurface.style.borderRadius = `${rt}px ${rt}px ${rb}px ${rb}px`;
+    }
+    const deadlineDot = deadlineDotRef.current;
+    if (deadlineDot) {
+      // Centred on the lower-right curve, and half a pixel further out so more of it shows
+      const inset = snapPx(s.rBot.value * (1 - Math.SQRT1_2) - s.dot.value / 2 - 0.5);
+      deadlineDot.style.width = deadlineDot.style.height = `${s.dot.value}px`;
+      deadlineDot.style.right = deadlineDot.style.bottom = `${inset}px`;
     }
     const dormantInner = dormantInnerRef.current;
     if (dormantInner) {
@@ -607,6 +614,7 @@ export function PillApp() {
       if (stepSpring(s.dormantW, dt, omega)) moving = true;
       if (stepSpring(s.activeW, dt, omega)) moving = true;
       if (stepSpring(s.clockRightX, dt, omega)) moving = true;
+      if (stepSpring(s.dot, dt, omega)) moving = true;
       applyDom();
       if (moving) {
         rafRef.current = requestAnimationFrame(tick);
@@ -642,6 +650,7 @@ export function PillApp() {
       snapSpring(s.dormantW, targetDormantW);
       snapSpring(s.activeW, targetActiveLayoutW);
       snapSpring(s.clockRightX, targetClockRightX);
+      snapSpring(s.dot, targetDeadlineDotPx);
       applyDom();
       return;
     }
@@ -651,6 +660,7 @@ export function PillApp() {
     s.y.target = pillY;
     s.rTop.target = targetRTop;
     s.rBot.target = targetRBot;
+    s.dot.target = targetDeadlineDotPx;
 
     if (viewKey === "dormant-bar") {
       if (prevView !== "dormant-bar") {
@@ -684,14 +694,11 @@ export function PillApp() {
     targetDormantW,
     targetActiveLayoutW,
     targetClockRightX,
+    targetDeadlineDotPx,
+    hasDeadline,
     applyDom,
     ensureLoop,
   ]);
-
-  const breakDoneLabel =
-    isExpanded && snapshot?.mode === "pomodoro" && roundIdx > 1
-      ? `Round ${roundIdx}`
-      : "Ready";
 
   const pencilButton = (hitLeft: number, hitRight: number) => (
     <PillButton
@@ -702,9 +709,9 @@ export function PillApp() {
       hitLeft={hitLeft}
       hitRight={hitRight}
       style={{ pointerEvents: "auto" }}
-      className="transition-[transform,background-color,color] group-active:scale-95 text-white/85 group-hover:text-white group-hover:bg-white/14"
+      className="transition-[transform,background-color,color] group-active:scale-95 text-white/90 group-hover:text-white group-hover:bg-white/14"
     >
-      <Pencil aria-hidden="true" strokeWidth={1.75} style={{ width: iconSmPx, height: iconSmPx }} />
+      <PencilSolid style={{ width: iconSmPx, height: iconSmPx }} />
     </PillButton>
   );
   // The tucked pencil can overlap its neighbours. The click areas then meet halfway.
@@ -748,7 +755,7 @@ export function PillApp() {
           onPointerMove={handlePointerMove}
           onPointerUp={(e) => void finishPointer(e, false)}
           onPointerCancel={(e) => void finishPointer(e, true)}
-          title={capturing ? undefined : isDormant ? "Open Locus (Ctrl+Alt+L)" : "Toggle Locus panel (Ctrl+Alt+L)"}
+          title={capturing ? undefined : pillTitle}
           className={`relative size-full pill-island overflow-hidden select-none ${
             isDragging ? "cursor-grabbing" : "cursor-pointer"
           }`}
@@ -796,18 +803,6 @@ export function PillApp() {
               className="absolute inset-0 flex items-center justify-center"
             >
               <IdleBot size="orb" scale={pillScale} />
-              {deadlineDotClass && (
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: pillDeadlineDotPx,
-                    height: pillDeadlineDotPx,
-                    top: Math.round(3.5 * pillScale),
-                    right: Math.round(3.5 * pillScale),
-                  }}
-                  className={`absolute rounded-full ring-[1.5px] ring-black/80 ${deadlineDotClass}`}
-                />
-              )}
             </motion.div>
           )}
 
@@ -834,16 +829,7 @@ export function PillApp() {
                 className="flex items-center justify-between gap-1.5"
               >
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <div className="relative flex items-center justify-center shrink-0">
-                    <IdleBot size="compact" scale={pillScale} />
-                    {deadlineDotClass && (
-                      <span
-                        aria-hidden="true"
-                        style={{ width: pillDeadlineDotPx, height: pillDeadlineDotPx }}
-                        className={`absolute -top-[1px] -right-[1px] rounded-full ring-[1.5px] ring-black/80 ${deadlineDotClass}`}
-                      />
-                    )}
-                  </div>
+                  <IdleBot size="compact" scale={pillScale} />
                   <span
                     style={{ fontSize: clockFontPx, lineHeight: `${clockLineHeightPx}px` }}
                     className="inline-flex shrink-0 items-center whitespace-nowrap"
@@ -938,13 +924,6 @@ export function PillApp() {
                     className="relative flex items-center justify-center shrink-0"
                   >
                     <ActiveBot {...bot} watch={capturing ? Math.min(1, capture.text.length / 32) : null} distracted={isDistracted} box={glyphSlotPx} scale={pillScale} />
-                    {deadlineDotClass && (
-                      <span
-                        aria-hidden="true"
-                        style={{ width: pillDeadlineDotPx, height: pillDeadlineDotPx }}
-                        className={`absolute -top-[1px] -right-[1px] rounded-full ring-[1.5px] ring-black/80 ${deadlineDotClass}`}
-                      />
-                    )}
                   </div>
 
                   {/* Round dots: stay mounted in pomodoro mode and fade, so phase changes never cut them */}
@@ -1132,7 +1111,7 @@ export function PillApp() {
                         </motion.span>
                       ) : isBreakDone ? (
                         <motion.span
-                          key={`break-done-${breakDoneLabel}`}
+                          key="break-done"
                           initial={swapMotion.initial}
                           animate={swapMotion.animate}
                           exit={swapMotion.exit}
@@ -1145,7 +1124,7 @@ export function PillApp() {
                             isExpanded ? "" : "break-done-breathe"
                           }`}
                         >
-                          {breakDoneLabel}
+                          Ready
                         </motion.span>
                       ) : (
                         <motion.span
@@ -1205,9 +1184,9 @@ export function PillApp() {
                         title="Take break now"
                         size={btnPx}
                         hitRight={BTN_GAP}
-                        className="transition-[transform,background-color,color] group-active:scale-95 text-overtime group-hover:brightness-110 group-hover:bg-white/14"
+                        className="transition-[transform,background-color,color] group-active:scale-95 text-white/90 group-hover:text-white group-hover:bg-white/14"
                       >
-                        <Coffee aria-hidden="true" strokeWidth={1.75} style={{ width: iconMdPx, height: iconMdPx }} />
+                        <CupSolid style={{ width: iconMdPx, height: iconMdPx }} />
                       </PillButton>
                       </motion.div>
                     )}
@@ -1228,9 +1207,9 @@ export function PillApp() {
                         title="Skip break"
                         size={btnPx}
                         hitRight={BTN_GAP}
-                        className="transition-[transform,background-color,color] group-active:scale-95 text-white/85 group-hover:text-white group-hover:bg-white/14"
+                        className="transition-[transform,background-color,color] group-active:scale-95 text-white/90 group-hover:text-white group-hover:bg-white/14"
                       >
-                        <SkipForward aria-hidden="true" strokeWidth={1.75} style={{ width: iconMdPx, height: iconMdPx }} />
+                        <SkipSolid style={{ width: iconMdPx, height: iconMdPx }} />
                       </PillButton>
                       </motion.div>
                     )}
@@ -1253,7 +1232,7 @@ export function PillApp() {
                             hitLeft={iconEdgePx}
                             hitRight={BTN_GAP}
                             style={{ marginLeft: 0 }}
-                            className="transition-[transform,background-color,filter] group-active:scale-95 bg-focus group-hover:brightness-110 text-black"
+                            className="transition-[transform,background-color] group-active:scale-95 bg-primary group-hover:bg-primary/85 text-primary-foreground"
                           >
                             <Play aria-hidden="true" strokeWidth={1.75} style={{ width: iconSmPx, height: iconSmPx }} className="fill-current translate-x-[0.5px]" />
                           </PillButton>
@@ -1268,14 +1247,14 @@ export function PillApp() {
                           className="flex h-full shrink-0 overflow-hidden"
                         >
                           <PillButton
-                            aria-label="Dismiss to idle"
+                            aria-label="Dismiss"
                             onClick={(e) => void handleDismissBreakComplete(e)}
-                            title="Dismiss to idle"
+                            title="Dismiss"
                             size={btnPx}
                             hitRight={BTN_GAP}
-                            className="transition-[transform,background-color,color] group-active:scale-95 text-white/55 group-hover:text-white group-hover:bg-white/14"
+                            className="transition-[transform,background-color,color] group-active:scale-95 text-white/90 group-hover:text-white group-hover:bg-white/14"
                           >
-                            <X aria-hidden="true" strokeWidth={1.85} style={{ width: iconMdPx, height: iconMdPx }} />
+                            <CrossSolid style={{ width: iconMdPx, height: iconMdPx }} />
                           </PillButton>
                         </motion.div>
                       </>
@@ -1367,27 +1346,11 @@ export function PillApp() {
         </AnimatePresence>
       </div>
 
-      {/* Protruding sticky deadline dot attached to the lower-right curve of the collapsed notch */}
-      {deadlineFillClass && (
-        <svg
-          aria-hidden="true"
-          width={notchDeadlineSvgPx}
-          height={notchDeadlineSvgPx}
-          viewBox="0 0 12 12"
-          style={{
-            right: -Math.round(notchDeadlineSvgPx * 0.3),
-            bottom: -Math.round(notchDeadlineSvgPx * 0.25),
-            opacity: isNotchCollapsed ? 1 : 0,
-            transform: isNotchCollapsed ? "scale3d(1, 1, 1)" : "scale3d(0.6, 0.6, 1)",
-            willChange: "transform, opacity",
-            transition: isNotchCollapsed
-              ? `opacity 150ms ${FADE_EASE_CSS} ${reducedMotion ? 0 : 110}ms, transform 180ms ${FADE_EASE_CSS} ${reducedMotion ? 0 : 110}ms`
-              : `opacity 70ms ${FADE_EASE_CSS}, transform 70ms ${FADE_EASE_CSS}`,
-          }}
-          className="pointer-events-none absolute block"
-        >
-          <circle cx="6" cy="6" r="5.6" fill="oklch(0.13 0.004 275)" />
-          <circle cx="6" cy="6" r="3.6" className={deadlineFillClass} />
+      {/* Deadline dot on the lower-right curve, in every shape; applyDom sizes and places it */}
+      {deadline && (
+        <svg ref={deadlineDotRef} aria-hidden="true" viewBox="0 0 12 12" className="pointer-events-none absolute block">
+          <circle cx="6" cy="6" r="5.6" className="fill-[var(--hud-surface)]" />
+          <circle cx="6" cy="6" r="3.6" className={deadline.urgency === "overdue" ? "fill-distract" : "fill-overtime"} />
         </svg>
       )}
       </div>
