@@ -65,6 +65,10 @@ let tasks: TaskItem[] = empty
       { id: "t3", title: "Draft Q1 roadmap narrative", notes: null, tag: null, trackedSec: 0, status: "today", sortOrder: 2, createdAtUtc: now, completedAtUtc: null, dueAtUtc: null, reminderMode: "none", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [] },
       { id: "t4", title: "Benchmark SQLite WAL settings", notes: null, tag: "Perf", trackedSec: 0, status: "backlog", sortOrder: 3, createdAtUtc: now, completedAtUtc: null, dueAtUtc: now + 86400, reminderMode: "spaced", reminderCount: 2, reminderSpacingSec: 3600, remindAtDue: true, reminderOffsetsSec: [7200, 3600, 0] },
       { id: "t5", title: "Refactor timer engine state machine", notes: null, tag: "Eng", trackedSec: 6120, status: "done", sortOrder: 4, createdAtUtc: now, completedAtUtc: now, dueAtUtc: null, reminderMode: "none", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [] },
+      { id: "t6", title: "Pay the electricity bill", notes: null, tag: null, trackedSec: 0, status: "done", sortOrder: 5, createdAtUtc: now, completedAtUtc: now - 86400, dueAtUtc: null, reminderMode: "none", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [] },
+      { id: "t7", title: "Fix the tray icon on light themes", notes: null, tag: null, trackedSec: 2100, status: "done", sortOrder: 6, createdAtUtc: now, completedAtUtc: now - 86400, dueAtUtc: null, reminderMode: "none", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [] },
+      { id: "t8", title: "Read chapter 4 for the study group", notes: null, tag: null, trackedSec: 2880, status: "done", sortOrder: 7, createdAtUtc: now, completedAtUtc: now - 3 * 86400, dueAtUtc: null, reminderMode: "none", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [] },
+      { id: "t9", title: "Plan the winter workshop", notes: null, tag: null, trackedSec: 1200, status: "done", sortOrder: 8, createdAtUtc: now, completedAtUtc: now - 12 * 86400, dueAtUtc: null, reminderMode: "none", reminderCount: 0, reminderSpacingSec: 1800, remindAtDue: true, reminderOffsetsSec: [] },
     ];
 
 let settings: AppSettings = {
@@ -722,7 +726,15 @@ mockIPC(
         return t;
       }
       case "edit_task":
-        tasks = tasks.map((t) => (t.id === a.id ? { ...t, ...(a as Partial<TaskItem>) } : t));
+        tasks = tasks.map((t) => {
+          if (t.id !== a.id) return t;
+          const next = { ...t, ...(a as Partial<TaskItem>) };
+          return { ...next, completedAtUtc: next.status === "done" ? (t.completedAtUtc ?? Math.floor(Date.now() / 1000)) : null };
+        });
+        if (a.id === snapshot.activeTaskId) {
+          snapshot = { ...snapshot, activeTaskTitle: tasks.find((t) => t.id === a.id)?.title ?? null };
+          push();
+        }
         void emit("locus:tasks-changed", null);
         return tasks.find((t) => t.id === a.id);
       case "set_task_deadline": {

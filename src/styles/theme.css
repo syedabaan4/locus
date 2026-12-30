@@ -433,6 +433,31 @@
 }
 
 
+/* Dragging a task to a new place (useRowDrag.ts). */
+.task-list[data-sorting] > li {
+  cursor: grabbing;
+  background: transparent;
+  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.task-list[data-sorting] > li > * {
+  pointer-events: none;
+}
+.task-list > li[data-dragging] {
+  position: relative;
+  z-index: 1;
+  border-color: var(--border);
+  background: var(--popover);
+  box-shadow: 0 6px 16px color-mix(in oklch, black 45%, transparent);
+}
+.task-list > li[data-dragging="move"] {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-list[data-sorting] > li {
+    transition: none;
+  }
+}
+
 @media (hover: none), (pointer: coarse) {
   .touch-reveal {
     opacity: 1 !important;

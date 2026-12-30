@@ -139,6 +139,37 @@ export function formatDeadlineLabel(dueAtUtc: number, nowSec = Math.floor(Date.n
   return `Due ${md} ${hhmm}`;
 }
 
+/** The deadline picked for a task that is still being typed, such as "Tomorrow 09:00". */
+export function formatDraftDeadline(dueAtUtc: number, nowSec = Math.floor(Date.now() / 1000)): string {
+  const label = formatDeadlineLabel(dueAtUtc, nowSec).replace(/^Due /, "");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+/** Finished tasks grouped by day, latest first. Days are named for the past week; the rest is "Earlier". */
+export function groupDoneByDay(tasks: TaskItem[], nowSec = Math.floor(Date.now() / 1000)): Array<{ label: string; tasks: TaskItem[] }> {
+  const startOfDay = (sec: number) => {
+    const d = new Date(sec * 1000);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  };
+  const today = startOfDay(nowSec);
+  const groups: Array<{ label: string; tasks: TaskItem[] }> = [];
+  for (const t of [...tasks].sort((a, b) => (b.completedAtUtc ?? 0) - (a.completedAtUtc ?? 0))) {
+    const days = t.completedAtUtc == null ? Infinity : Math.round((today - startOfDay(t.completedAtUtc)) / 86_400_000);
+    const label =
+      days <= 0
+        ? "Today"
+        : days === 1
+          ? "Yesterday"
+          : days <= 6
+            ? new Intl.DateTimeFormat(undefined, { weekday: "long" }).format(new Date(t.completedAtUtc! * 1000))
+            : "Earlier";
+    const last = groups[groups.length - 1];
+    if (last?.label === label) last.tasks.push(t);
+    else groups.push({ label, tasks: [t] });
+  }
+  return groups;
+}
+
 export function formatLocalTime(d: Date): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
