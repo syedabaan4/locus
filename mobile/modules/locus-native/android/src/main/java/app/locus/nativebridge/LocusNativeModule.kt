@@ -706,17 +706,30 @@ class LocusNativeModule : Module() {
         putExtra(FocusTimerService.EXTRA_HAS_CHRONO, hasChrono && chronoBase > 0L)
         putExtra(FocusTimerService.EXTRA_CHRONO_BASE, chronoBase)
         putExtra(FocusTimerService.EXTRA_COUNT_DOWN, payload.optBoolean("countDown", true))
-        putExtra(FocusTimerService.EXTRA_SHOW_PAUSE, payload.optBoolean("showPause", false))
-        putExtra(FocusTimerService.EXTRA_SHOW_RESUME, payload.optBoolean("showResume", false))
-        putExtra(FocusTimerService.EXTRA_SHOW_START_BREAK, payload.optBoolean("showStartBreak", false))
-        putExtra(FocusTimerService.EXTRA_SHOW_SKIP_BREAK, payload.optBoolean("showSkipBreak", false))
-        putExtra(FocusTimerService.EXTRA_SHOW_STOP, payload.optBoolean("showStop", false))
         putExtra(FocusTimerService.EXTRA_MONITOR_USAGE, monitorUsage)
         putExtra(FocusTimerService.EXTRA_MOOD, payload.optString("mood"))
         payload.optJSONObject("cycle")?.let { putExtra(FocusTimerService.EXTRA_CYCLE, it.toString()) }
+        payload.optJSONObject("lock")?.let { putExtra(FocusTimerService.EXTRA_LOCK, it.toString()) }
         if (!payload.isNull("chipText")) putExtra(FocusTimerService.EXTRA_CHIP_TEXT, payload.optString("chipText"))
       }
       FocusTimerService.deliver(context, intent)
+    }
+
+    // Not async: the session has to be right before anything is drawn
+    Function("closedAtMs") { sinceMs: Double ->
+      AppExit.firstSince(ctx, sinceMs.toLong())?.toDouble()
+    }
+
+    AsyncFunction("setLockScreenView") { enabled: Boolean ->
+      LockScreenView.setEnabled(ctx, enabled)
+    }
+
+    AsyncFunction("getLockScreenView") {
+      mapOf("enabled" to LockScreenView.isEnabled(ctx), "allowed" to LockScreenView.canOpen(ctx))
+    }
+
+    AsyncFunction("openLockScreenViewSettings") {
+      LockScreenView.openPermissionSettings(ctx)
     }
 
     AsyncFunction("setBackgroundConnection") { enabled: Boolean, connected: Boolean, title: String ->
@@ -758,6 +771,8 @@ class LocusNativeModule : Module() {
         dueAtMs = 0L,
         taskTitle = body,
         mood = BotMood.of(payload.optString("mood")),
+        // The timer on the lock screen says the same right below it, so this one doesn't stay
+        timeoutMs = if (payload.optBoolean("timerSays") && FocusTimerService.isOnLockScreen) 10_000L else null,
       )
       if (vibrate) triggerGentleVibration(context)
     }

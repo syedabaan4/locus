@@ -42,7 +42,14 @@ import {
   updateTask as dbUpdateTask,
 } from "../db/queries";
 import { formatDuration, formatClock, generateId, localDateStr } from "../format";
-import { locusNative, type TimerCycle, type TimerNotificationPayload } from "../native/locusNative";
+import {
+  locusNative,
+  type BotMood,
+  type LockState,
+  type TimerAction,
+  type TimerCycle,
+  type TimerNotificationPayload,
+} from "../native/locusNative";
 import { locusSyncClient } from "../sync/client";
 import {
   DEFAULT_SETTINGS,
@@ -67,6 +74,7 @@ import {
   type TimerMode,
   type TimerPhase,
 } from "../types";
+import { BREAK_OVER_MS, breakAfterRound, buildLockState, COMPUTER_GONE, roundAfterBreak } from "@/lib/lock-state";
 import {
   buildPhoneUse,
   countPickups,
@@ -76,6 +84,7 @@ import {
 } from "@/lib/phone-use";
 import { noteDistraction } from "@/lib/recent-distraction";
 import { buildSessionFinish, FINISH_MIN_SEC } from "@/lib/session-finish";
+import { waitUntil } from "@/lib/wait";
 import { useToastStore } from "./useToastStore";
 
 interface LiveActivity {
@@ -85,6 +94,14 @@ interface LiveActivity {
   startedAtMs: number;
   startedAtUtc: number;
 }
+
+/** A session that has ended, as `commitSessionAsync` saves it. */
+type EndedSession = Parameters<typeof commitSessionAsync>[0];
+
+/** The rest is made again when it is restored. */
+type StoredEndedSession = Omit<EndedSession, "rules" | "overrides" | "finishRoundsTotal" | "onDone"> & {
+  overrides: [string, Classification][];
+};
 
 interface CheckpointData {
   sessionId: string;
@@ -103,6 +120,9 @@ interface CheckpointData {
   segments: SessionSegmentRecord[];
   activities: ActivityEventRecord[];
   wasOvertime: boolean;
+  /** Whether time was being counted, so it went on after `savedAtMs`. */
+  running: boolean;
+  savedAtMs: number;
   sessionOverrides: [string, Classification][];
 }
 
@@ -157,6 +177,8 @@ interface LocusState {
   lastFinishedSessionId: string | null;
   feelPromptUntilUtc: number | null;
   breakComplete: boolean;
+  /** When that break ended. Only means something while `breakComplete`. */
+  breakEndedAtMs: number | null;
   /** Shown on the Focus screen for a few seconds, see useSessionFinish. */
   finish: SessionFinish | null;
 
@@ -192,7 +214,13 @@ interface LocusState {
   /** Asks for notifications with Android's own dialog. True if Locus may show them. */
   askForNotifications: () => Promise<boolean>;
   tick: () => void;
+  /**
+   * Runs a button of the notification or lock screen, if the timer still allows it. For the
+   * `TimerAction` background task: resolves once everything it started is done, and never rejects.
+   */
+  runTimerAction: (action: TimerAction) => Promise<void>;
   onAppForeground: () => void;
+  onAppBackground: () => void;
   refreshData: () => void;
   refreshActivity: () => void;
   syncUsageFromOs: () => Promise<ActivityEventRecord[]>;
@@ -267,9 +295,29 @@ let tickerHandle: ReturnType<typeof setInterval> | null = null;
 let tickCounter = 0;
 let lastNotifKey = "";
 let lastNotifBaseMs: number | null = null;
+let lastLockTimes: number[] = [];
 let discardedBackup: DiscardedBackup | null = null;
 let pendingFeel: { sessionId: string; feel: 1 | 2 | 3 } | null = null;
 let notifPermRequested = false;
+
+/** Android can refuse to vibrate for an app in the background, which mustn't stop the timer. */
+function buzz(run: () => Promise<void>): void {
+  try {
+    run().catch(() => undefined);
+  } catch {
+    // no haptics here
+  }
+}
+
+/** Writes and sends a background task has to wait for: Android may stop JS as soon as it ends. */
+const pendingWork = new Set<Promise<unknown>>();
+
+function track(work: Promise<unknown>): void {
+  const settled = work
+    .catch((err) => console.warn("Locus couldn't finish saving or sending", err))
+    .finally(() => pendingWork.delete(settled));
+  pendingWork.add(settled);
+}
 
 /** Opens Android's page for Locus. Resolves once the app is in front again. */
 function visitAppSettings(): Promise<void> {
@@ -334,6 +382,8 @@ const DISTRACTION_ALERT_COOLDOWN_MS = 30_000;
 const PHONE_DISTRACTION_MIN_SEC = 3;
 /** How long "How did that session feel?" stays when no break follows. */
 const FEEL_PROMPT_IDLE_SEC = 300;
+const ROUND_ALERT_ID = 4050;
+const BREAK_ALERT_ID = 4051;
 
 let usageSyncInFlight = false;
 let lastTickAtMs = 0;
@@ -506,7 +556,7 @@ async function pollPhoneDistractionGuard(get: StoreGet): Promise<void> {
 }
 
 function triggerDeltaPush(): void {
-  void locusSyncClient.pushDelta(Math.max(0, Math.floor(Date.now() / 1000) - 5));
+  track(locusSyncClient.pushDelta(Math.max(0, Math.floor(Date.now() / 1000) - 5)));
 }
 
 function stableTaskNotifId(taskId: string): number {
@@ -615,15 +665,43 @@ function computeDisplayCounters(s: LocusState, nowMs: number) {
   return { activeSec, overtimeSec, elapsedSec, remainingSec };
 }
 
+/** Ended sessions that aren't in the database yet: Android takes a moment to say which apps were used. */
+const unsaved = new Map<string, EndedSession>();
+
+function storedEndedSessions(): StoredEndedSession[] {
+  return [...unsaved.values()].map(({ rules: _r, onDone: _d, finishRoundsTotal: _f, overrides, ...rest }) => ({
+    ...rest,
+    overrides: [...overrides],
+  }));
+}
+
+/** Android can close Locus at any moment, so what isn't in the database yet is kept here. */
 function persistCheckpointFromState(s: LocusState, nowMs: number): void {
-  if (s.phase === "idle" || !s.sessionId || s.companion.kind === "mirroring") return;
+  const open = openSessionCheckpoint(s, nowMs);
+  if (!open && unsaved.size === 0) return;
+  try {
+    saveCheckpoint(JSON.stringify({ ...open, unsaved: storedEndedSessions() }));
+  } catch {
+    // ignore checkpoint persistence error
+  }
+}
+
+/** The open session is gone. One that has ended but isn't saved yet stays. */
+function dropOpenCheckpoint(): void {
+  clearCheckpoint();
+  if (unsaved.size > 0) saveCheckpoint(JSON.stringify({ unsaved: storedEndedSessions() }));
+}
+
+function openSessionCheckpoint(s: LocusState, nowMs: number): CheckpointData | null {
+  if (s.phase === "idle" || !s.sessionId || s.companion.kind === "mirroring") return null;
+  if (unsaved.has(s.sessionId)) return null;
   const nowUtc = Math.floor(nowMs / 1000);
   const { activeSec, overtimeSec } = computeDisplayCounters(s, nowMs);
   const pausedDelta =
     s.phase === "paused" && s.pauseStartMs
       ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
       : 0;
-  const cp: CheckpointData = {
+  return {
     sessionId: s.sessionId,
     kind: s.kind,
     presetId: s.presetId,
@@ -642,13 +720,10 @@ function persistCheckpointFromState(s: LocusState, nowMs: number): void {
     wasOvertime:
       s.phase === "overtimeFocus" ||
       (s.phase === "paused" && s.prePausePhase === "overtimeFocus"),
+    running: s.phase !== "paused",
+    savedAtMs: nowMs,
     sessionOverrides: Array.from(s.sessionOverrides.entries()),
   };
-  try {
-    saveCheckpoint(JSON.stringify(cp));
-  } catch {
-    // ignore checkpoint persistence error
-  }
 }
 
 async function fetchFinalUsageActivities(
@@ -731,6 +806,8 @@ async function commitSessionAsync(params: {
   finishRoundsTotal?: number;
   onDone: (finish: SessionFinish | null) => void;
 }) {
+  unsaved.set(params.id, params);
+  persistCheckpointFromState(useLocusStore.getState(), Date.now());
   const [finalActivities, pickupCount] = await Promise.all([
     fetchFinalUsageActivities(
       params.trackingEnabled,
@@ -749,6 +826,8 @@ async function commitSessionAsync(params: {
       params.segments,
     ),
   ]);
+  // Whether or not it can be saved, it isn't tried again
+  unsaved.delete(params.id);
   const { deepSec, localDate } = commitSession({
     id: params.id,
     kind: params.kind,
@@ -773,6 +852,8 @@ async function commitSessionAsync(params: {
     setSessionSubjectiveFeel(params.id, pendingFeel.feel);
     pendingFeel = null;
   }
+  // Saving clears the checkpoint, which is the next session's if one has started meanwhile
+  persistCheckpointFromState(useLocusStore.getState(), Date.now());
   params.onDone(summarizeFinish(params, deepSec, localDate));
 }
 
@@ -801,8 +882,10 @@ function showFinish(set: StoreSet, get: StoreGet, finish: SessionFinish | null):
 }
 
 /** The cycle as the timer notification draws it. Null in Flow, which has no planned end. */
-function timerCycle(s: LocusState, elapsedSec: number): TimerCycle | null {
-  if (s.phase === "idle" || s.plannedSec == null || s.plannedSec <= 0) return null;
+function timerCycle(s: LocusState, elapsedSec: number, nowMs: number): TimerCycle | null {
+  // Once a break is over, the bar shows where the next round begins
+  if (s.phase === "idle" && !isBreakOver(s, nowMs)) return null;
+  if (s.plannedSec == null || s.plannedSec <= 0) return null;
   const preset = s.presets.find((p) => p.id === s.presetId);
   const inBreak = s.kind !== "focus";
   const now = { kind: inBreak ? ("break" as const) : ("focus" as const), sec: s.plannedSec };
@@ -816,14 +899,110 @@ function timerCycle(s: LocusState, elapsedSec: number): TimerCycle | null {
   for (let i = 1; i <= rounds; i++) {
     const breakSec = i === rounds ? preset.longBreakSec : preset.shortBreakSec;
     segments.push({ kind: "focus", sec: preset.focusSec });
-    segments.push({ kind: "break", sec: Math.max(60, breakSec) }); // as in startBreakNow
+    segments.push({ kind: "break", sec: Math.max(60, breakSec) }); // as in breakAfterRound
   }
   const current = (round - 1) * 2 + (inBreak ? 1 : 0);
   segments[current] = now;
   return { segments, current, elapsedSec: done };
 }
 
+/** Whether "Break over" still waits for the next round, here or on the computer. */
+function isBreakOver(s: LocusState, nowMs: number): boolean {
+  return s.phase === "idle" && s.breakComplete && nowMs < (s.breakEndedAtMs ?? 0) + BREAK_OVER_MS;
+}
+
+function lockStateOf(s: LocusState, nowMs: number, mood: BotMood): LockState | null {
+  const goneSinceMs =
+    s.companion.kind === "mirroring" && !s.syncStatus.connected ? (s.companion.disconnectedSinceMs ?? nowMs) : null;
+  return buildLockState({
+    nowMs,
+    phase: s.phase,
+    prePausePhase: s.prePausePhase,
+    kind: s.kind,
+    plannedSec: s.plannedSec,
+    accumulatedActiveSec: s.accumulatedActiveSec,
+    accumulatedOvertimeSec: s.accumulatedOvertimeSec,
+    runStartMs: s.runStartMs,
+    roundIndex: s.roundIndex,
+    roundsBeforeLong: s.roundsBeforeLong,
+    preset: s.presets.find((p) => p.id === s.presetId) ?? s.presets[0] ?? null,
+    taskTitle: s.tasks.find((t) => t.id === s.activeTaskId)?.title ?? null,
+    gentleOvertime: s.settings.gentleOvertime,
+    breakEndedAtMs: s.breakComplete ? s.breakEndedAtMs : null,
+    awaySinceMs: s.companion.kind === "mirroring" ? s.companion.awaySinceMs : null,
+    computerGoneSinceMs: goneSinceMs,
+    mood,
+  });
+}
+
+/** What a lock state says, apart from its times, which wander a little and are compared on their own. */
+function describeLock(lock: LockState | null): { key: string; times: number[] } {
+  const said: unknown[] = [];
+  const times: number[] = [];
+  for (let l = lock; l; l = l.next) {
+    const { clock, bar } = l;
+    // While counting down, the native side works out how far the bar is
+    const doneSec = clock.mode === "down" ? null : bar?.doneSec;
+    said.push(l.kind, l.label, l.meta, l.mood, l.primary, l.secondary);
+    said.push(clock.mode, clock.mode === "still" ? clock.sec : null, bar?.total, bar?.index, bar?.lengthSec, doneSec);
+    if (clock.mode !== "still") times.push(clock.atMs);
+    if (l.expiresAtMs != null) times.push(l.expiresAtMs);
+  }
+  return { key: JSON.stringify(said), times };
+}
+
+/** The phase an alert is about, looking through a pause. */
+const alertPhase = (s: LocusState) => (s.phase === "paused" ? s.prePausePhase : s.phase);
+
+/** The phase the "Focus round complete" alert on screen was sent for, or null if there is none. */
+let roundAlertPhase: TimerPhase | null = null;
+let breakAlertShown = false;
+
+/** Says that a round or a break has ended. Without sound it's only on the timer itself. */
+function alertPhaseEnd(s: LocusState, nowMs: number): void {
+  if (!s.settings.soundEnabled) return;
+  buzz(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success));
+  if (s.phase === "overtimeFocus" || s.phase === "runningBreak") {
+    roundAlertPhase = s.phase;
+    void locusNative.notifyAlert({
+      id: ROUND_ALERT_ID,
+      title: "Focus round complete",
+      body:
+        s.phase === "overtimeFocus"
+          ? "Overtime is counting. Start a break when you're ready."
+          : "Time for a break.",
+      vibrate: true,
+      timerSays: true,
+    });
+  } else if (isBreakOver(s, nowMs)) {
+    breakAlertShown = true;
+    void locusNative.notifyAlert({
+      id: BREAK_ALERT_ID,
+      title: "Break complete",
+      body:
+        s.companion.kind === "none" && s.roundIndex > 1
+          ? `Ready for Round ${s.roundIndex} of ${s.roundsBeforeLong}.`
+          : "Ready for your next focus round.",
+      vibrate: true,
+      timerSays: true,
+    });
+  }
+}
+
+/** Takes an alert away once it's no longer true, so it isn't left on the lock screen. */
+function dropOldAlerts(s: LocusState, nowMs: number): void {
+  if (roundAlertPhase !== null && alertPhase(s) !== roundAlertPhase) {
+    roundAlertPhase = null;
+    void locusNative.cancelNotification(ROUND_ALERT_ID);
+  }
+  if (breakAlertShown && !isBreakOver(s, nowMs)) {
+    breakAlertShown = false;
+    void locusNative.cancelNotification(BREAK_ALERT_ID);
+  }
+}
+
 function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
+  dropOldAlerts(s, nowMs);
   const { elapsedSec, remainingSec, overtimeSec } = computeDisplayCounters(s, nowMs);
   const preset = s.presets.find((p) => p.id === s.presetId);
   const activeTask = s.tasks.find((t) => t.id === s.activeTaskId);
@@ -842,18 +1021,25 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
   const roundLabel = preset?.mode === "free" ? "Flow" : `Round ${s.roundIndex} of ${s.roundsBeforeLong}`;
 
   let payload: TimerNotificationPayload;
-  if (s.phase === "idle") {
+  if (isBreakOver(s, nowMs)) {
+    payload = {
+      active: true,
+      title: `${ownerPrefix}Break over`,
+      subtitle:
+        preset?.mode === "pomodoro" && s.roundIndex > 1
+          ? `Ready for round ${s.roundIndex} of ${s.roundsBeforeLong}`
+          : "Ready for your next focus round",
+      chronometerBaseMs: null,
+      countDown: false,
+      monitorUsage: false,
+    };
+  } else if (s.phase === "idle") {
     payload = {
       active: false,
       title: "Locus",
       subtitle: "",
       chronometerBaseMs: null,
       countDown: true,
-      showPause: false,
-      showResume: false,
-      showStartBreak: false,
-      showSkipBreak: false,
-      showStop: false,
       monitorUsage: false,
     };
   } else if (s.phase === "runningFocus") {
@@ -866,11 +1052,6 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
         ? nowMs - elapsedSec * 1000
         : nowMs + (remainingSec ?? 0) * 1000,
       countDown: !isFree,
-      showPause: true,
-      showResume: false,
-      showStartBreak: false,
-      showSkipBreak: false,
-      showStop: true,
       monitorUsage,
     };
   } else if (s.phase === "overtimeFocus") {
@@ -880,11 +1061,6 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
       subtitle: `Time is up${guardSubtitleSuffix}`,
       chronometerBaseMs: nowMs - overtimeSec * 1000,
       countDown: false,
-      showPause: false,
-      showResume: false,
-      showStartBreak: true,
-      showSkipBreak: false,
-      showStop: true,
       monitorUsage,
     };
   } else if (s.phase === "runningBreak") {
@@ -894,25 +1070,15 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
       subtitle: `Round ${s.roundIndex} of ${s.roundsBeforeLong}`,
       chronometerBaseMs: nowMs + (remainingSec ?? 0) * 1000,
       countDown: true,
-      showPause: false,
-      showResume: false,
-      showStartBreak: false,
-      showSkipBreak: true,
-      showStop: true,
       monitorUsage: false,
     };
   } else if (awaySinceMs != null) {
     payload = {
       active: true,
       title: `${ownerPrefix}Away`,
-      subtitle: "Open Locus to choose whether it counts",
+      subtitle: "Does this time count?",
       chronometerBaseMs: awaySinceMs,
       countDown: false,
-      showPause: false,
-      showResume: false,
-      showStartBreak: false,
-      showSkipBreak: false,
-      showStop: false,
       monitorUsage: false,
     };
   } else {
@@ -924,20 +1090,21 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
       subtitle: activeTask?.title ?? roundLabel,
       chronometerBaseMs: null,
       countDown: true,
-      showPause: false,
-      showResume: true,
-      showStartBreak: false,
-      showSkipBreak: false,
-      showStop: true,
       monitorUsage: false,
     };
   }
 
-  const cycle = timerCycle(s, elapsedSec);
+  const cycle = timerCycle(s, elapsedSec, nowMs);
   payload.cycle = cycle;
   if (s.phase === "paused") payload.chipText = awaySinceMs != null ? "Away" : "Paused";
   payload.mood =
     s.phase === "runningBreak" ? "resting" : monitorUsage && activeDistractionApp !== null ? "angry" : "awake";
+
+  const lockState = lockStateOf(s, nowMs, payload.mood);
+  payload.lock = lockState;
+  if (lockState?.meta === COMPUTER_GONE) payload.subtitle = lockState.meta;
+  // The computer has been gone for too long. The Focus screen still shows it, and it returns with the computer
+  if (payload.active && !lockState) payload = { ...payload, active: false, monitorUsage: false };
 
   // Whole seconds make the base wander by up to a second, which isn't worth a new notification
   const baseMs = payload.chronometerBaseMs;
@@ -945,10 +1112,13 @@ function pushTimerNotification(s: LocusState, nowMs: number, force = false) {
     baseMs != null && lastNotifBaseMs != null
       ? Math.abs(baseMs - lastNotifBaseMs) < 3000
       : baseMs === lastNotifBaseMs;
+  const lock = describeLock(lockState);
+  const sameLockTimes = lock.times.every((ms, i) => Math.abs(ms - lastLockTimes[i]) < 3000);
   const cycleKey = cycle ? `${cycle.current}:${cycle.segments.map((seg) => seg.sec).join(",")}` : "";
-  const key = `${payload.active}|${payload.monitorUsage ? 1 : 0}|${isMirrored}|${awaySinceMs != null}|${s.phase}|${payload.title}|${payload.subtitle}|${payload.countDown}|${payload.mood}|${cycleKey}`;
-  if (!force && sameClock && key === lastNotifKey) return;
+  const key = `${payload.active}|${payload.monitorUsage ? 1 : 0}|${isMirrored}|${awaySinceMs != null}|${s.phase}|${payload.title}|${payload.subtitle}|${payload.countDown}|${payload.mood}|${cycleKey}|${lock.key}`;
+  if (!force && sameClock && key === lastNotifKey && sameLockTimes) return;
   lastNotifKey = key;
+  lastLockTimes = lock.times;
   lastNotifBaseMs = baseMs;
   void locusNative.updateTimerNotification(payload);
 }
@@ -970,6 +1140,7 @@ function updateBackgroundConnection(s: LocusState): void {
 function clearMirrorToIdle(
   set: StoreSet,
   get: StoreGet,
+  push = true,
 ): void {
   const cur = get();
   const preset =
@@ -1008,7 +1179,7 @@ function clearMirrorToIdle(
     overtimeSec: 0,
     breakComplete: false,
   });
-  pushTimerNotification(get(), Date.now());
+  if (push) pushTimerNotification(get(), Date.now());
   get().refreshActivity();
 }
 
@@ -1043,6 +1214,51 @@ function followIdleCycle(set: StoreSet, get: StoreGet, place: CyclePlace): void 
   }
 }
 
+/**
+ * Nothing runs on the computer and it can't be reached any more, so this phone goes on by itself
+ * with the same round. "Break over" stays, since the next round can start here.
+ */
+function leaveIdleMirror(set: StoreSet, get: StoreGet): void {
+  const place = get();
+  // Nothing in between is shown: Android wouldn't let the notification come back from the background
+  clearMirrorToIdle(set, get, false);
+  followIdleCycle(set, get, place);
+  if (place.breakComplete) set({ breakComplete: true, breakEndedAtMs: place.breakEndedAtMs });
+  pushTimerNotification(get(), Date.now());
+}
+
+/** When the running round or break is over, or null if it has no end or doesn't run. */
+function endsAtMs(s: LocusState): number | null {
+  if ((s.phase !== "runningFocus" && s.phase !== "runningBreak") || s.plannedSec == null) return null;
+  return s.runStartMs + Math.max(0, s.plannedSec - s.accumulatedActiveSec) * 1000;
+}
+
+/**
+ * When the computer's break ended. It doesn't say, but it does send when the break's last run began,
+ * so a break that ended long ago isn't shown as if it just had.
+ */
+function remoteBreakEndedAtMs(
+  prev: LocusState,
+  remote: LiveTimerSyncState,
+  runStartMs: number,
+  nowMs: number,
+): number {
+  if (
+    prev.phase === "idle" &&
+    prev.breakComplete &&
+    prev.breakEndedAtMs != null &&
+    prev.roundIndex === remote.roundIndex &&
+    prev.cycleGroupId === remote.cycleGroupId
+  ) {
+    return prev.breakEndedAtMs;
+  }
+  const seenRunning = prev.companion.kind === "mirroring" && prev.phase === "runningBreak" ? endsAtMs(prev) : null;
+  if (seenRunning != null && Math.abs(prev.runStartMs - runStartMs) < 3000) return Math.min(nowMs, seenRunning);
+  const preset = prev.presets.find((p) => p.id === remote.presetId);
+  const round = remote.roundIndex > 1 ? remote.roundIndex - 1 : remote.roundsBeforeLong;
+  return Math.min(nowMs, runStartMs + breakAfterRound(round, remote.roundsBeforeLong, preset).sec * 1000);
+}
+
 function applyRemoteMirror(
   set: StoreSet,
   get: StoreGet,
@@ -1055,31 +1271,12 @@ function applyRemoteMirror(
       ? (prev.companion.lastRemotePhase ?? prev.phase)
       : null;
 
-  if (wasMirroring && prev.settings.soundEnabled && remote.hostIdleSec >= 60) {
-    if (
-      prevPhase === "runningFocus" &&
-      (remote.phase === "runningBreak" || remote.phase === "overtimeFocus")
-    ) {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      void locusNative.notifyAlert({
-        id: 4050,
-        title: "Focus round complete",
-        body:
-          remote.phase === "overtimeFocus"
-            ? "Overtime is counting. Start a break when you're ready."
-            : "Time for a break.",
-        vibrate: true,
-      });
-    } else if (prevPhase === "runningBreak" && remote.phase === "idle" && remote.breakComplete) {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      void locusNative.notifyAlert({
-        id: 4051,
-        title: "Break complete",
-        body: "Ready for your next focus round.",
-        vibrate: true,
-      });
-    }
-  }
+  // Someone at the computer has already seen it there
+  const endedUnseen =
+    wasMirroring &&
+    remote.hostIdleSec >= 60 &&
+    ((prevPhase === "runningFocus" && (remote.phase === "runningBreak" || remote.phase === "overtimeFocus")) ||
+      (prevPhase === "runningBreak" && remote.phase === "idle" && remote.breakComplete));
 
   const clockOffsetMs = locusSyncClient.getClockOffsetMs();
   const nowMs = Date.now();
@@ -1132,6 +1329,7 @@ function applyRemoteMirror(
     pauseStartMs,
     sessionStartedUtc,
     breakComplete: remote.breakComplete,
+    breakEndedAtMs: remote.breakComplete ? remoteBreakEndedAtMs(prev, remote, runStartMs, nowMs) : null,
     feelPromptUntilUtc: null,
     segments: [],
     currentSegmentStartUtc: 0,
@@ -1152,14 +1350,27 @@ function applyRemoteMirror(
     get().refreshActivity();
   }
   pushTimerNotification(get(), nowMs);
+  if (endedUnseen) alertPhaseEnd(get(), nowMs);
 }
 
 function isRemoteActive(remote: LiveTimerSyncState): boolean {
   return !remote.detached && (remote.phase !== "idle" || remote.breakComplete);
 }
 
+/** This phone's own break is over. One that ended on the computer some time ago doesn't replace it. */
+function keepsOwnBreakOver(s: LocusState, remote: LiveTimerSyncState): boolean {
+  return (
+    remote.phase === "idle" &&
+    s.companion.kind === "none" &&
+    isBreakOver(s, Date.now()) &&
+    (followedCycle === null || followedCycle.id !== s.cycleGroupId)
+  );
+}
+
 function settleAfterLocalIdle(set: StoreSet, get: StoreGet): void {
-  if (lastRemote && isRemoteActive(lastRemote) && get().syncStatus.connected) {
+  const s = get();
+  if (s.phase !== "idle" || !lastRemote || keepsOwnBreakOver(s, lastRemote)) return;
+  if (isRemoteActive(lastRemote) && s.syncStatus.connected) {
     applyRemoteMirror(set, get, lastRemote);
   }
 }
@@ -1214,7 +1425,7 @@ function handOverToComputer(set: StoreSet, get: StoreGet, remote: LiveTimerSyncS
     triggerDeltaPush();
   });
   if (commit) {
-    void commitSessionAsync(commit);
+    track(commitSessionAsync(commit));
     if (commit.kind === "focus") {
       const name = remote.ownerName.trim() || "your computer";
       useToastStore
@@ -1224,7 +1435,7 @@ function handOverToComputer(set: StoreSet, get: StoreGet, remote: LiveTimerSyncS
         });
     }
   } else {
-    clearCheckpoint();
+    dropOpenCheckpoint();
   }
   discardedBackup = null;
   pendingFeel = null;
@@ -1260,6 +1471,340 @@ function startOnComputer(
   });
 }
 
+/** Saves the focus session that ends at `atMs` and starts its break. */
+function beginBreak(set: StoreSet, get: StoreGet, atMs: number): void {
+  const s = get();
+  if (!s.sessionId) return;
+  const nowUtc = Math.floor(atMs / 1000);
+  const { activeSec, overtimeSec } = computeDisplayCounters(s, atMs);
+  const totalWork = activeSec + overtimeSec;
+  const preset = s.presets.find((p) => p.id === s.presetId);
+  const snapSessionId = s.sessionId;
+  const snapKind = s.kind;
+  const snapPresetId = s.presetId;
+  const snapCycleGroupId = s.cycleGroupId;
+  const snapRoundIndex = s.roundIndex;
+  const snapPlannedSec = s.plannedSec;
+  const snapPausedSec = s.accumulatedPausedSec;
+  const snapPauseCount = s.pauseCount;
+  const snapStartedUtc = s.sessionStartedUtc;
+  const snapTaskId = s.activeTaskId;
+  const snapRules = s.rules;
+  const snapOverrides = new Map(s.sessionOverrides);
+  const snapTracking = s.settings.appTrackingEnabled;
+  const snapSegments = closeSegmentToList(s, nowUtc);
+  const fallbackActivities = buildLiveActivities(s.activities, s.currentActivity, atMs);
+
+  discardedBackup = null;
+  pendingFeel = null;
+  lastDistractionAlertByPkg.clear();
+  clearActiveDistractionAlert();
+
+  const shouldPersist = totalWork >= 15;
+  const finishedId = snapKind === "focus" && totalWork >= FINISH_MIN_SEC ? snapSessionId : null;
+
+  const { kind: breakKind, sec: breakSec } = breakAfterRound(s.roundIndex, s.roundsBeforeLong, preset);
+
+  set({
+    phase: "runningBreak",
+    prePausePhase: null,
+    sessionId: generateId(),
+    kind: breakKind,
+    plannedSec: breakSec,
+    accumulatedActiveSec: 0,
+    accumulatedOvertimeSec: 0,
+    accumulatedPausedSec: 0,
+    pauseCount: 0,
+    runStartMs: atMs,
+    pauseStartMs: null,
+    sessionStartedUtc: nowUtc,
+    segments: [],
+    currentSegmentStartUtc: nowUtc,
+    currentSegmentType: "active",
+    currentSegmentTaskId: null,
+    activities: [],
+    currentActivity: null,
+    elapsedSec: 0,
+    remainingSec: breakSec,
+    overtimeSec: 0,
+    breakComplete: false,
+    lastFinishedSessionId: finishedId,
+    feelPromptUntilUtc: finishedId ? nowUtc + FEEL_PROMPT_IDLE_SEC : null,
+  });
+  pushTimerNotification(get(), Date.now());
+
+  if (shouldPersist) {
+    track(commitSessionAsync({
+      id: snapSessionId,
+      kind: snapKind,
+      mode: preset?.mode ?? "pomodoro",
+      presetId: snapPresetId,
+      cycleGroupId: snapCycleGroupId,
+      roundIndex: preset?.mode === "pomodoro" ? snapRoundIndex : null,
+      plannedSec: snapPlannedSec,
+      activeSec,
+      overtimeSec,
+      pausedSec: snapPausedSec,
+      pauseCount: snapPauseCount,
+      outcome: computeSessionOutcome(activeSec, overtimeSec, snapPlannedSec),
+      startedAtUtc: snapStartedUtc,
+      endedAtUtc: nowUtc,
+      nowMs: atMs,
+      taskId: snapKind === "focus" ? snapTaskId : null,
+      segments: snapSegments,
+      fallbackActivities,
+      rules: snapRules,
+      overrides: snapOverrides,
+      trackingEnabled: snapTracking,
+      finishRoundsTotal: s.roundsBeforeLong,
+      onDone: (finish) => {
+        showFinish(set, get, finish);
+        get().refreshData();
+        triggerDeltaPush();
+      },
+    }));
+  } else {
+    persistCheckpointFromState(get(), Date.now());
+    get().refreshData();
+  }
+}
+
+/** The break on this phone was over at `atMs`. The next round waits to be started. */
+function endBreak(set: StoreSet, get: StoreGet, atMs: number): void {
+  const s = get();
+  const nowUtc = Math.floor(atMs / 1000);
+  const preset = s.presets.find((p) => p.id === s.presetId);
+  const idlePlanned = preset && preset.mode === "pomodoro" ? preset.focusSec : null;
+  const closedSegs = closeSegmentToList(s, nowUtc);
+  if (s.sessionId) {
+    commitSession({
+      id: s.sessionId,
+      kind: s.kind,
+      mode: preset?.mode ?? "pomodoro",
+      presetId: s.presetId,
+      cycleGroupId: s.cycleGroupId,
+      roundIndex: preset?.mode === "pomodoro" ? s.roundIndex : null,
+      plannedSec: s.plannedSec,
+      activeSec: s.plannedSec ?? 0,
+      overtimeSec: 0,
+      pausedSec: s.accumulatedPausedSec,
+      pauseCount: s.pauseCount,
+      outcome: "completed",
+      startedAtUtc: s.sessionStartedUtc,
+      endedAtUtc: nowUtc,
+      taskId: null,
+      activities: [],
+      segments: closedSegs,
+    });
+  } else {
+    dropOpenCheckpoint();
+  }
+
+  const nextRound = roundAfterBreak(s.roundIndex, s.roundsBeforeLong);
+  const cycleDone = nextRound === 1;
+  const nextCycleGroupId = cycleDone ? null : s.cycleGroupId;
+  const nextOverrides = cycleDone ? new Map<string, Classification>() : s.sessionOverrides;
+  discardedBackup = null;
+
+  set({
+    phase: "idle",
+    prePausePhase: null,
+    breakComplete: true,
+    breakEndedAtMs: atMs,
+    feelPromptUntilUtc: null,
+    kind: "focus",
+    sessionId: null,
+    roundIndex: nextRound,
+    cycleGroupId: nextCycleGroupId,
+    sessionOverrides: nextOverrides,
+    plannedSec: idlePlanned,
+    remainingSec: idlePlanned,
+    elapsedSec: 0,
+    overtimeSec: 0,
+    accumulatedActiveSec: 0,
+    accumulatedOvertimeSec: 0,
+    accumulatedPausedSec: 0,
+    pauseCount: 0,
+    pauseStartMs: null,
+    segments: [],
+    currentSegmentStartUtc: 0,
+    currentSegmentType: "active",
+    currentSegmentTaskId: null,
+    activities: [],
+    currentActivity: null,
+  });
+  get().refreshData();
+  if (s.sessionId) {
+    triggerDeltaPush();
+  }
+}
+
+/** The planned time was up at `atMs` and focus goes on. */
+function beginOvertime(set: StoreSet, get: StoreGet, atMs: number): void {
+  const s = get();
+  const nowUtc = Math.floor(atMs / 1000);
+  const plannedSec = s.plannedSec ?? 0;
+  const otSec = Math.max(0, s.accumulatedActiveSec - plannedSec);
+  set({
+    phase: "overtimeFocus",
+    accumulatedActiveSec: plannedSec,
+    accumulatedOvertimeSec: otSec,
+    runStartMs: atMs,
+    elapsedSec: plannedSec,
+    remainingSec: 0,
+    overtimeSec: otSec,
+    segments: closeSegmentToList(s, nowUtc),
+    currentSegmentStartUtc: nowUtc,
+    currentSegmentType: "overtime",
+    currentSegmentTaskId: s.activeTaskId,
+  });
+}
+
+/**
+ * Moves a timer on this phone past every end that has gone by. JS may have been asleep since, so each
+ * phase ends and the next one starts when it was due, as the lock screen has shown (`buildLockState`),
+ * and not whenever this happens to run. True if anything ended.
+ */
+function passEnds(set: StoreSet, get: StoreGet): boolean {
+  if (!passEndsUntil(set, get, Date.now())) return false;
+  const nowMs = Date.now();
+  const { elapsedSec, remainingSec, overtimeSec } = computeDisplayCounters(get(), nowMs);
+  set({ elapsedSec, remainingSec, overtimeSec });
+  pushTimerNotification(get(), nowMs);
+  persistCheckpointFromState(get(), nowMs);
+  settleAfterLocalIdle(set, get);
+  alertPhaseEnd(get(), nowMs);
+  return true;
+}
+
+function passEndsUntil(set: StoreSet, get: StoreGet, untilMs: number): boolean {
+  let passed = false;
+  while (get().companion.kind !== "mirroring") {
+    const s = get();
+    const endMs = endsAtMs(s);
+    if (endMs == null || untilMs < endMs) break;
+    passed = true;
+    if (s.phase === "runningBreak") {
+      endBreak(set, get, endMs);
+    } else {
+      const preset = s.presets.find((p) => p.id === s.presetId);
+      if (s.settings.gentleOvertime && (preset?.allowOvertime ?? true)) beginOvertime(set, get, endMs);
+      else beginBreak(set, get, endMs);
+    }
+  }
+  return passed;
+}
+
+/** What changes when a running timer on this phone stops counting at `atMs`. */
+function pausedAt(s: LocusState, atMs: number): Partial<LocusState> {
+  const nowUtc = Math.floor(atMs / 1000);
+  const { activeSec, overtimeSec, elapsedSec, remainingSec } = computeDisplayCounters(s, atMs);
+  return {
+    prePausePhase: s.phase,
+    phase: "paused",
+    accumulatedActiveSec: activeSec,
+    accumulatedOvertimeSec: overtimeSec,
+    pauseStartMs: atMs,
+    segments: closeSegmentToList(s, nowUtc),
+    currentSegmentStartUtc: nowUtc,
+    currentSegmentType: "paused",
+    currentSegmentTaskId: null,
+    activities: buildLiveActivities(s.activities, s.currentActivity, atMs),
+    currentActivity: null,
+    elapsedSec,
+    remainingSec,
+    overtimeSec,
+  };
+}
+
+/** Sessions that had ended but weren't in the database when Android closed Locus. */
+function saveEndedSessions(get: StoreGet, ended: StoredEndedSession[]): void {
+  for (const e of ended) {
+    track(commitSessionAsync({
+      ...e,
+      overrides: new Map(e.overrides),
+      rules: get().rules,
+      onDone: () => {
+        get().refreshData();
+        triggerDeltaPush();
+      },
+    }));
+  }
+}
+
+/**
+ * Brings back the session that was open when Android closed Locus, or the phone was turned off. It was
+ * counting until then, also while JS slept, so it is taken up to that moment, past a round or break
+ * that ended on the way, and waits there as paused. If nobody knows when it was closed, it goes back to
+ * the last checkpoint: no time is made up.
+ */
+function reopenSession(set: StoreSet, get: StoreGet, cp: Partial<CheckpointData>, writtenAtMs: number): boolean {
+  if (
+    typeof cp.sessionId !== "string" ||
+    (cp.kind !== "focus" && cp.kind !== "short_break" && cp.kind !== "long_break") ||
+    typeof cp.presetId !== "string"
+  ) {
+    return false;
+  }
+  const { presets, tasks } = get();
+  const nowMs = Date.now();
+  const preset = presets.find((p) => p.id === cp.presetId) ?? presets.find((p) => p.isDefault) ?? presets[0];
+  const phase: TimerPhase = cp.wasOvertime ? "overtimeFocus" : cp.kind === "focus" ? "runningFocus" : "runningBreak";
+  const running = cp.running === true;
+  // The phone's clock may have been set back since
+  const savedAtMs = Math.min(nowMs, cp.savedAtMs ?? writtenAtMs);
+  const savedAtUtc = Math.floor(savedAtMs / 1000);
+  const activeTaskId = cp.activeTaskId && tasks.some((t) => t.id === cp.activeTaskId) ? cp.activeTaskId : null;
+
+  // The checkpoint closed the stretch it was in, but that went on
+  const segments = Array.isArray(cp.segments) ? [...cp.segments] : [];
+  const segmentType = !running ? "paused" : cp.wasOvertime ? "overtime" : "active";
+  const last = segments.at(-1);
+  const stretch = last?.segmentType === segmentType && last.endedAtUtc === savedAtUtc ? segments.pop() : undefined;
+
+  set({
+    phase: running ? phase : "paused",
+    prePausePhase: running ? null : phase,
+    sessionId: cp.sessionId,
+    kind: cp.kind,
+    presetId: preset?.id ?? cp.presetId,
+    cycleGroupId: cp.cycleGroupId ?? null,
+    roundIndex: typeof cp.roundIndex === "number" ? cp.roundIndex : 1,
+    roundsBeforeLong:
+      typeof cp.roundsBeforeLong === "number"
+        ? Math.max(2, Math.min(12, cp.roundsBeforeLong))
+        : (preset?.roundsBeforeLong ?? 4),
+    activeTaskId,
+    plannedSec: cp.plannedSec ?? null,
+    accumulatedActiveSec: Math.max(0, cp.accumulatedActiveSec ?? 0),
+    accumulatedOvertimeSec: Math.max(0, cp.accumulatedOvertimeSec ?? 0),
+    accumulatedPausedSec: Math.max(0, cp.accumulatedPausedSec ?? 0),
+    pauseCount: Math.max(0, cp.pauseCount ?? 0),
+    pauseStartMs: running ? null : savedAtMs,
+    runStartMs: savedAtMs,
+    sessionStartedUtc: cp.sessionStartedUtc ?? savedAtUtc,
+    segments,
+    currentSegmentStartUtc: stretch?.startedAtUtc ?? savedAtUtc,
+    currentSegmentType: segmentType,
+    currentSegmentTaskId: running && cp.kind === "focus" ? activeTaskId : null,
+    activities: Array.isArray(cp.activities) ? cp.activities : [],
+    currentActivity: null,
+    sessionOverrides: new Map(Array.isArray(cp.sessionOverrides) ? cp.sessionOverrides : []),
+    breakComplete: false,
+    // The session comes first. `onAppForeground` brings the welcome screens once it is over
+    welcomeStep: null,
+  });
+  if (running) {
+    const closedAtMs = locusNative.closedAtMs(savedAtMs) ?? savedAtMs;
+    const untilMs = Math.max(savedAtMs, Math.min(nowMs, closedAtMs));
+    passEndsUntil(set, get, untilMs);
+    if (get().phase !== "idle") set(pausedAt(get(), untilMs));
+  }
+  const { elapsedSec, remainingSec, overtimeSec } = computeDisplayCounters(get(), nowMs);
+  set({ elapsedSec, remainingSec, overtimeSec });
+  return true;
+}
+
 /** The computer didn't answer, so run the session here, counting from when Start was pressed. */
 function startHereInstead(set: StoreSet, get: StoreGet): void {
   const { companion } = get();
@@ -1288,9 +1833,6 @@ function startFocusHere(
 
   // Cleanly settle an existing active session before starting a new one (without resetting cycle)
   const pendingCommit = endingSessionCommit(s, nowMs, () => {
-    if (get().phase !== "idle") {
-      persistCheckpointFromState(get(), Date.now());
-    }
     get().refreshData();
     triggerDeltaPush();
   });
@@ -1305,7 +1847,7 @@ function startFocusHere(
     void locusNative.getPermissions().then((p) => {
       if (!p.notifications) return locusNative.requestNotificationPermission();
       return undefined;
-    });
+    }).catch(() => undefined); // it can't be asked for behind the lock screen
   }
 
   discardedBackup = null;
@@ -1337,7 +1879,7 @@ function startFocusHere(
 
   const plannedSec = targetPreset.mode === "pomodoro" ? targetPreset.focusSec : null;
 
-  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  buzz(() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light));
   set({
     phase: "runningFocus",
     prePausePhase: null,
@@ -1370,12 +1912,123 @@ function startFocusHere(
     lastFinishedSessionId: null,
     breakComplete: false,
   });
+  if (pendingCommit) track(commitSessionAsync(pendingCommit));
   persistCheckpointFromState(get(), nowMs);
   pushTimerNotification(get(), nowMs);
   get().refreshActivity();
+}
 
-  if (pendingCommit) {
-    void commitSessionAsync(pendingCommit);
+let timerActions: Promise<void> = Promise.resolve();
+
+/** How long to wait for the computer to answer a button, or to say what followed a phase that ended. */
+const COMPUTER_ANSWER_MS = 3000;
+/** How long the sync client takes to notice that a connection no longer works, and a little more. */
+const COMPUTER_CHECK_MS = 5000;
+/** The longest a task waits for saving and sending. Anything that hangs mustn't block later buttons. */
+const PENDING_WORK_MS = 12_000;
+
+function isStarting(s: LocusState): boolean {
+  return s.companion.kind === "none" && s.companion.startingDesktopAtMs != null;
+}
+
+/** The computer's round or break is over, but it hasn't said so yet. */
+function awaitsComputer(s: LocusState): boolean {
+  if (s.companion.kind !== "mirroring" || !s.syncStatus.connected) return false;
+  const endMs = endsAtMs(s);
+  return endMs != null && Date.now() >= endMs;
+}
+
+/** Whether a button still does what it says. The picture it was on may be old. */
+function allowsAction(s: LocusState, action: TimerAction): boolean {
+  const away = s.companion.kind === "mirroring" && s.companion.awaySinceMs != null;
+  switch (action) {
+    case "pause":
+      return s.phase === "runningFocus" || s.phase === "overtimeFocus" || s.phase === "runningBreak";
+    case "resume":
+      return s.phase === "paused" && !away;
+    case "stop":
+      return s.phase !== "idle";
+    case "start_break":
+      return s.phase === "overtimeFocus";
+    case "skip_break":
+      return s.phase === "runningBreak" || (s.phase === "paused" && s.kind !== "focus");
+    case "start_round":
+      return isBreakOver(s, Date.now());
+    case "away_leave_out":
+    case "away_count":
+      return away;
+    default:
+      return false;
+  }
+}
+
+function pressButton(s: LocusState, action: TimerAction): void {
+  switch (action) {
+    case "pause":
+      return s.pauseTimer();
+    case "resume":
+      return s.resumeTimer();
+    case "stop":
+      return s.stopTimer();
+    case "start_break":
+      return s.startBreakNow();
+    case "skip_break":
+      return s.skipBreak();
+    case "start_round":
+      return s.startFocus();
+    case "away_leave_out":
+      return s.resolveRemoteAway("resume");
+    case "away_count":
+      return s.resolveRemoteAway("count_offline");
+  }
+}
+
+/**
+ * Waits for the computer to answer. If it doesn't, the connection may have died without a word, and
+ * then it would be a while before anyone noticed: until then the buttons would do nothing.
+ */
+async function waitForComputer(get: StoreGet, waiting: () => boolean): Promise<void> {
+  await waitUntil(() => !waiting(), COMPUTER_ANSWER_MS);
+  if (!waiting()) return;
+  track(locusSyncClient.keepConnected(true));
+  await waitUntil(() => !waiting(), COMPUTER_CHECK_MS);
+}
+
+async function performTimerAction(set: StoreSet, get: StoreGet, action: TimerAction): Promise<void> {
+  try {
+    get().tick();
+    await waitForComputer(get, () => awaitsComputer(get()));
+    get().tick();
+    if (action === "tick") return;
+
+    const s = get();
+    const mirroring = s.companion.kind === "mirroring";
+    // Only a new round can start without the computer. Nobody would see a message about the rest
+    const reachable = !mirroring || s.syncStatus.connected || action === "start_round";
+    if (reachable && allowsAction(s, action)) {
+      pressButton(s, action);
+      // `tick` starts it here if the computer doesn't answer, but JS timers may be standing still
+      await waitUntil(
+        () => {
+          get().tick();
+          return !isStarting(get());
+        },
+        COMPUTER_START_TIMEOUT_MS + 2000,
+        500,
+      );
+      if (mirroring) {
+        await waitForComputer(get, () => allowsAction(get(), action) && get().syncStatus.connected);
+        // The computer turned out to be gone, so the round starts here after all
+        if (action === "start_round" && !get().syncStatus.connected && allowsAction(get(), action)) {
+          pressButton(get(), action);
+        }
+      }
+      if (!allowsAction(get(), action)) return;
+    }
+    // Nothing came of it, so the picture it was on is shown again as it should be
+    pushTimerNotification(get(), Date.now(), true);
+  } finally {
+    await waitUntil(() => pendingWork.size === 0, PENDING_WORK_MS);
   }
 }
 
@@ -1417,6 +2070,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
   lastFinishedSessionId: null,
   feelPromptUntilUtc: null,
   breakComplete: false,
+  breakEndedAtMs: null,
   finish: null,
 
   segments: [],
@@ -1470,80 +2124,21 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     const cp = loadCheckpoint();
     if (cp) {
       const nowMs = Date.now();
-      const nowUtc = Math.floor(nowMs / 1000);
-      let restored = false;
-      if (nowUtc - cp.updatedAtUtc <= 86400) {
-        try {
-          const parsed = JSON.parse(cp.stateJson) as Partial<CheckpointData>;
-          if (
-            parsed &&
-            typeof parsed.sessionId === "string" &&
-            (parsed.kind === "focus" ||
-              parsed.kind === "short_break" ||
-              parsed.kind === "long_break") &&
-            typeof parsed.presetId === "string"
-          ) {
-            const matchedPreset = presets.find((p) => p.id === parsed.presetId) ?? defPreset;
-            const validTaskId =
-              parsed.activeTaskId && tasks.some((t) => t.id === parsed.activeTaskId)
-                ? parsed.activeTaskId
-                : null;
-            const prePausePhase: TimerPhase = parsed.wasOvertime
-              ? "overtimeFocus"
-              : parsed.kind === "focus"
-                ? "runningFocus"
-                : "runningBreak";
-            set({
-              phase: "paused",
-              prePausePhase,
-              sessionId: parsed.sessionId,
-              kind: parsed.kind,
-              presetId: matchedPreset?.id ?? parsed.presetId,
-              cycleGroupId: parsed.cycleGroupId ?? null,
-              roundIndex: typeof parsed.roundIndex === "number" ? parsed.roundIndex : 1,
-              roundsBeforeLong:
-                typeof parsed.roundsBeforeLong === "number"
-                  ? Math.max(2, Math.min(12, parsed.roundsBeforeLong))
-                  : (matchedPreset?.roundsBeforeLong ?? 4),
-              activeTaskId: validTaskId,
-              plannedSec: parsed.plannedSec ?? null,
-              accumulatedActiveSec: Math.max(0, parsed.accumulatedActiveSec ?? 0),
-              accumulatedOvertimeSec: Math.max(0, parsed.accumulatedOvertimeSec ?? 0),
-              accumulatedPausedSec: Math.max(0, parsed.accumulatedPausedSec ?? 0),
-              pauseCount: Math.max(0, parsed.pauseCount ?? 0),
-              pauseStartMs: nowMs,
-              runStartMs: nowMs,
-              sessionStartedUtc: parsed.sessionStartedUtc ?? nowUtc,
-              segments: Array.isArray(parsed.segments) ? parsed.segments : [],
-              currentSegmentStartUtc: nowUtc,
-              currentSegmentType: "paused",
-              currentSegmentTaskId: null,
-              activities: Array.isArray(parsed.activities) ? parsed.activities : [],
-              currentActivity: null,
-              sessionOverrides: new Map(
-                Array.isArray(parsed.sessionOverrides) ? parsed.sessionOverrides : [],
-              ),
-              breakComplete: false,
-              // The session comes first. `onAppForeground` brings the welcome screens once it is over
-              welcomeStep: null,
-            });
-            const counters = computeDisplayCounters(get(), nowMs);
-            set({
-              elapsedSec: counters.elapsedSec,
-              remainingSec: counters.remainingSec,
-              overtimeSec: counters.overtimeSec,
-            });
-            pushTimerNotification(get(), nowMs);
-            restored = true;
-          }
-        } catch {
-          restored = false;
-        }
+      try {
+        const saved = JSON.parse(cp.stateJson) as Partial<CheckpointData> & { unsaved?: StoredEndedSession[] };
+        const recent = nowMs / 1000 - cp.updatedAtUtc <= 86400;
+        if (recent && reopenSession(set, get, saved, cp.updatedAtUtc * 1000)) pushTimerNotification(get(), nowMs);
+        if (Array.isArray(saved.unsaved)) saveEndedSessions(get, saved.unsaved);
+      } catch (err) {
+        console.warn("Locus couldn't bring back the last session", err);
       }
-      if (!restored) {
-        clearCheckpoint();
-      }
+      if (get().phase === "idle") dropOpenCheckpoint();
+      else persistCheckpointFromState(get(), nowMs);
     }
+
+    // Left over from before Locus was closed, so they no longer fit
+    void locusNative.cancelNotification(ROUND_ALERT_ID);
+    void locusNative.cancelNotification(BREAK_ALERT_ID);
 
     get().refreshActivity();
     syncAlarmsFromDb();
@@ -1582,6 +2177,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
         set({ syncStatus: status, companion: nextCompanion });
         updateBackgroundConnection(get());
+        // Without the computer its buttons do nothing, so the lock screen drops them
+        if (nextCompanion.kind === "mirroring") pushTimerNotification(get(), Date.now());
         if (startHere) startHereInstead(set, get);
         if (status.connected && !prevConnected && nextCompanion.kind === "mirroring") {
           void pollPhoneDistractionGuard(get);
@@ -1619,8 +2216,9 @@ export const useLocusStore = create<LocusState>((set, get) => ({
           }
           return patch;
         });
+        // A renamed task, a changed cadence or overtime switched off all show on it
+        pushTimerNotification(get(), Date.now());
         if (res.settingsChanged) {
-          pushTimerNotification(get(), Date.now());
           if (!nextGuard) {
             const cur = get();
             clearActiveDistractionAlert({
@@ -1635,14 +2233,18 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       },
 
       onRemoteTimerState: (remote) => {
-        const s = get();
         lastRemote = remote;
+        // JS may have slept through the end of this phone's own round or break
+        passEnds(set, get);
+        const s = get();
+        if (keepsOwnBreakOver(s, remote)) return;
 
         if (!isRemoteActive(remote)) {
           if (s.companion.kind === "mirroring") {
             clearMirrorToIdle(set, get);
           }
           followIdleCycle(set, get, remote);
+          pushTimerNotification(get(), Date.now());
           if (
             // Started here just before the computer connected, so move it over
             s.companion.kind === "none" &&
@@ -1707,15 +2309,10 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       await locusSyncClient.startAutoReconnect();
     })();
 
-    // Wire native notification buttons (Pause / Resume / Stop / Break / Skip / Snooze)
+    // Only reminders. The timer's buttons run as a background task (`runTimerAction`), and handling
+    // them here too would run one tap twice.
     locusNative.onNotificationAction((ev) => {
-      const st = get();
-      if (ev.action === "pause") st.pauseTimer();
-      else if (ev.action === "resume") st.resumeTimer();
-      else if (ev.action === "stop") st.stopTimer();
-      else if (ev.action === "start_break") st.startBreakNow();
-      else if (ev.action === "skip_break") st.skipBreak();
-      else if (ev.action === "snooze_reminder" && ev.taskId) st.snoozeReminder(ev.taskId, 900);
+      if (ev.action === "snooze_reminder" && ev.taskId) get().snoozeReminder(ev.taskId, 900);
     });
 
     // Wire background foreground-app monitor from FocusTimerService
@@ -1870,6 +2467,12 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       if (answer === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN && !dialog) await visitAppSettings();
     }
     return (await locusNative.getPermissions()).notifications;
+  },
+
+  onAppBackground: () => {
+    // `tick` stands still once the screen is locked, so nobody would notice that the computer didn't
+    // answer. If it still does, its session takes over from the one started here.
+    startHereInstead(set, get);
   },
 
   onAppForeground: () => {
@@ -2092,6 +2695,21 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     // Mirrored remote timer path: recompute displayed counters & run distraction guard only
     const curComp = get().companion;
     if (curComp.kind === "mirroring") {
+      // What follows a break doesn't need the computer: the next round can start here
+      const breakEndMs = s.phase === "runningBreak" && !s.syncStatus.connected ? endsAtMs(s) : null;
+      if (breakEndMs != null && nowMs >= breakEndMs) {
+        const roundIndex = roundAfterBreak(s.roundIndex, s.roundsBeforeLong);
+        set({
+          phase: "idle",
+          breakComplete: true,
+          breakEndedAtMs: breakEndMs,
+          roundIndex,
+          cycleGroupId: roundIndex === 1 ? null : s.cycleGroupId,
+        });
+        leaveIdleMirror(set, get);
+        return;
+      }
+
       if (
         curComp.link === "grace" &&
         !s.syncStatus.connected &&
@@ -2100,8 +2718,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       ) {
         // Nothing is running there after a break, so there's no timer to have lost
         if (s.phase === "idle") {
-          clearMirrorToIdle(set, get);
-          followIdleCycle(set, get, s);
+          leaveIdleMirror(set, get);
           return;
         }
         set({ companion: { ...curComp, link: "lost" } });
@@ -2110,8 +2727,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       if (s.phase === "runningFocus" || s.phase === "runningBreak" || s.phase === "overtimeFocus") {
         const { elapsedSec, remainingSec, overtimeSec } = computeDisplayCounters(s, nowMs);
         set({ elapsedSec, remainingSec, overtimeSec });
-        pushTimerNotification(get(), nowMs);
       }
+      pushTimerNotification(get(), nowMs);
 
       if (
         tickCounter % 5 === 0 &&
@@ -2158,139 +2775,11 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       return;
     }
 
-    // Active timer transitions
+    if (passEnds(set, get)) return;
+
     if (s.phase === "runningFocus" || s.phase === "runningBreak" || s.phase === "overtimeFocus") {
-      const { activeSec, overtimeSec, elapsedSec, remainingSec } = computeDisplayCounters(s, nowMs);
-
-      if (s.phase === "runningFocus" && s.plannedSec != null && activeSec >= s.plannedSec) {
-        const preset = s.presets.find((p) => p.id === s.presetId);
-        if (s.settings.soundEnabled) {
-          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        }
-        if (s.settings.gentleOvertime && (preset?.allowOvertime ?? true)) {
-          const otSec = Math.max(0, activeSec - s.plannedSec);
-          const closedSegs = closeSegmentToList(s, nowUtc);
-          set({
-            phase: "overtimeFocus",
-            accumulatedActiveSec: s.plannedSec,
-            accumulatedOvertimeSec: otSec,
-            runStartMs: nowMs,
-            elapsedSec: s.plannedSec,
-            remainingSec: 0,
-            overtimeSec: otSec,
-            segments: closedSegs,
-            currentSegmentStartUtc: nowUtc,
-            currentSegmentType: "overtime",
-            currentSegmentTaskId: s.activeTaskId,
-          });
-          if (s.settings.soundEnabled) {
-            void locusNative.notifyAlert({
-              id: 4050,
-              title: "Focus round complete",
-              body: "Overtime is counting. Start a break when you're ready.",
-              vibrate: true,
-            });
-          }
-          pushTimerNotification(get(), nowMs);
-          persistCheckpointFromState(get(), nowMs);
-        } else {
-          if (s.settings.soundEnabled) {
-            void locusNative.notifyAlert({
-              id: 4050,
-              title: "Focus round complete",
-              body: "Time for a break.",
-              vibrate: true,
-            });
-          }
-          get().startBreakNow();
-        }
-        return;
-      }
-
-      if (s.phase === "runningBreak" && s.plannedSec != null && activeSec >= s.plannedSec) {
-        const preset = s.presets.find((p) => p.id === s.presetId);
-        const idlePlanned = preset && preset.mode === "pomodoro" ? preset.focusSec : null;
-        const closedSegs = closeSegmentToList(s, nowUtc);
-        if (s.sessionId) {
-          commitSession({
-            id: s.sessionId,
-            kind: s.kind,
-            mode: preset?.mode ?? "pomodoro",
-            presetId: s.presetId,
-            cycleGroupId: s.cycleGroupId,
-            roundIndex: preset?.mode === "pomodoro" ? s.roundIndex : null,
-            plannedSec: s.plannedSec,
-            activeSec: s.plannedSec,
-            overtimeSec: 0,
-            pausedSec: s.accumulatedPausedSec,
-            pauseCount: s.pauseCount,
-            outcome: "completed",
-            startedAtUtc: s.sessionStartedUtc,
-            endedAtUtc: nowUtc,
-            taskId: null,
-            activities: [],
-            segments: closedSegs,
-          });
-        } else {
-          clearCheckpoint();
-        }
-
-        const cycleDone = s.roundIndex >= s.roundsBeforeLong;
-        const nextRound = cycleDone ? 1 : s.roundIndex + 1;
-        const nextCycleGroupId = cycleDone ? null : s.cycleGroupId;
-        const nextOverrides = cycleDone ? new Map<string, Classification>() : s.sessionOverrides;
-        discardedBackup = null;
-
-        set({
-          phase: "idle",
-          prePausePhase: null,
-          breakComplete: true,
-          feelPromptUntilUtc: null,
-          kind: "focus",
-          sessionId: null,
-          roundIndex: nextRound,
-          cycleGroupId: nextCycleGroupId,
-          sessionOverrides: nextOverrides,
-          plannedSec: idlePlanned,
-          remainingSec: idlePlanned,
-          elapsedSec: 0,
-          overtimeSec: 0,
-          accumulatedActiveSec: 0,
-          accumulatedOvertimeSec: 0,
-          accumulatedPausedSec: 0,
-          pauseCount: 0,
-          pauseStartMs: null,
-          segments: [],
-          currentSegmentStartUtc: 0,
-          currentSegmentType: "active",
-          currentSegmentTaskId: null,
-          activities: [],
-          currentActivity: null,
-        });
-        pushTimerNotification(get(), nowMs);
-        get().refreshData();
-        if (s.sessionId) {
-          triggerDeltaPush();
-        }
-        settleAfterLocalIdle(set, get);
-
-        if (s.settings.soundEnabled) {
-          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-          void locusNative.notifyAlert({
-            id: 4051,
-            title: "Break complete",
-            body:
-              nextRound > 1
-                ? `Ready for Round ${nextRound} of ${s.roundsBeforeLong}.`
-                : "Ready for your next focus round.",
-            vibrate: true,
-          });
-        }
-        return;
-      }
-
+      const { elapsedSec, remainingSec, overtimeSec } = computeDisplayCounters(s, nowMs);
       set({ elapsedSec, remainingSec, overtimeSec });
-      pushTimerNotification(get(), nowMs);
 
       // Sync full OS UsageStats intervals every 5 seconds while focusing
       if (
@@ -2301,6 +2790,9 @@ export const useLocusStore = create<LocusState>((set, get) => ({
         void get().syncUsageFromOs();
       }
     }
+
+    // Every tick, so the picture can't stay wrong, and "Break over" goes away in time
+    pushTimerNotification(get(), nowMs);
 
     // Periodic crash checkpoint every 10 ticks while active
     if (tickCounter % 10 === 0 && get().phase !== "idle") {
@@ -2341,9 +2833,22 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     }
   },
 
+  runTimerAction: (action) => {
+    // One at a time, so a second tap sees what the first one did
+    const run = timerActions.then(() => performTimerAction(set, get, action));
+    // React Native doesn't end a background task that rejects, and it would block the next ones
+    timerActions = run.catch((err) => console.warn(`Locus couldn't run "${action}"`, err));
+    return timerActions;
+  },
+
   startFocus: (presetId, taskId) => {
     const s = get();
     if (s.companion.kind === "mirroring") {
+      if (s.phase === "idle" && !s.syncStatus.connected) {
+        leaveIdleMirror(set, get);
+        startFocusHere(set, get, presetId, taskId);
+        return;
+      }
       if (s.phase !== "idle" || s.breakComplete) {
         sendRemoteCommand(get, {
           command: "start_focus",
@@ -2357,7 +2862,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     if (s.companion.kind === "none" && s.companion.startingDesktopAtMs != null) return;
     // One session across both devices: it runs on the computer whenever that's reachable
     if (s.syncStatus.connected) {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      buzz(() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light));
       startOnComputer(set, get, presetId, taskId);
       return;
     }
@@ -2375,28 +2880,8 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       return;
     }
     const nowMs = Date.now();
-    const nowUtc = Math.floor(nowMs / 1000);
-    const { activeSec, overtimeSec, elapsedSec, remainingSec } = computeDisplayCounters(s, nowMs);
-    const nextActivities = buildLiveActivities(s.activities, s.currentActivity, nowMs);
-    const closedSegs = closeSegmentToList(s, nowUtc);
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    set({
-      prePausePhase: s.phase,
-      phase: "paused",
-      accumulatedActiveSec: activeSec,
-      accumulatedOvertimeSec: overtimeSec,
-      pauseCount: s.pauseCount + 1,
-      pauseStartMs: nowMs,
-      segments: closedSegs,
-      currentSegmentStartUtc: nowUtc,
-      currentSegmentType: "paused",
-      currentSegmentTaskId: null,
-      activities: nextActivities,
-      currentActivity: null,
-      elapsedSec,
-      remainingSec,
-      overtimeSec,
-    });
+    buzz(() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light));
+    set({ ...pausedAt(s, nowMs), pauseCount: s.pauseCount + 1 });
     persistCheckpointFromState(get(), nowMs);
     pushTimerNotification(get(), nowMs);
   },
@@ -2416,7 +2901,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       : 0;
     const resumePhase = s.prePausePhase ?? "runningFocus";
     const closedSegs = closeSegmentToList(s, nowUtc);
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    buzz(() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light));
     set({
       phase: resumePhase,
       prePausePhase: null,
@@ -2482,7 +2967,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     lastDistractionAlertByPkg.clear();
     clearActiveDistractionAlert();
     const idlePlanned = preset && preset.mode === "pomodoro" ? preset.focusSec : null;
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    buzz(() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium));
 
     const shouldPersist = snapKind === "focus" ? totalWork >= 15 : activeSec >= 5;
     const finishedId = snapKind === "focus" && totalWork >= FINISH_MIN_SEC ? snapSessionId : null;
@@ -2518,12 +3003,12 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     settleAfterLocalIdle(set, get);
 
     if (!shouldPersist) {
-      clearCheckpoint();
+      dropOpenCheckpoint();
       get().refreshData();
       return;
     }
 
-    void commitSessionAsync({
+    track(commitSessionAsync({
       id: snapSessionId,
       kind: snapKind,
       mode: preset?.mode ?? "pomodoro",
@@ -2551,7 +3036,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
         get().refreshData();
         triggerDeltaPush();
       },
-    });
+    }));
   },
 
   discardSession: () => {
@@ -2590,7 +3075,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       sessionOverrides: Array.from(s.sessionOverrides.entries()),
     };
 
-    clearCheckpoint();
+    dropOpenCheckpoint();
     lastDistractionAlertByPkg.clear();
     clearActiveDistractionAlert();
 
@@ -2685,120 +3170,19 @@ export const useLocusStore = create<LocusState>((set, get) => ({
 
   startBreakNow: () => {
     const s = get();
+    // Pressed twice, or on an old picture: it would cut the new break short
+    if (s.phase !== "overtimeFocus") return;
     if (s.companion.kind === "mirroring") {
       sendRemoteCommand(get, { command: "start_break" });
       return;
     }
-    if (!s.sessionId) return;
-    const nowMs = Date.now();
-    const nowUtc = Math.floor(nowMs / 1000);
-    const { activeSec, overtimeSec } = computeDisplayCounters(s, nowMs);
-    const totalWork = activeSec + overtimeSec;
-    const preset = s.presets.find((p) => p.id === s.presetId);
-    const pausedDelta =
-      s.phase === "paused" && s.pauseStartMs
-        ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
-        : 0;
-    const snapSessionId = s.sessionId;
-    const snapKind = s.kind;
-    const snapPresetId = s.presetId;
-    const snapCycleGroupId = s.cycleGroupId;
-    const snapRoundIndex = s.roundIndex;
-    const snapPlannedSec = s.plannedSec;
-    const snapPausedSec = s.accumulatedPausedSec + pausedDelta;
-    const snapPauseCount = s.pauseCount;
-    const snapStartedUtc = s.sessionStartedUtc;
-    const snapTaskId = s.activeTaskId;
-    const snapRules = s.rules;
-    const snapOverrides = new Map(s.sessionOverrides);
-    const snapTracking = s.settings.appTrackingEnabled;
-    const snapSegments = closeSegmentToList(s, nowUtc);
-    const fallbackActivities = buildLiveActivities(s.activities, s.currentActivity, nowMs);
-
-    discardedBackup = null;
-    pendingFeel = null;
-    lastDistractionAlertByPkg.clear();
-    clearActiveDistractionAlert();
-
-    const shouldPersist = totalWork >= 15;
-    const finishedId = snapKind === "focus" && totalWork >= FINISH_MIN_SEC ? snapSessionId : null;
-
-    const isLong = s.roundIndex >= s.roundsBeforeLong;
-    const breakKind: SessionKind = isLong ? "long_break" : "short_break";
-    const breakSec = Math.max(
-      60,
-      isLong ? (preset?.longBreakSec ?? 900) : (preset?.shortBreakSec ?? 300),
-    );
-
-    set({
-      phase: "runningBreak",
-      prePausePhase: null,
-      sessionId: generateId(),
-      kind: breakKind,
-      plannedSec: breakSec,
-      accumulatedActiveSec: 0,
-      accumulatedOvertimeSec: 0,
-      accumulatedPausedSec: 0,
-      pauseCount: 0,
-      runStartMs: nowMs,
-      pauseStartMs: null,
-      sessionStartedUtc: nowUtc,
-      segments: [],
-      currentSegmentStartUtc: nowUtc,
-      currentSegmentType: "active",
-      currentSegmentTaskId: null,
-      activities: [],
-      currentActivity: null,
-      elapsedSec: 0,
-      remainingSec: breakSec,
-      overtimeSec: 0,
-      breakComplete: false,
-      lastFinishedSessionId: finishedId,
-      feelPromptUntilUtc: finishedId ? nowUtc + FEEL_PROMPT_IDLE_SEC : null,
-    });
-    persistCheckpointFromState(get(), nowMs);
-    pushTimerNotification(get(), nowMs);
-
-    if (shouldPersist) {
-      void commitSessionAsync({
-        id: snapSessionId,
-        kind: snapKind,
-        mode: preset?.mode ?? "pomodoro",
-        presetId: snapPresetId,
-        cycleGroupId: snapCycleGroupId,
-        roundIndex: preset?.mode === "pomodoro" ? snapRoundIndex : null,
-        plannedSec: snapPlannedSec,
-        activeSec,
-        overtimeSec,
-        pausedSec: snapPausedSec,
-        pauseCount: snapPauseCount,
-        outcome: computeSessionOutcome(activeSec, overtimeSec, snapPlannedSec),
-        startedAtUtc: snapStartedUtc,
-        endedAtUtc: nowUtc,
-        nowMs,
-        taskId: snapKind === "focus" ? snapTaskId : null,
-        segments: snapSegments,
-        fallbackActivities,
-        rules: snapRules,
-        overrides: snapOverrides,
-        trackingEnabled: snapTracking,
-        finishRoundsTotal: s.roundsBeforeLong,
-        onDone: (finish) => {
-          showFinish(set, get, finish);
-          if (get().phase !== "idle") {
-            persistCheckpointFromState(get(), Date.now());
-          }
-          get().refreshData();
-          triggerDeltaPush();
-        },
-      });
-    } else {
-      get().refreshData();
-    }
+    beginBreak(set, get, Date.now());
   },
 
   skipBreak: () => {
     const s = get();
+    // Pressed twice, or on an old picture: it would throw the new focus session away
+    if (s.kind === "focus" || s.phase === "idle" || !s.sessionId) return;
     if (s.companion.kind === "mirroring") {
       sendRemoteCommand(get, { command: "skip_break" });
       return;
@@ -2807,39 +3191,37 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     const nowUtc = Math.floor(nowMs / 1000);
     const preset = s.presets.find((p) => p.id === s.presetId);
 
-    if (s.kind !== "focus" && s.phase !== "idle" && s.sessionId) {
-      const { activeSec } = computeDisplayCounters(s, nowMs);
-      const pausedDelta =
-        s.phase === "paused" && s.pauseStartMs
-          ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
-          : 0;
-      commitSession({
-        id: s.sessionId,
-        kind: s.kind,
-        mode: preset?.mode ?? "pomodoro",
-        presetId: s.presetId,
-        cycleGroupId: s.cycleGroupId,
-        roundIndex: preset?.mode === "pomodoro" ? s.roundIndex : null,
-        plannedSec: s.plannedSec,
-        activeSec,
-        overtimeSec: 0,
-        pausedSec: s.accumulatedPausedSec + pausedDelta,
-        pauseCount: s.pauseCount,
-        outcome: "skipped",
-        startedAtUtc: s.sessionStartedUtc,
-        endedAtUtc: nowUtc,
-        taskId: null,
-        activities: [],
-        segments: closeSegmentToList(s, nowUtc),
-      });
-    }
+    const { activeSec } = computeDisplayCounters(s, nowMs);
+    const pausedDelta =
+      s.phase === "paused" && s.pauseStartMs
+        ? Math.floor(Math.max(0, nowMs - s.pauseStartMs) / 1000)
+        : 0;
+    commitSession({
+      id: s.sessionId,
+      kind: s.kind,
+      mode: preset?.mode ?? "pomodoro",
+      presetId: s.presetId,
+      cycleGroupId: s.cycleGroupId,
+      roundIndex: preset?.mode === "pomodoro" ? s.roundIndex : null,
+      plannedSec: s.plannedSec,
+      activeSec,
+      overtimeSec: 0,
+      pausedSec: s.accumulatedPausedSec + pausedDelta,
+      pauseCount: s.pauseCount,
+      outcome: "skipped",
+      startedAtUtc: s.sessionStartedUtc,
+      endedAtUtc: nowUtc,
+      taskId: null,
+      activities: [],
+      segments: closeSegmentToList(s, nowUtc),
+    });
 
     discardedBackup = null;
     pendingFeel = null;
     lastDistractionAlertByPkg.clear();
     clearActiveDistractionAlert();
 
-    const nextRound = s.roundIndex >= s.roundsBeforeLong ? 1 : s.roundIndex + 1;
+    const nextRound = roundAfterBreak(s.roundIndex, s.roundsBeforeLong);
     const isPomodoro = (preset?.mode ?? "pomodoro") === "pomodoro";
     const nextCycleGroupId = isPomodoro
       ? nextRound === 1 || !s.cycleGroupId
@@ -2880,9 +3262,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     persistCheckpointFromState(get(), nowMs);
     pushTimerNotification(get(), nowMs);
     get().refreshData();
-    if (s.kind !== "focus" && s.phase !== "idle" && s.sessionId) {
-      triggerDeltaPush();
-    }
+    triggerDeltaPush();
   },
 
   clearFinish: () => {
@@ -2912,6 +3292,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       elapsedSec: 0,
       overtimeSec: 0,
     });
+    pushTimerNotification(get(), Date.now());
   },
 
   setUsualPreset: (presetId) => {
@@ -2998,6 +3379,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
     if (get().phase === "idle" && get().companion.kind !== "mirroring") {
       get().selectPreset(saved.id);
     }
+    pushTimerNotification(get(), Date.now());
     triggerDeltaPush();
   },
 
@@ -3009,6 +3391,7 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       const def = presets.find((p) => p.isDefault) ?? presets[0];
       if (def) get().selectPreset(def.id);
     }
+    pushTimerNotification(get(), Date.now());
     triggerDeltaPush();
   },
 
@@ -3076,17 +3459,16 @@ export const useLocusStore = create<LocusState>((set, get) => ({
       activeTaskId: s.activeTaskId != null && ids.includes(s.activeTaskId) ? null : s.activeTaskId,
     }));
     syncAlarmsFromDb();
+    pushTimerNotification(get(), Date.now());
     triggerDeltaPush();
   },
 
   updateSettings: (patch) => {
     const next = saveSettings({ ...get().settings, ...patch });
     set({ settings: next });
-    if (patch.appTrackingEnabled !== undefined) {
-      pushTimerNotification(get(), Date.now());
-      if (!patch.appTrackingEnabled) {
-        clearActiveDistractionAlert();
-      }
+    pushTimerNotification(get(), Date.now());
+    if (patch.appTrackingEnabled === false) {
+      clearActiveDistractionAlert();
     }
     triggerDeltaPush();
   },

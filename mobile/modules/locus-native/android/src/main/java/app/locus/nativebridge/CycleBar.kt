@@ -14,13 +14,31 @@ import kotlin.math.abs
  * as its planned time. Only Android 16 and up can draw it.
  */
 internal class CycleBar private constructor(
-  private val segments: List<Segment>,
-  private val current: Int,
+  private val cycle: List<Segment>,
+  private val place: Int,
   private val elapsedSec: Int,
   /** When the running segment ends, or null while the bar stands still. */
   val endsAtMs: Long?
 ) {
   private data class Segment(val isBreak: Boolean, val sec: Int)
+
+  private val segments: List<Segment>
+  private val current: Int
+
+  init {
+    val joined = cycle.toMutableList()
+    var at = place
+    // Long cycles: join the segments furthest from the current one, which keeps every length right
+    while (joined.size > MAX_SEGMENTS) {
+      val atStart = at > joined.lastIndex - at
+      val first = if (atStart) 0 else joined.lastIndex - 1
+      val removed = joined.removeAt(first)
+      joined[first] = removed.copy(sec = removed.sec + joined[first].sec)
+      if (atStart) at--
+    }
+    segments = joined
+    current = at
+  }
 
   private val startSec = segments.take(current).sumOf { it.sec }
   private val totalSec = segments.sumOf { it.sec }
@@ -37,6 +55,22 @@ internal class CycleBar private constructor(
     val position = positionSec(nowMs)
     val ended = position == startSec + segments[current].sec
     return position != shownSec && (ended || abs(position - shownSec) >= totalSec / 300)
+  }
+
+  /** The bar for a [state] that came after the one this was made for, while JS was asleep. */
+  fun follow(state: LockState): CycleBar? = when (state.kind) {
+    LockState.Kind.OVERTIME, LockState.Kind.ENDED -> CycleBar(cycle, place, cycle[place].sec, null)
+    LockState.Kind.BREAK -> {
+      val next = if (cycle[place].isBreak) place else place + 1
+      val clock = state.clock as? LockState.Clock.Down
+      if (next in cycle.indices && clock != null) CycleBar(cycle, next, 0, clock.endsAtMs) else null
+    }
+    LockState.Kind.BREAK_OVER -> {
+      // A focus round and its break for each round
+      val next = (state.bar?.index ?: -1) * 2
+      if (cycle.size > 1 && next in cycle.indices) CycleBar(cycle, next, 0, null) else null
+    }
+    else -> null
   }
 
   fun style(context: Context, nowMs: Long, mood: BotMood): NotificationCompat.ProgressStyle {
@@ -80,21 +114,12 @@ internal class CycleBar private constructor(
       return try {
         val cycle = JSONObject(json)
         val list = cycle.getJSONArray("segments")
-        val segments = MutableList(list.length()) {
+        val segments = List(list.length()) {
           val segment = list.getJSONObject(it)
           Segment(segment.getString("kind") == "break", segment.getInt("sec").coerceAtLeast(1))
         }
-        var current = cycle.getInt("current")
+        val current = cycle.getInt("current")
         if (current !in segments.indices) return null
-
-        // Long cycles: join the segments furthest from the current one, which keeps every length right
-        while (segments.size > MAX_SEGMENTS) {
-          val atStart = current > segments.lastIndex - current
-          val first = if (atStart) 0 else segments.lastIndex - 1
-          val joined = segments.removeAt(first)
-          segments[first] = joined.copy(sec = joined.sec + segments[first].sec)
-          if (atStart) current--
-        }
 
         val running = intent.getBooleanExtra(FocusTimerService.EXTRA_HAS_CHRONO, false) &&
           intent.getBooleanExtra(FocusTimerService.EXTRA_COUNT_DOWN, true)

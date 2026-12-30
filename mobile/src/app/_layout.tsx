@@ -25,6 +25,7 @@ export default function RootLayout() {
   const init = useLocusStore((s) => s.init);
   const tick = useLocusStore((s) => s.tick);
   const onAppForeground = useLocusStore((s) => s.onAppForeground);
+  const onAppBackground = useLocusStore((s) => s.onAppBackground);
   const refreshActivity = useLocusStore((s) => s.refreshActivity);
   const syncUsageFromOs = useLocusStore((s) => s.syncUsageFromOs);
   const ready = useLocusStore((s) => s.ready);
@@ -45,10 +46,12 @@ export default function RootLayout() {
         useUpdateStore.getState().onForeground();
         const { settings, welcomeStep } = useLocusStore.getState();
         if (settings.autoCheckUpdates && welcomeStep === null) useUpdateStore.getState().checkIfDue();
+      } else if (state === "background") {
+        onAppBackground();
       }
     });
     return () => sub.remove();
-  }, [init, tick, onAppForeground, refreshActivity, syncUsageFromOs]);
+  }, [init, tick, onAppForeground, onAppBackground, refreshActivity, syncUsageFromOs]);
 
   // Quiet update check shortly after launch, if allowed (same as the desktop app). Not over the welcome screens.
   useEffect(() => {

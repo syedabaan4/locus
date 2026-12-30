@@ -11,17 +11,58 @@ export interface TimerNotificationPayload {
   subtitle: string;
   chronometerBaseMs: number | null;
   countDown: boolean;
-  showPause: boolean;
-  showResume: boolean;
-  showStartBreak: boolean;
-  showSkipBreak: boolean;
-  showStop: boolean;
   monitorUsage?: boolean;
   /** The whole cycle, drawn as a bar on Android 16 and up. Null for Flow, which has no end. */
   cycle?: TimerCycle | null;
   /** Short text for the status bar chip while no clock is running. */
   chipText?: string | null;
   mood?: BotMood;
+  /** What the lock screen shows. Null while no timer is open. */
+  lock?: LockState | null;
+}
+
+export type TimerAction =
+  | "tick"
+  | "pause"
+  | "resume"
+  | "stop"
+  | "start_break"
+  | "skip_break"
+  | "start_round"
+  | "away_leave_out"
+  | "away_count";
+
+export type LockKind =
+  | "focus"
+  | "flow"
+  | "overtime"
+  | "paused"
+  | "break"
+  | "breakPaused"
+  | "breakOver"
+  | "away"
+  | "ended";
+
+/**
+ * Everything the lock screen shows, mirrored by `LockState.kt`. JS is asleep while the phone is
+ * locked, so a countdown has to say what comes after it in `next`.
+ */
+export interface LockState {
+  kind: LockKind;
+  /** Times are this phone's clock, in milliseconds. */
+  clock: { mode: "down" | "up"; atMs: number } | { mode: "still"; sec: number };
+  /** The task, or the kind of break. */
+  label: string;
+  /** Null while counting down: the phone then writes "Until 16:33" itself. */
+  meta: string | null;
+  /** The rounds, or one bar for a break. `index` counts from 0. Null in Flow. */
+  bar: { total: number; index: number; lengthSec: number; doneSec: number } | null;
+  primary: { action: TimerAction; label: string } | null;
+  secondary: { action: TimerAction; label: string } | null;
+  mood: BotMood;
+  /** When to stop showing it by itself. Null while a session is open. */
+  expiresAtMs: number | null;
+  next: LockState | null;
 }
 
 export interface TimerCycle {
@@ -73,8 +114,14 @@ export interface BackgroundUsageTickEvent {
   nowMs: number;
 }
 
+/** The timer that covers the lock screen, off by default. `allowed` is whether Android lets it open. */
+export interface LockScreenViewStatus {
+  enabled: boolean;
+  allowed: boolean;
+}
+
 export interface NativeActionEvent {
-  action: "pause" | "resume" | "stop" | "start_break" | "skip_break" | "snooze_reminder";
+  action: "snooze_reminder";
   taskId?: string;
 }
 
@@ -122,6 +169,10 @@ interface LocusNativeSpec {
   requestBatteryExemption(): Promise<void>;
   notifyAlert(payloadJson: string): Promise<void>;
   cancelNotification(notifId: number): Promise<void>;
+  setLockScreenView(enabled: boolean): Promise<void>;
+  getLockScreenView(): Promise<LockScreenViewStatus>;
+  openLockScreenViewSettings(): Promise<void>;
+  closedAtMs(sinceMs: number): number | null;
   queryUsageIntervals(startMs: number, endMs: number, cachedPackagesJson: string): Promise<string>;
   queryPickups(startMs: number, endMs: number): Promise<string | null>;
   listInstalledApps(): Promise<string>;
@@ -240,6 +291,8 @@ export const locusNative = {
     vibrate: boolean;
     /** Shows the bot in place of the Locus mark. */
     mood?: BotMood;
+    /** The timer shows the same, so the alert leaves the lock screen after a few seconds. */
+    timerSays?: boolean;
   }): Promise<void> {
     if (!nativeMod) return;
     await nativeMod.notifyAlert(JSON.stringify(payload));
@@ -248,6 +301,32 @@ export const locusNative = {
   async cancelNotification(notifId: number): Promise<void> {
     if (!nativeMod || typeof nativeMod.cancelNotification !== "function") return;
     await nativeMod.cancelNotification(notifId);
+  },
+
+  async setLockScreenView(enabled: boolean): Promise<void> {
+    if (!nativeMod || typeof nativeMod.setLockScreenView !== "function") return;
+    await nativeMod.setLockScreenView(enabled);
+  },
+
+  /** Null in a build without the full-screen timer. */
+  async getLockScreenView(): Promise<LockScreenViewStatus | null> {
+    if (!nativeMod || typeof nativeMod.getLockScreenView !== "function") return null;
+    return nativeMod.getLockScreenView();
+  },
+
+  async openLockScreenViewSettings(): Promise<void> {
+    if (!nativeMod || typeof nativeMod.openLockScreenViewSettings !== "function") return;
+    await nativeMod.openLockScreenViewSettings();
+  },
+
+  /** When Locus was first closed after `sinceMs`, by Android or by turning the phone off. Null if nobody knows. */
+  closedAtMs(sinceMs: number): number | null {
+    if (!nativeMod || typeof nativeMod.closedAtMs !== "function") return null;
+    try {
+      return nativeMod.closedAtMs(sinceMs);
+    } catch {
+      return null;
+    }
   },
 
   async queryUsageIntervals(

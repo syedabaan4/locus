@@ -51,7 +51,9 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/support/setup.mjs --test \"test/*.test.ts\"",
+    "test:fixtures": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/support/setup.mjs test/support/write-fixtures.ts"
   },
   "private": true,
   "overrides": {

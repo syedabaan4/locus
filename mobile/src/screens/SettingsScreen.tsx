@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Text } from "@/components/ui/text";
 import { cn } from "@/lib/utils";
-import { locusNative } from "@/native/locusNative";
+import { locusNative, type LockScreenViewStatus } from "@/native/locusNative";
 import { friendlySyncError, offlineHint, syncSummary } from "@/sync/copy";
 import { useShallow } from "zustand/react/shallow";
 import { Uniwind } from "uniwind";
@@ -71,6 +71,7 @@ export function SettingsScreen() {
     useShallow((s) => ({ supported: s.supported, currentVersion: s.currentVersion, available: s.available, upToDate: s.upToDate, phase: s.phase })),
   );
   const [perms, setPerms] = useState<AndroidPermissionsStatus | null>(null);
+  const [lockView, setLockView] = useState<LockScreenViewStatus | null>(null);
   const [pairOpen, setPairOpen] = useState(false);
   const [computerOpen, setComputerOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
@@ -82,6 +83,7 @@ export function SettingsScreen() {
 
   const refreshPerms = useCallback(() => {
     void locusNative.getPermissions().then(setPerms).catch(() => undefined);
+    void locusNative.getLockScreenView().then(setLockView).catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -91,6 +93,11 @@ export function SettingsScreen() {
     });
     return () => sub.remove();
   }, [refreshPerms]);
+
+  const setLockViewEnabled = (enabled: boolean) => {
+    setLockView((v) => v && { ...v, enabled });
+    void locusNative.setLockScreenView(enabled).then(refreshPerms).catch(refreshPerms);
+  };
 
   // Computer sessions and phone sessions have their own setting; this switch covers both, and
   // reads as on while either still records.
@@ -269,6 +276,27 @@ export function SettingsScreen() {
           <SettingRow title="Session and break alerts" description="Notify and vibrate when a session or break ends.">
             <Switch checked={settings.soundEnabled} onCheckedChange={(v) => updateSettings({ soundEnabled: v })} />
           </SettingRow>
+          {lockView ? (
+            <SettingRow
+              title="Full-screen timer when locked"
+              description={
+                lockView.enabled && !lockView.allowed
+                  ? "Android doesn't let Locus cover the lock screen yet."
+                  : lockView.enabled && perms && !perms.notifications
+                    ? "Can't open while notifications are off."
+                    : "Covers the lock screen while a session runs. Stays on, dimmed, while charging."
+              }
+            >
+              <View className="flex-row items-center gap-3">
+                {lockView.enabled && !lockView.allowed ? (
+                  <Button variant="outline" size="sm" onPress={() => void locusNative.openLockScreenViewSettings()}>
+                    <Text>Allow</Text>
+                  </Button>
+                ) : null}
+                <Switch checked={lockView.enabled} onCheckedChange={setLockViewEnabled} />
+              </View>
+            </SettingRow>
+          ) : null}
           <LinkRow title="Deadline reminders" onPress={() => router.push("/reminders")} />
         </List>
       </View>

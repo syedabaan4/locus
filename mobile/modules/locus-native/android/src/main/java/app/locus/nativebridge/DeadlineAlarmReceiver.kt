@@ -52,6 +52,7 @@ class DeadlineAlarmReceiver : BroadcastReceiver() {
       dueAtMs: Long,
       taskTitle: String?,
       mood: BotMood? = null,
+      timeoutMs: Long? = null,
     ) {
       FocusTimerService.ensureChannels(context)
       val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -79,6 +80,7 @@ class DeadlineAlarmReceiver : BroadcastReceiver() {
         .setCategory(NotificationCompat.CATEGORY_REMINDER)
         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
 
+      if (timeoutMs != null) builder.setTimeoutAfter(timeoutMs)
       if (mood == BotMood.ANGRY) builder.setLargeIcon(Icon.createWithResource(context, R.drawable.bot_angry_large))
       if (contentPending != null) builder.setContentIntent(contentPending)
 

@@ -1,0 +1,792 @@
+{
+  "nowMs": 1798647378000,
+  "states": {
+    "focus": {
+      "label": "Draft the pairing guide",
+      "bar": {
+        "total": 4,
+        "index": 1,
+        "lengthSec": 1500,
+        "doneSec": 1002
+      },
+      "mood": "awake",
+      "expiresAtMs": null,
+      "next": {
+        "kind": "overtime",
+        "clock": {
+          "mode": "up",
+          "atMs": 1798647876000
+        },
+        "label": "Draft the pairing guide",
+        "meta": "Overtime",
+        "bar": {
+          "total": 4,
+          "index": 1,
+          "lengthSec": 1500,
+          "doneSec": 1500
+        },
+        "primary": {
+          "action": "start_break",
+          "label": "Start break"
+        },
+        "secondary": {
+          "action": "stop",
+          "label": "Stop"
+        },
+        "mood": "awake",
+        "expiresAtMs": null,
+        "next": null
+      },
+      "kind": "focus",
+      "clock": {
+        "mode": "down",
+        "atMs": 1798647876000
+      },
+      "meta": null,
+      "primary": {
+        "action": "pause",
+        "label": "Pause"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      }
+    },
+    "focusNoTask": {
+      "label": "",
+      "bar": {
+        "total": 4,
+        "index": 1,
+        "lengthSec": 1500,
+        "doneSec": 1002
+      },
+      "mood": "awake",
+      "expiresAtMs": null,
+      "next": {
+        "kind": "overtime",
+        "clock": {
+          "mode": "up",
+          "atMs": 1798647876000
+        },
+        "label": "",
+        "meta": "Overtime",
+        "bar": {
+          "total": 4,
+          "index": 1,
+          "lengthSec": 1500,
+          "doneSec": 1500
+        },
+        "primary": {
+          "action": "start_break",
+          "label": "Start break"
+        },
+        "secondary": {
+          "action": "stop",
+          "label": "Stop"
+        },
+        "mood": "awake",
+        "expiresAtMs": null,
+        "next": null
+      },
+      "kind": "focus",
+      "clock": {
+        "mode": "down",
+        "atMs": 1798647876000
+      },
+      "meta": null,
+      "primary": {
+        "action": "pause",
+        "label": "Pause"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      }
+    },
+    "focusAngry": {
+      "label": "Draft the pairing guide",
+      "bar": {
+        "total": 4,
+        "index": 1,
+        "lengthSec": 1500,
+        "doneSec": 1002
+      },
+      "mood": "angry",
+      "expiresAtMs": null,
+      "next": {
+        "kind": "overtime",
+        "clock": {
+          "mode": "up",
+          "atMs": 1798647876000
+        },
+        "label": "Draft the pairing guide",
+        "meta": "Overtime",
+        "bar": {
+          "total": 4,
+          "index": 1,
+          "lengthSec": 1500,
+          "doneSec": 1500
+        },
+        "primary": {
+          "action": "start_break",
+          "label": "Start break"
+        },
+        "secondary": {
+          "action": "stop",
+          "label": "Stop"
+        },
+        "mood": "angry",
+        "expiresAtMs": null,
+        "next": null
+      },
+      "kind": "focus",
+      "clock": {
+        "mode": "down",
+        "atMs": 1798647876000
+      },
+      "meta": null,
+      "primary": {
+        "action": "pause",
+        "label": "Pause"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      }
+    },
+    "focusThenBreak": {
+      "label": "Draft the pairing guide",
+      "bar": {
+        "total": 4,
+        "index": 1,
+        "lengthSec": 1500,
+        "doneSec": 1002
+      },
+      "mood": "awake",
+      "expiresAtMs": null,
+      "next": {
+        "kind": "break",
+        "clock": {
+          "mode": "down",
+          "atMs": 1798648176000
+        },
+        "label": "Short break",
+        "meta": null,
+        "bar": {
+          "total": 1,
+          "index": 0,
+          "lengthSec": 300,
+          "doneSec": 0
+        },
+        "primary": {
+          "action": "skip_break",
+          "label": "Skip break"
+        },
+        "secondary": {
+          "action": "stop",
+          "label": "Stop"
+        },
+        "mood": "resting",
+        "expiresAtMs": null,
+        "next": {
+          "kind": "breakOver",
+          "clock": {
+            "mode": "still",
+            "sec": 1500
+          },
+          "label": "Draft the pairing guide",
+          "meta": "Break over",
+          "bar": {
+            "total": 4,
+            "index": 2,
+            "lengthSec": 1500,
+            "doneSec": 0
+          },
+          "primary": {
+            "action": "start_round",
+            "label": "Start round 3"
+          },
+          "secondary": null,
+          "mood": "awake",
+          "expiresAtMs": 1798649976000,
+          "next": null
+        }
+      },
+      "kind": "focus",
+      "clock": {
+        "mode": "down",
+        "atMs": 1798647876000
+      },
+      "meta": null,
+      "primary": {
+        "action": "pause",
+        "label": "Pause"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      }
+    },
+    "focusThenLongBreak": {
+      "label": "Draft the pairing guide",
+      "bar": {
+        "total": 4,
+        "index": 3,
+        "lengthSec": 1500,
+        "doneSec": 1002
+      },
+      "mood": "awake",
+      "expiresAtMs": null,
+      "next": {
+        "kind": "break",
+        "clock": {
+          "mode": "down",
+          "atMs": 1798648776000
+        },
+        "label": "Long break",
+        "meta": null,
+        "bar": {
+          "total": 1,
+          "index": 0,
+          "lengthSec": 900,
+          "doneSec": 0
+        },
+        "primary": {
+          "action": "skip_break",
+          "label": "Skip break"
+        },
+        "secondary": {
+          "action": "stop",
+          "label": "Stop"
+        },
+        "mood": "resting",
+        "expiresAtMs": null,
+        "next": {
+          "kind": "breakOver",
+          "clock": {
+            "mode": "still",
+            "sec": 1500
+          },
+          "label": "Draft the pairing guide",
+          "meta": "Break over",
+          "bar": {
+            "total": 4,
+            "index": 0,
+            "lengthSec": 1500,
+            "doneSec": 0
+          },
+          "primary": {
+            "action": "start_round",
+            "label": "Start focus"
+          },
+          "secondary": null,
+          "mood": "awake",
+          "expiresAtMs": 1798650576000,
+          "next": null
+        }
+      },
+      "kind": "focus",
+      "clock": {
+        "mode": "down",
+        "atMs": 1798647876000
+      },
+      "meta": null,
+      "primary": {
+        "action": "pause",
+        "label": "Pause"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      }
+    },
+    "focusTwelveRounds": {
+      "label": "Draft the pairing guide",
+      "bar": {
+        "total": 12,
+        "index": 10,
+        "lengthSec": 1500,
+        "doneSec": 1002
+      },
+      "mood": "awake",
+      "expiresAtMs": null,
+      "next": {
+        "kind": "overtime",
+        "clock": {
+          "mode": "up",
+          "atMs": 1798647876000
+        },
+        "label": "Draft the pairing guide",
+        "meta": "Overtime",
+        "bar": {
+          "total": 12,
+          "index": 10,
+          "lengthSec": 1500,
+          "doneSec": 1500
+        },
+        "primary": {
+          "action": "start_break",
+          "label": "Start break"
+        },
+        "secondary": {
+          "action": "stop",
+          "label": "Stop"
+        },
+        "mood": "awake",
+        "expiresAtMs": null,
+        "next": null
+      },
+      "kind": "focus",
+      "clock": {
+        "mode": "down",
+        "atMs": 1798647876000
+      },
+      "meta": null,
+      "primary": {
+        "action": "pause",
+        "label": "Pause"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      }
+    },
+    "flow": {
+      "label": "Draft the pairing guide",
+      "bar": null,
+      "mood": "awake",
+      "expiresAtMs": null,
+      "next": null,
+      "kind": "flow",
+      "clock": {
+        "mode": "up",
+        "atMs": 1798643050000
+      },
+      "meta": "Flow",
+      "primary": {
+        "action": "pause",
+        "label": "Pause"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      }
+    },
+    "overtime": {
+      "kind": "overtime",
+      "clock": {
+        "mode": "up",
+        "atMs": 1798647181000
+      },
+      "label": "Draft the pairing guide",
+      "meta": "Overtime",
+      "bar": {
+        "total": 4,
+        "index": 1,
+        "lengthSec": 1500,
+        "doneSec": 1500
+      },
+      "primary": {
+        "action": "start_break",
+        "label": "Start break"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      },
+      "mood": "awake",
+      "expiresAtMs": null,
+      "next": null
+    },
+    "paused": {
+      "label": "Draft the pairing guide",
+      "bar": {
+        "total": 4,
+        "index": 1,
+        "lengthSec": 1500,
+        "doneSec": 1002
+      },
+      "mood": "awake",
+      "expiresAtMs": null,
+      "next": null,
+      "kind": "paused",
+      "clock": {
+        "mode": "still",
+        "sec": 498
+      },
+      "meta": "Paused",
+      "primary": {
+        "action": "resume",
+        "label": "Resume"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      }
+    },
+    "pausedFlow": {
+      "label": "Draft the pairing guide",
+      "bar": null,
+      "mood": "awake",
+      "expiresAtMs": null,
+      "next": null,
+      "kind": "paused",
+      "clock": {
+        "mode": "still",
+        "sec": 4328
+      },
+      "meta": "Paused",
+      "primary": {
+        "action": "resume",
+        "label": "Resume"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      }
+    },
+    "pausedOvertime": {
+      "label": "Draft the pairing guide",
+      "bar": {
+        "total": 4,
+        "index": 1,
+        "lengthSec": 1500,
+        "doneSec": 1500
+      },
+      "mood": "awake",
+      "expiresAtMs": null,
+      "next": null,
+      "kind": "paused",
+      "clock": {
+        "mode": "still",
+        "sec": 197
+      },
+      "meta": "Paused",
+      "primary": {
+        "action": "resume",
+        "label": "Resume"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      }
+    },
+    "break": {
+      "kind": "break",
+      "clock": {
+        "mode": "down",
+        "atMs": 1798647584000
+      },
+      "label": "Short break",
+      "meta": null,
+      "bar": {
+        "total": 1,
+        "index": 0,
+        "lengthSec": 300,
+        "doneSec": 94
+      },
+      "primary": {
+        "action": "skip_break",
+        "label": "Skip break"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      },
+      "mood": "resting",
+      "expiresAtMs": null,
+      "next": {
+        "kind": "breakOver",
+        "clock": {
+          "mode": "still",
+          "sec": 1500
+        },
+        "label": "Draft the pairing guide",
+        "meta": "Break over",
+        "bar": {
+          "total": 4,
+          "index": 2,
+          "lengthSec": 1500,
+          "doneSec": 0
+        },
+        "primary": {
+          "action": "start_round",
+          "label": "Start round 3"
+        },
+        "secondary": null,
+        "mood": "awake",
+        "expiresAtMs": 1798649384000,
+        "next": null
+      }
+    },
+    "longBreak": {
+      "kind": "break",
+      "clock": {
+        "mode": "down",
+        "atMs": 1798648184000
+      },
+      "label": "Long break",
+      "meta": null,
+      "bar": {
+        "total": 1,
+        "index": 0,
+        "lengthSec": 900,
+        "doneSec": 94
+      },
+      "primary": {
+        "action": "skip_break",
+        "label": "Skip break"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      },
+      "mood": "resting",
+      "expiresAtMs": null,
+      "next": {
+        "kind": "breakOver",
+        "clock": {
+          "mode": "still",
+          "sec": 1500
+        },
+        "label": "Draft the pairing guide",
+        "meta": "Break over",
+        "bar": {
+          "total": 4,
+          "index": 0,
+          "lengthSec": 1500,
+          "doneSec": 0
+        },
+        "primary": {
+          "action": "start_round",
+          "label": "Start focus"
+        },
+        "secondary": null,
+        "mood": "awake",
+        "expiresAtMs": 1798649984000,
+        "next": null
+      }
+    },
+    "breakPaused": {
+      "label": "Short break",
+      "bar": {
+        "total": 1,
+        "index": 0,
+        "lengthSec": 300,
+        "doneSec": 94
+      },
+      "mood": "resting",
+      "expiresAtMs": null,
+      "next": null,
+      "kind": "breakPaused",
+      "clock": {
+        "mode": "still",
+        "sec": 206
+      },
+      "meta": "Paused",
+      "primary": {
+        "action": "resume",
+        "label": "Resume"
+      },
+      "secondary": {
+        "action": "stop",
+        "label": "Stop"
+      }
+    },
+    "breakOver": {
+      "kind": "breakOver",
+      "clock": {
+        "mode": "still",
+        "sec": 1500
+      },
+      "label": "Draft the pairing guide",
+      "meta": "Break over",
+      "bar": {
+        "total": 4,
+        "index": 2,
+        "lengthSec": 1500,
+        "doneSec": 0
+      },
+      "primary": {
+        "action": "start_round",
+        "label": "Start round 3"
+      },
+      "secondary": null,
+      "mood": "awake",
+      "expiresAtMs": 1798649118000,
+      "next": null
+    },
+    "breakOverNewCycle": {
+      "kind": "breakOver",
+      "clock": {
+        "mode": "still",
+        "sec": 1500
+      },
+      "label": "Draft the pairing guide",
+      "meta": "Break over",
+      "bar": {
+        "total": 4,
+        "index": 0,
+        "lengthSec": 1500,
+        "doneSec": 0
+      },
+      "primary": {
+        "action": "start_round",
+        "label": "Start focus"
+      },
+      "secondary": null,
+      "mood": "awake",
+      "expiresAtMs": 1798649118000,
+      "next": null
+    },
+    "away": {
+      "label": "Draft the pairing guide",
+      "bar": {
+        "total": 4,
+        "index": 1,
+        "lengthSec": 1500,
+        "doneSec": 1002
+      },
+      "mood": "awake",
+      "expiresAtMs": null,
+      "next": null,
+      "kind": "away",
+      "clock": {
+        "mode": "up",
+        "atMs": 1798647066000
+      },
+      "meta": "Away",
+      "primary": {
+        "action": "away_leave_out",
+        "label": "Leave it out"
+      },
+      "secondary": {
+        "action": "away_count",
+        "label": "Count it"
+      }
+    },
+    "focusComputerGone": {
+      "label": "Draft the pairing guide",
+      "bar": {
+        "total": 4,
+        "index": 1,
+        "lengthSec": 1500,
+        "doneSec": 1002
+      },
+      "mood": "awake",
+      "expiresAtMs": 1798649676000,
+      "next": null,
+      "kind": "focus",
+      "clock": {
+        "mode": "down",
+        "atMs": 1798647876000
+      },
+      "meta": "Computer not connected",
+      "primary": null,
+      "secondary": null
+    },
+    "overtimeComputerGone": {
+      "kind": "overtime",
+      "clock": {
+        "mode": "up",
+        "atMs": 1798647181000
+      },
+      "label": "Draft the pairing guide",
+      "meta": "Computer not connected",
+      "bar": {
+        "total": 4,
+        "index": 1,
+        "lengthSec": 1500,
+        "doneSec": 1500
+      },
+      "primary": null,
+      "secondary": null,
+      "mood": "awake",
+      "expiresAtMs": 1798649118000,
+      "next": null
+    },
+    "pausedComputerGone": {
+      "label": "Draft the pairing guide",
+      "bar": {
+        "total": 4,
+        "index": 1,
+        "lengthSec": 1500,
+        "doneSec": 1002
+      },
+      "mood": "awake",
+      "expiresAtMs": 1798649118000,
+      "next": null,
+      "kind": "paused",
+      "clock": {
+        "mode": "still",
+        "sec": 498
+      },
+      "meta": "Computer not connected",
+      "primary": null,
+      "secondary": null
+    },
+    "breakComputerGone": {
+      "kind": "break",
+      "clock": {
+        "mode": "down",
+        "atMs": 1798647584000
+      },
+      "label": "Short break",
+      "meta": "Computer not connected",
+      "bar": {
+        "total": 1,
+        "index": 0,
+        "lengthSec": 300,
+        "doneSec": 94
+      },
+      "primary": null,
+      "secondary": null,
+      "mood": "resting",
+      "expiresAtMs": 1798649384000,
+      "next": null
+    },
+    "breakOverComputerGone": {
+      "kind": "breakOver",
+      "clock": {
+        "mode": "still",
+        "sec": 1500
+      },
+      "label": "Draft the pairing guide",
+      "meta": "Break over",
+      "bar": {
+        "total": 4,
+        "index": 2,
+        "lengthSec": 1500,
+        "doneSec": 0
+      },
+      "primary": {
+        "action": "start_round",
+        "label": "Start round 3"
+      },
+      "secondary": null,
+      "mood": "awake",
+      "expiresAtMs": 1798649118000,
+      "next": null
+    },
+    "awayComputerGone": {
+      "label": "Draft the pairing guide",
+      "bar": {
+        "total": 4,
+        "index": 1,
+        "lengthSec": 1500,
+        "doneSec": 1002
+      },
+      "mood": "awake",
+      "expiresAtMs": 1798649118000,
+      "next": null,
+      "kind": "away",
+      "clock": {
+        "mode": "up",
+        "atMs": 1798647066000
+      },
+      "meta": "Computer not connected",
+      "primary": null,
+      "secondary": null
+    }
+  }
+}

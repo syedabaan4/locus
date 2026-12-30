@@ -10,6 +10,7 @@ import {
   updatePairedDeviceSync,
   upsertPairedDevice,
 } from "../db/queries";
+import { waitUntil } from "../lib/wait";
 import { locusNative } from "../native/locusNative";
 import type {
   ActivityEventRecord,
@@ -43,11 +44,6 @@ const MAX_OFFLINE_QUEUE = 50;
 /** The computer sends something every 15 s, so silence for longer is worth a check. */
 const BACKGROUND_QUIET_MS = 25_000;
 const PROBE_TIMEOUT_MS = 4000;
-
-async function waitUntil(done: () => boolean, timeoutMs: number): Promise<void> {
-  const endMs = Date.now() + timeoutMs;
-  while (!done() && Date.now() < endMs) await new Promise((r) => setTimeout(r, 100));
-}
 
 export interface SyncClientHandlers {
   onStatusChanged?: (status: SyncStatus) => void;

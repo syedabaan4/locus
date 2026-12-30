@@ -9,25 +9,16 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.util.Log
-import com.facebook.react.ReactApplication
-import com.facebook.react.ReactInstanceEventListener
-import com.facebook.react.bridge.Arguments
-import com.facebook.react.bridge.ReactContext
-import com.facebook.react.jstasks.HeadlessJsTaskConfig
-import com.facebook.react.jstasks.HeadlessJsTaskContext
-import com.facebook.react.jstasks.HeadlessJsTaskEventListener
 
 /**
  * Keeps the paired computer's connection going while no screen is open.
  *
  * The connection itself lives in JS. React Native pauses JS timers in the background, so nothing
- * there can retry by itself. This runs a short JS task (`KeepConnected`) when it's worth checking,
- * starting JS first if the process was just created. React Native's own HeadlessJsTaskService isn't
- * used because it holds a wake lock for as long as it lives; this one is held for one task at most.
+ * there can retry by itself. This runs a short JS task (`KeepConnected`) when it's worth checking (see
+ * [JsTasks]). React Native's own HeadlessJsTaskService isn't used because it holds a wake lock for as
+ * long as it lives; this one is held for one task at most.
  */
 internal object BackgroundConnection {
-  private const val TAG = "LocusBackground"
   private const val PREFS = "locus_background"
   private const val KEY_ENABLED = "enabled"
   private const val KEY_TITLE = "title"
@@ -56,48 +47,9 @@ internal object BackgroundConnection {
     main.post {
       val now = SystemClock.elapsedRealtime()
       if (!isEnabled(context) || now < busyUntilMs) return@post
-      val host = (context.applicationContext as? ReactApplication)?.reactHost ?: return@post
       busyUntilMs = now + TASK_TIMEOUT_MS
       holdAwake(context)
-      try {
-        val current = host.currentReactContext
-        if (current != null) {
-          runTask(current, reason)
-        } else {
-          host.addReactInstanceEventListener(object : ReactInstanceEventListener {
-            override fun onReactContextInitialized(context: ReactContext) {
-              host.removeReactInstanceEventListener(this)
-              main.post { runTask(context, reason) }
-            }
-          })
-          host.start()
-        }
-      } catch (e: Exception) {
-        Log.w(TAG, "Couldn't start the connection check: ${e.message}")
-        finish()
-      }
-    }
-  }
-
-  private fun runTask(context: ReactContext, reason: String) {
-    try {
-      val tasks = HeadlessJsTaskContext.getInstance(context)
-      var id = -1
-      val listener = object : HeadlessJsTaskEventListener {
-        override fun onHeadlessJsTaskStart(taskId: Int) = Unit
-
-        override fun onHeadlessJsTaskFinish(taskId: Int) {
-          if (taskId != id) return
-          tasks.removeTaskEventListener(this)
-          finish()
-        }
-      }
-      tasks.addTaskEventListener(listener)
-      val data = Arguments.createMap().apply { putString("reason", reason) }
-      id = tasks.startTask(HeadlessJsTaskConfig(TASK, data, TASK_TIMEOUT_MS, true))
-    } catch (e: Exception) {
-      Log.w(TAG, "Connection check failed: ${e.message}")
-      finish()
+      JsTasks.run(context, TASK, mapOf("reason" to reason), TASK_TIMEOUT_MS, ::finish)
     }
   }
 
