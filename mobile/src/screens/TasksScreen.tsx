@@ -5,6 +5,7 @@ import {
   CheckCheck,
   Inbox,
   ListChecks,
+  Pause,
   Play,
   Plus,
   Sun,
@@ -48,8 +49,8 @@ const BATCH_BUTTON = "flex-1 gap-1.5 px-2 pr-3";
 const describeTasks = (tasks: TaskItem[]) => (tasks.length === 1 ? `“${tasks[0].title}”` : `${tasks.length} tasks`);
 
 export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => void }) {
-  const { tasks, activeTaskId, phase, settings, editTask, setTaskDeadline, setTaskStatuses, removeTasks, updateSettings } = useLocusStore(
-    useShallow((s) => ({ tasks: s.tasks, activeTaskId: s.activeTaskId, phase: s.phase, settings: s.settings, editTask: s.editTask, setTaskDeadline: s.setTaskDeadline, setTaskStatuses: s.setTaskStatuses, removeTasks: s.removeTasks, updateSettings: s.updateSettings })),
+  const { tasks, activeTaskId, phase, kind, away, setActiveTask, pauseTimer, resumeTimer, settings, editTask, setTaskDeadline, setTaskStatuses, removeTasks, updateSettings } = useLocusStore(
+    useShallow((s) => ({ tasks: s.tasks, activeTaskId: s.activeTaskId, phase: s.phase, kind: s.kind, away: s.companion.kind === "mirroring" && s.companion.awaySinceMs != null, setActiveTask: s.setActiveTask, pauseTimer: s.pauseTimer, resumeTimer: s.resumeTimer, settings: s.settings, editTask: s.editTask, setTaskDeadline: s.setTaskDeadline, setTaskStatuses: s.setTaskStatuses, removeTasks: s.removeTasks, updateSettings: s.updateSettings })),
   );
 
   const [filter, setFilter] = useState<Filter>("today");
@@ -132,6 +133,24 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
       onAction: () => setTaskStatuses(ids, filter),
     });
   };
+
+  const focusing = phase !== "idle" && kind === "focus";
+  /** What a task's play button does: start a session, or steer the one under way without restarting its clock. */
+  const playFor = (t: TaskItem) => {
+    if (!focusing) return { label: "Start focusing", pauses: false, run: () => onStartTask(t.id) };
+    if (t.id !== activeTaskId) {
+      return {
+        label: "Switch to this task",
+        pauses: false,
+        run: () => {
+          setActiveTask(t.id);
+          if (phase === "paused") resumeTimer();
+        },
+      };
+    }
+    return phase === "paused" ? { label: "Resume", pauses: false, run: resumeTimer } : { label: "Pause", pauses: true, run: pauseTimer };
+  };
+  const actionsPlay = actionsFor && playFor(actionsFor);
 
   const planForToday = (t: TaskItem) => {
     // The row may not have redrawn yet when a second tap lands
@@ -267,10 +286,12 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
               value={f.value}
               isFirst={i === 0}
               isLast={i === FILTERS.length - 1}
-              className="flex-1 shrink gap-1.5"
+              className="flex-1 shrink"
             >
-              <Text>{f.label}</Text>
-              <Text className="text-xs text-muted-foreground tabular-nums">{count(f.value)}</Text>
+              <View className="flex-row items-baseline gap-1.5">
+                <Text>{f.label}</Text>
+                <Text className="text-xs text-muted-foreground tabular-nums">{count(f.value)}</Text>
+              </View>
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
@@ -293,7 +314,8 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
             const done = t.status === "done";
             const planned = filter === "backlog" && t.status === "today";
             const picked = selectedIds?.includes(t.id) ?? false;
-            const inFocus = t.id === activeTaskId && phase !== "idle";
+            const inFocus = t.id === activeTaskId && focusing;
+            const play = playFor(t);
             const deadline = t.dueAtUtc != null && !done ? formatDeadlineChip(t.dueAtUtc, nowUtc) : null;
             const metaParts: { text: string; cls?: string }[] = [];
             if (t.actualSec > 0) {
@@ -393,10 +415,11 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
                       variant="ghost"
                       size="icon-sm"
                       className="rounded-full"
-                      accessibilityLabel={`Start focusing on ${t.title}`}
-                      onPress={() => onStartTask(t.id)}
+                      disabled={away}
+                      accessibilityLabel={`${play.label}: ${t.title}`}
+                      onPress={play.run}
                     >
-                      <Icon as={Play} className="size-4" fill="currentColor" />
+                      <Icon as={play.pauses ? Pause : Play} className="size-4" fill="currentColor" />
                     </Button>
                   ) : null}
                 </Pressable>
@@ -410,12 +433,13 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
       <Sheet open={actionsFor != null} onClose={() => setActionsFor(null)} title={actionsFor?.title ?? ""}>
         {actionsFor && (
           <View>
-            {actionsFor.status !== "done" && (
+            {/* Away asks what to do with the time first */}
+            {actionsFor.status !== "done" && actionsPlay && !away && (
               <SheetOption
-                label="Start focusing"
-                leading={<Icon as={Play} className="size-4" fill="currentColor" />}
+                label={actionsPlay.label}
+                leading={<Icon as={actionsPlay.pauses ? Pause : Play} className="size-4" fill="currentColor" />}
                 onPress={() => {
-                  onStartTask(actionsFor.id);
+                  actionsPlay.run();
                   setActionsFor(null);
                 }}
               />

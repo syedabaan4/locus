@@ -134,6 +134,7 @@ LOCALAPPDATA="$(cygpath -w "$PWD")\\target\\dev-data" ./target/debug/locus.exe
   - popover: Space, Ctrl+1–3, Ctrl+,, Ctrl+Z (undo), and Esc;
   - dashboard: Ctrl+1–5, Ctrl+,, and `[` / `]`.
 - **Selecting tasks.** The button beside the lists, "Select" in a task's menu or Ctrl+click starts it; Shift+click takes a range, Ctrl+A takes all and Esc ends it. The bar replaces the "Add a task" box, which keeps its text. Round boxes complete a task, square ones select it. The phone app works the same way.
+- **A task's play button.** It starts a session only when idle or on a break. During focus it switches the task or pauses, and never restarts the clock; while Away it is disabled, because the prompt comes first. New tasks go on top. The phone app works the same way.
 - **Destructive actions.** Hide the item immediately and show an Undo toast with `useUndoableDelete` (or backend restore for active session discard). Don't use a confirm dialog.
 - **Motion.**
   - Use `motion/react` with `MotionConfig reducedMotion="user"` for view transitions and `RollingDigits` (170 ms).

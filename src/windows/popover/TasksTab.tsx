@@ -11,6 +11,7 @@ import {
   Inbox,
   ListChecks,
   MoreHorizontal,
+  Pause,
   Play,
   Plus,
   Sun,
@@ -54,6 +55,8 @@ import { cn } from "@/lib/utils";
 interface TasksTabProps {
   tasks: TaskItem[];
   activeTaskId: string | null;
+  /** The focus session under way. "none" when idle or on a break. */
+  focus: "none" | "running" | "paused" | "away";
   settings: AppSettings | null;
   draftDeadline: DeadlineDraft | null;
   onOpenTaskDeadline: (task: TaskItem) => void;
@@ -62,6 +65,9 @@ interface TasksTabProps {
   onToggleAutoSort: () => void;
   onTasksUpdated: () => Promise<void>;
   onStartTask: (taskId: string) => void;
+  /** Moves the session under way to another task. The clock carries on. */
+  onSwitchTask: (taskId: string) => void;
+  onTogglePause: () => void;
   /** Reports the tasks hidden while their delete can still be undone, so counts elsewhere stay in sync. */
   onPendingDeleteChange?: (taskIds: string[]) => void;
 }
@@ -91,6 +97,7 @@ type Action = {
 export function TasksTab({
   tasks,
   activeTaskId,
+  focus,
   settings,
   draftDeadline,
   onOpenTaskDeadline,
@@ -99,6 +106,8 @@ export function TasksTab({
   onToggleAutoSort,
   onTasksUpdated,
   onStartTask,
+  onSwitchTask,
+  onTogglePause,
   onPendingDeleteChange,
 }: TasksTabProps) {
   const [filter, setFilter] = useState<Filter>("today");
@@ -217,9 +226,20 @@ export function TasksTab({
       onClearDraftDeadline();
     }
     setDraft("");
+    addedId.current = created.id;
     if (filter === "done") showList("today");
     onTasksUpdated();
   };
+
+  // New tasks go on top, which can be out of view when the list is scrolled or sorted by deadline
+  const addedId = useRef<string | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
+  useEffect(() => {
+    const row = addedId.current && listRef.current?.querySelector(`[data-task-id="${addedId.current}"]`);
+    if (!row) return;
+    addedId.current = null;
+    row.scrollIntoView({ block: "nearest" });
+  }, [tasks, filter]);
 
   const setStatus = useCallback(
     async (task: TaskItem, status: Filter) => {
@@ -283,10 +303,29 @@ export function TasksTab({
     [visible, onTasksUpdated],
   );
 
+  /** What a task's play button does: start a session, or steer the one under way without restarting its clock. */
+  const playFor = (task: TaskItem) => {
+    if (focus === "none") return { label: "Start focusing", pauses: false, run: () => onStartTask(task.id) };
+    if (task.id !== activeTaskId) return { label: "Switch to this task", pauses: false, run: () => onSwitchTask(task.id) };
+    return focus === "running"
+      ? { label: "Pause", pauses: true, run: onTogglePause }
+      : { label: "Resume", pauses: false, run: onTogglePause };
+  };
+
   const actionsFor = (task: TaskItem, idx: number): Action[] => {
     const done = task.status === "done";
     const list: Action[] = [];
-    if (!done) list.push({ id: "start", label: "Start focusing", icon: <Play className="fill-current" />, onSelect: () => onStartTask(task.id) });
+    if (!done) {
+      const play = playFor(task);
+      list.push({
+        id: "start",
+        label: play.label,
+        icon: play.pauses ? <Pause className="fill-current" /> : <Play className="fill-current" />,
+        // Away asks what to do with the time first
+        disabled: focus === "away",
+        onSelect: play.run,
+      });
+    }
     if (!done) {
       list.push({
         id: "deadline",
@@ -413,9 +452,11 @@ export function TasksTab({
           aria-label="Task list"
         >
           {FILTERS.map((f) => (
-            <ToggleGroupItem key={f.value} value={f.value} className="flex-1 gap-1.5">
-              {f.label}
-              <span className="text-xs text-muted-foreground tabular">{count(f.value)}</span>
+            <ToggleGroupItem key={f.value} value={f.value} className="flex-1">
+              {/* One line of text, so the two sizes share a baseline at any popover scale */}
+              <span>
+                {f.label} <span className="ml-0.5 text-xs text-muted-foreground tabular">{count(f.value)}</span>
+              </span>
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
@@ -457,11 +498,13 @@ export function TasksTab({
             title={filter === "today" ? "Nothing planned for today" : filter === "backlog" ? "Backlog is empty" : "Nothing finished yet"}
           />
         ) : (
-          <ul className="-mx-1 space-y-0.5" aria-label={`${filter} tasks`}>
+          <ul ref={listRef} className="-mx-1 space-y-0.5" aria-label={`${filter} tasks`}>
             {visible.map((task, idx) => {
               const done = task.status === "done";
               const active = task.id === activeTaskId;
               const picked = selectedIds?.includes(task.id) ?? false;
+              const inFocus = active && focus !== "none";
+              const play = playFor(task);
               const actions = actionsFor(task, idx);
               const urgency = getTaskDeadlineUrgency(task, nowSec);
               const hasTimeMeta = task.trackedSec > 0;
@@ -470,8 +513,9 @@ export function TasksTab({
                 <ContextMenu key={task.id}>
                   <ContextMenuTrigger asChild disabled={selecting}>
                     <li
+                      data-task-id={task.id}
                       className={cn(
-                        "group flex items-center gap-3 rounded-lg border border-transparent px-2 py-2 transition-colors hover:bg-accent/50 data-[state=open]:bg-accent/50",
+                        "group scroll-my-4 flex items-center gap-3 rounded-lg border border-transparent px-2 py-2 transition-colors hover:bg-accent/50 data-[state=open]:bg-accent/50",
                         active && !selecting && "border-border bg-accent/40",
                         selecting && "cursor-default select-none",
                         picked && "bg-accent/60 hover:bg-accent/60",
@@ -492,12 +536,14 @@ export function TasksTab({
                         aria-label={selecting ? `Select “${task.title}”` : done ? `Mark “${task.title}” as not done` : `Complete “${task.title}”`}
                         className={cn(!selecting && "rounded-full")}
                       />
-                      <div className="min-w-0 flex-1">
-                        <div className={cn("truncate text-sm", done && "text-muted-foreground line-through decoration-muted-foreground/50")} title={task.title}>
+                      <div className="relative min-w-0 flex-1">
+                        {/* The title makes room for the menu button only while it shows. The line below always
+                            does, so a row never wraps, and grows, under the cursor. */}
+                        <div className={cn("truncate text-sm", !selecting && "group-hover:pr-6 group-has-[:focus-visible]:pr-6 group-has-[[aria-haspopup=menu][data-state=open]]:pr-6 pointer-coarse:pr-6", done && "text-muted-foreground line-through decoration-muted-foreground/50")} title={task.title}>
                           {task.title}
                         </div>
-                        {(hasTimeMeta || hasDeadlineMeta || active) && (
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular">
+                        {(hasTimeMeta || hasDeadlineMeta || inFocus) && (
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pr-6 text-xs text-muted-foreground tabular">
                             {hasTimeMeta && (
                               <span className="inline-flex items-center gap-1">
                                 <Clock className="size-3" />
@@ -519,18 +565,20 @@ export function TasksTab({
                                 <span>{formatDeadlineLabel(task.dueAtUtc!, nowSec)}</span>
                               </button>
                             )}
-                            {active && <span className="text-focus">· In focus</span>}
+                            {inFocus && <span className="text-focus">In focus</span>}
                           </div>
                         )}
-                      </div>
-                      <div className={cn("flex items-center gap-0.5", selecting && "invisible")}>
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button
                               variant="ghost"
                               size="icon-sm"
                               aria-label={`More actions for ${task.title}`}
-                              className="touch-reveal text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
+                              className={cn(
+                                "touch-reveal absolute top-1/2 -translate-y-1/2 text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100",
+                                done ? "right-0" : "-right-2",
+                                selecting && "invisible",
+                              )}
                             >
                               <MoreHorizontal />
                             </Button>
@@ -541,6 +589,8 @@ export function TasksTab({
                             ))}
                           </DropdownMenuContent>
                         </DropdownMenu>
+                      </div>
+                      <div className={cn("flex items-center", done && "hidden", selecting && "invisible")}>
                         {task.status === "backlog" && (
                           <Button
                             size="xs"
@@ -555,15 +605,16 @@ export function TasksTab({
                           </Button>
                         )}
                         {task.status === "today" && (
-                          <Hint label="Focus on this" side="left">
+                          <Hint label={play.label} side="left">
                             <Button
                               size="icon-sm"
                               variant={active ? "default" : "secondary"}
                               className="rounded-full"
-                              aria-label={`Start focusing on ${task.title}`}
-                              onClick={() => onStartTask(task.id)}
+                              disabled={focus === "away"}
+                              aria-label={`${play.label}: ${task.title}`}
+                              onClick={play.run}
                             >
-                              <Play className="size-3.5 fill-current" />
+                              {play.pauses ? <Pause className="size-3.5 fill-current" /> : <Play className="size-3.5 fill-current" />}
                             </Button>
                           </Hint>
                         )}

@@ -40,6 +40,25 @@ fn app_rule_classification_matches_browser_titles_before_browser_fallback() {
 }
 
 #[test]
+fn new_tasks_go_on_top_of_their_list() {
+    let db = Database::open_in_memory().unwrap();
+    for title in ["First", "Second", "Third"] {
+        create_task(&db, title, None, None).unwrap();
+    }
+    use crate::db::queries::{list_tasks, reorder_tasks};
+    create_task(&db, "Parked", None, Some("backlog".into())).unwrap();
+    let titles = |status| -> Vec<String> { list_tasks(&db, Some(status)).unwrap().into_iter().map(|t| t.title).collect() };
+    assert_eq!(titles("today"), ["Third", "Second", "First"]);
+
+    // Still on top after the list was put in an order by hand
+    let mut ids: Vec<String> = list_tasks(&db, Some("today")).unwrap().into_iter().map(|t| t.id).collect();
+    ids.reverse();
+    reorder_tasks(&db, &ids).unwrap();
+    create_task(&db, "Fourth", None, None).unwrap();
+    assert_eq!(titles("today"), ["Fourth", "First", "Second", "Third"]);
+}
+
+#[test]
 fn timer_gentle_overtime_and_task_switching_commits_segments_and_rollups() {
     let db = Database::open_in_memory().unwrap();
     let t1 = create_task(&db, "Build backend", Some("core".into()), None).unwrap();

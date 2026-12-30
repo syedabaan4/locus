@@ -426,14 +426,11 @@ pub fn create_task(
     let id = format!("task_{}", Uuid::new_v4().simple());
 
     db.with_conn(|conn| {
-        let max_order: i64 = conn
-            .query_row(
-                "SELECT COALESCE(MAX(sort_order), -1) FROM tasks WHERE status = ?1",
-                params![&st],
-                |row| row.get(0),
-            )
-            .unwrap_or(-1);
-        let next_order = max_order + 1;
+        // New tasks go on top, as on the phone
+        let min_order: i64 = conn
+            .query_row("SELECT COALESCE(MIN(sort_order), 0) FROM tasks", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        let next_order = min_order - 1;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute(
             "

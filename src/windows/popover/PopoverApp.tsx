@@ -630,8 +630,11 @@ export function PopoverApp() {
                   <TabsList className="grid w-full grid-cols-3">
                     <TabsTrigger value="session" className={TAB}>Today</TabsTrigger>
                     <TabsTrigger value="tasks" className={TAB}>
-                      Tasks
-                      {todayTaskCount > 0 && <span className="text-xs text-muted-foreground tabular">{todayTaskCount}</span>}
+                      {/* One line of text, so the two sizes share a baseline at any popover scale */}
+                      <span>
+                        Tasks
+                        {todayTaskCount > 0 && <span className="text-xs text-muted-foreground tabular"> <span className="ml-0.5">{todayTaskCount}</span></span>}
+                      </span>
                     </TabsTrigger>
                     <TabsTrigger value="analytics" className={TAB}>Insights</TabsTrigger>
                   </TabsList>
@@ -655,6 +658,7 @@ export function PopoverApp() {
                   <TasksTab
                     tasks={tasks}
                     activeTaskId={snapshot?.activeTaskId ?? null}
+                    focus={isAway ? "away" : isIdle || isBreak ? "none" : isPaused ? "paused" : "running"}
                     settings={settings}
                     draftDeadline={draftDeadline}
                     onOpenTaskDeadline={(task) => setDeadlineTarget({ kind: "task", task })}
@@ -674,6 +678,11 @@ export function PopoverApp() {
                       await startFocus(id);
                       setTab("session");
                     }}
+                    onSwitchTask={async (id) => {
+                      setSnapshot(await api.setActiveTask(id));
+                      if (isPaused) setSnapshot(await api.togglePause());
+                    }}
+                    onTogglePause={async () => setSnapshot(await api.togglePause())}
                   />
                 </TabsContent>
                 <TabsContent value="analytics" className="scroll-fade min-h-0 overflow-y-auto overscroll-contain pt-3 pr-2 pb-4 pl-4 [scrollbar-gutter:stable]">

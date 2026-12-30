@@ -707,7 +707,7 @@ mockIPC(
           tag: null,
           trackedSec: 0,
           status: (a.status as TaskItem["status"]) ?? "today",
-          sortOrder: tasks.length,
+          sortOrder: Math.min(0, ...tasks.map((x) => x.sortOrder)) - 1,
           createdAtUtc: Math.floor(Date.now() / 1000),
           completedAtUtc: null,
           dueAtUtc: null,
@@ -717,7 +717,7 @@ mockIPC(
           remindAtDue: true,
           reminderOffsetsSec: [],
         };
-        tasks = [...tasks, t];
+        tasks = [t, ...tasks];
         void emit("locus:tasks-changed", null);
         return t;
       }
