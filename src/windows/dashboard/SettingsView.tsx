@@ -329,7 +329,7 @@ export function SettingsView() {
         </SettingRow>
         <SettingRow
           title="Idle style"
-          description="A slim notch or a floating circle when idle."
+          description="A slim notch, or Loco in a small circle, when idle."
         >
           <ToggleGroup
             type="single"
@@ -342,7 +342,7 @@ export function SettingsView() {
             aria-label="Idle pill style"
           >
             <ToggleGroupItem value="notch" className="px-3">Notch</ToggleGroupItem>
-            <ToggleGroupItem value="orb" className="px-3">Orb</ToggleGroupItem>
+            <ToggleGroupItem value="orb" className="px-3">Loco</ToggleGroupItem>
           </ToggleGroup>
         </SettingRow>
         {settings.idlePillStyle === "notch" && (
