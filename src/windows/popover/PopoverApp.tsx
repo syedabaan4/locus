@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Coffee, LayoutDashboard, Minus, Pause, Play, Plus, Settings2, SkipForward, Square, Target, Trash2 } from "lucide-react";
+import { Coffee, LayoutDashboard, Minus, Pause, Play, Plus, Settings2, SkipForward, Square, Trash2 } from "lucide-react";
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
 import { Hint } from "@/components/locus/hint";
@@ -10,7 +10,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { api, onActivityChanged, onPopoverVisibility, onPresetsChanged, onReminderFired, onSessionsChanged, onSettingsChanged, onSyncStatus, onSyncToast, onTasksChanged, onUpdateAvailable } from "@/lib/api";
-import { defaultDeadlineDraft, taskToDeadlineDraft, type DeadlineDraft } from "@/lib/deadlines";
+import { defaultDeadlineDraft, formatLocalTime, taskToDeadlineDraft, type DeadlineDraft } from "@/lib/deadlines";
 import { formatClock, formatDuration } from "@/lib/format";
 import { isTypingTarget } from "@/lib/keyboard";
 import type { AppSettings, PopoverSize, Preset, SyncStatus, TaskItem, TodayActivitySummary } from "@/lib/types";
@@ -22,10 +22,13 @@ import { PulseTab } from "./PulseTab";
 import { SessionTab } from "./SessionTab";
 import { POPOVER_MIN_HEIGHT, PopoverResizeHandle } from "./PopoverResizeHandle";
 import { PopoverScaleHandles, usePopoverScale } from "./PopoverScaleHandles";
+import { TaskPicker } from "./TaskPicker";
 import { TasksTab } from "./TasksTab";
 
 type PopoverTab = "session" | "tasks" | "analytics";
 const EASE = [0.23, 1, 0.32, 1] as const;
+/** The active tab is a plain fill, without the border the shared tabs have. */
+const TAB = "dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-foreground/10";
 
 export function PopoverApp() {
   const reducedMotion = useReducedMotion();
@@ -300,10 +303,8 @@ export function PopoverApp() {
   const startLabel = snapshot?.mode === "pomodoro" && roundIdx > 1 ? `Start round ${roundIdx}` : "Start focus";
   const meta = isOvertime
     ? "Overtime"
-    : isBreak
-      ? snapshot?.kind === "long_break"
-        ? "Long break"
-        : "Short break"
+    : phase === "runningBreak"
+      ? `Ends at ${formatLocalTime(new Date(Date.now() + (snapshot?.remainingSec ?? 0) * 1000))}`
       : isAway
         ? "Away"
         : isPaused
@@ -352,7 +353,7 @@ export function PopoverApp() {
                   onPresetsChanged={setPresets}
                   onSnapshot={setSnapshot}
                 />
-                <div className="flex items-center gap-0.5">
+                <div className="-mr-2 flex items-center gap-0.5">
                   <Hint label="Open dashboard" side="bottom">
                     <Button variant="ghost" size="icon-sm" aria-label="Open dashboard" onClick={() => void api.openDashboard("daily")}>
                       <LayoutDashboard />
@@ -378,8 +379,9 @@ export function PopoverApp() {
               </header>
 
               {/* Hero timer */}
-              <section className="px-5 pt-3 pb-4" aria-label="Timer">
-                <div className="flex items-center justify-between gap-3">
+              <section className="px-4 pt-3 pb-4" aria-label="Timer">
+                {/* As tall as the 56px digits, so the smaller overtime digits don't move what is below. */}
+                <div className="flex min-h-14 items-center justify-between gap-3">
                   <div
                     dir="ltr"
                     role="timer"
@@ -387,16 +389,16 @@ export function PopoverApp() {
                     className={cn("flex items-baseline font-semibold tracking-[-0.045em] tabular select-none transition-colors duration-300", digitColor)}
                   >
                     {isOvertime && <span className="mr-0.5 text-3xl">+</span>}
-                    <span className={cn("leading-none", isOvertime ? "text-5xl" : "text-[56px]")}>{mins}</span>
-                    <span className={cn("leading-none opacity-35", isOvertime ? "text-5xl" : "text-[56px]")}>:</span>
-                    <span className={cn("leading-none", isOvertime ? "text-5xl" : "text-[56px]")}>{secs}</span>
+                    <span className={cn(isOvertime ? "text-5xl" : "text-[56px]", "leading-none")}>{mins}</span>
+                    <span className={cn(isOvertime ? "text-5xl" : "text-[56px]", "leading-none opacity-35")}>:</span>
+                    <span className={cn(isOvertime ? "text-5xl" : "text-[56px]", "leading-none")}>{secs}</span>
                   </div>
 
                   {!isAway && (
                     <AnimatePresence mode="popLayout" initial={false}>
                       <motion.div key={controlsKey} {...swap} className={cn("flex items-center", isOvertime || (isBreak && !isPaused) ? "gap-1.5" : "gap-2")}>
                         {isIdle ? (
-                          <Button size="lg" className="rounded-full px-5 shadow-lg shadow-black/15 dark:shadow-black/30" onClick={() => void startFocus()}>
+                          <Button size="lg" className="rounded-full px-5" onClick={() => void startFocus()}>
                             <Play className="fill-current" />
                             {startLabel}
                           </Button>
@@ -443,7 +445,7 @@ export function PopoverApp() {
                               <Button
                                 size={isOvertime || (isBreak && !isPaused) ? "icon" : "icon-lg"}
                                 variant="ghost"
-                                className="rounded-full text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                className="-mr-2 rounded-full text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                                 aria-label="Discard session"
                                 onClick={() => void discardCurrentSession()}
                               >
@@ -502,7 +504,7 @@ export function PopoverApp() {
                         );
                       })}
                     </div>
-                    <div className="flex shrink-0 items-center gap-0.5 select-none">
+                    <div className="-mr-1.5 flex shrink-0 items-center gap-0.5 select-none">
                       <Hint label="Fewer rounds" side="bottom">
                         <Button
                           type="button"
@@ -536,15 +538,15 @@ export function PopoverApp() {
                   </div>
                 )}
 
-                <div className="mt-3 flex items-center justify-between gap-3 text-[13px] text-muted-foreground">
-                  <button
-                    type="button"
-                    onClick={() => setTab("tasks")}
-                    className="flex min-w-0 items-center gap-1.5 rounded-sm text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <Target className="size-3.5 shrink-0" />
-                    <span className="truncate">{snapshot?.activeTaskTitle ?? "No task linked"}</span>
-                  </button>
+                <div className="mt-2 flex items-center justify-between gap-3 text-[13px] text-muted-foreground">
+                  <TaskPicker
+                    key={menusOpenKey}
+                    tasks={tasks.filter((t) => !hiddenTaskIds.includes(t.id) && (t.status === "today" || t.status === "backlog"))}
+                    activeTaskId={snapshot?.activeTaskId ?? null}
+                    activeTaskTitle={snapshot?.activeTaskTitle ?? null}
+                    onSelect={async (id) => setSnapshot(await api.setActiveTask(id))}
+                    onOpenTasks={() => setTab("tasks")}
+                  />
                   <span className="shrink-0 tabular">{meta}</span>
                 </div>
                 {!isAway &&
@@ -565,14 +567,12 @@ export function PopoverApp() {
                         </div>
                       );
                     }
+                    // Counting is the normal case, so only the exceptions are worth a line
+                    if (syncStatus.connected) return null;
                     return (
-                      <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                        <span className="truncate">
-                          {syncStatus.connected
-                            ? "Phone distractions count"
-                            : `${syncStatus.pairedDevice.name} not connected · Phone not counted`}
-                        </span>
-                      </div>
+                      <p className="mt-1.5 truncate text-xs text-muted-foreground">
+                        {`${syncStatus.pairedDevice.name} not connected · Phone not counted`}
+                      </p>
                     );
                   })()}
               </section>
@@ -628,27 +628,23 @@ export function PopoverApp() {
               <Tabs value={tab} onValueChange={(v) => setTab(v as PopoverTab)} className="min-h-0 flex-1 gap-0">
                 <div className="px-4">
                   <TabsList className="grid w-full grid-cols-3">
-                    <TabsTrigger value="session">Today</TabsTrigger>
-                    <TabsTrigger value="tasks">
+                    <TabsTrigger value="session" className={TAB}>Today</TabsTrigger>
+                    <TabsTrigger value="tasks" className={TAB}>
                       Tasks
                       {todayTaskCount > 0 && <span className="text-xs text-muted-foreground tabular">{todayTaskCount}</span>}
                     </TabsTrigger>
-                    <TabsTrigger value="analytics">Insights</TabsTrigger>
+                    <TabsTrigger value="analytics" className={TAB}>Insights</TabsTrigger>
                   </TabsList>
                 </div>
-                <TabsContent value="session" className="scroll-fade min-h-0 overflow-y-auto overscroll-contain px-4 pt-3 pb-4">
+                <TabsContent value="session" className="scroll-fade min-h-0 overflow-y-auto overscroll-contain pt-3 pr-2 pb-4 pl-4 [scrollbar-gutter:stable]">
                   <SessionTab
                     activity={activity}
                     sessionActivity={sessionActivity}
                     settings={settings}
-                    tasks={tasks.filter((t) => !hiddenTaskIds.includes(t.id) && (t.status === "today" || t.status === "backlog"))}
-                    activeTaskId={snapshot?.activeTaskId ?? null}
                     todayFocusSec={snapshot?.todayFocusSec ?? 0}
                     isIdle={isIdle}
                     isBreak={isBreak}
-                    onStartFocus={() => void startFocus()}
                     onRefreshActivity={() => void refreshActivity()}
-                    onSelectTask={async (id) => setSnapshot(await api.setActiveTask(id))}
                     onToggleTracking={async () => {
                       if (!settings) return;
                       setSettings(await api.updateSettings({ ...settings, appTrackingEnabled: !settings.appTrackingEnabled }));
@@ -680,7 +676,7 @@ export function PopoverApp() {
                     }}
                   />
                 </TabsContent>
-                <TabsContent value="analytics" className="scroll-fade min-h-0 overflow-y-auto overscroll-contain px-4 pt-3 pb-4">
+                <TabsContent value="analytics" className="scroll-fade min-h-0 overflow-y-auto overscroll-contain pt-3 pr-2 pb-4 pl-4 [scrollbar-gutter:stable]">
                   <PulseTab
                     onStartFocus={async () => {
                       await startFocus();
@@ -760,7 +756,7 @@ function Prompt({ children }: { children: React.ReactNode }) {
       transition={{ duration: 0.2, ease: EASE }}
       className="overflow-hidden px-4"
     >
-      <div className="mb-3 rounded-xl border bg-muted/40 p-3">{children}</div>
+      <div className="mb-3 rounded-xl bg-muted/60 p-3">{children}</div>
     </motion.div>
   );
 }

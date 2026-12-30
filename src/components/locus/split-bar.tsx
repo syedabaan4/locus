@@ -11,15 +11,13 @@ export function SplitBar({
     { key: "Focused", sec: summary.focusedSec, cls: "bg-focus" },
     { key: "Neutral", sec: summary.neutralSec, cls: "bg-muted-foreground/45" },
     { key: "Distracting", sec: summary.distractingSec, cls: "bg-distract" },
-  ];
+  ].filter((p) => p.sec > 0);
   return (
     <div className="space-y-2">
       <div className="flex h-2 gap-0.5 overflow-hidden rounded-full" role="img" aria-label={parts.map((p) => `${p.key} ${formatDuration(p.sec)}`).join(", ")}>
-        {parts.map((p) =>
-          p.sec > 0 ? (
-            <div key={p.key} className={cn("h-full first:rounded-l-full last:rounded-r-full", p.cls)} style={{ width: `${(p.sec / t) * 100}%` }} />
-          ) : null,
-        )}
+        {parts.map((p) => (
+          <div key={p.key} className={cn("h-full first:rounded-l-full last:rounded-r-full", p.cls)} style={{ width: `${(p.sec / t) * 100}%` }} />
+        ))}
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
         {parts.map((p) => (

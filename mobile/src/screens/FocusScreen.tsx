@@ -47,9 +47,11 @@ import { useToastStore } from "@/store/useToastStore";
 import type { AppBreakdownItem, Preset } from "@/types";
 
 function presetDetail(p: Preset) {
-  return p.mode === "free"
-    ? "Open-ended, no breaks"
-    : `${Math.round(p.focusSec / 60)}m focus · ${Math.round(p.shortBreakSec / 60)}m break`;
+  if (p.mode === "free") return "Open-ended, no breaks";
+  const rounds = Math.max(2, p.roundsBeforeLong);
+  // The built-in names already say the focus and break lengths
+  if (BUILTIN_PRESET_IDS.has(p.id)) return `${rounds} rounds, then a ${Math.round(p.longBreakSec / 60)} min break`;
+  return `${Math.round(p.focusSec / 60)}m focus, ${Math.round(p.shortBreakSec / 60)}m break, ${rounds} rounds`;
 }
 
 export function FocusScreen({ onNavigateTasks }: { onNavigateTasks: () => void }) {

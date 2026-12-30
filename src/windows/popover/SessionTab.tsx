@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronsUpDown, Eye, EyeOff, Link2, Play, RotateCcw } from "lucide-react";
+import { Eye, EyeOff, RotateCcw } from "lucide-react";
 import {
   AppIcon,
   CLASSIFICATION_DOT,
@@ -8,10 +8,10 @@ import {
   type Classification,
 } from "@/components/locus/classification";
 import { Hint } from "@/components/locus/hint";
+import { Segmented } from "@/components/locus/segmented";
 import { SplitBar } from "@/components/locus/split-bar";
 import { StateEmpty } from "@/components/locus/state-empty";
 import { Button } from "@/components/ui/button";
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -32,25 +32,19 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api } from "@/lib/api";
 import { formatDuration } from "@/lib/format";
-import type { AppSettings, TaskItem, TodayActivitySummary, TodayAppBreakdown } from "@/lib/types";
+import type { AppSettings, TodayActivitySummary, TodayAppBreakdown } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface SessionTabProps {
   activity: TodayActivitySummary | null;
   sessionActivity: TodayActivitySummary | null;
   settings: AppSettings | null;
-  tasks: TaskItem[];
-  activeTaskId: string | null;
   todayFocusSec: number;
   isIdle: boolean;
   isBreak: boolean;
-  onStartFocus: () => void;
   onRefreshActivity: () => void;
-  onSelectTask: (taskId: string | null) => Promise<void>;
   onToggleTracking: () => void;
 }
 
@@ -58,14 +52,10 @@ export function SessionTab({
   activity,
   sessionActivity,
   settings,
-  tasks,
-  activeTaskId,
   todayFocusSec,
   isIdle,
   isBreak,
-  onStartFocus,
   onRefreshActivity,
-  onSelectTask,
   onToggleTracking,
 }: SessionTabProps) {
   const isFocusSession = !isIdle && !isBreak;
@@ -113,22 +103,17 @@ export function SessionTab({
             </p>
           )}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="-mr-2 flex items-center gap-1">
           {isFocusSession && (
-            <ToggleGroup
-              type="single"
-              variant="outline"
-              size="sm"
-              className="h-7"
+            <Segmented
+              label="Activity scope"
               value={viewScope}
-              onValueChange={(v) => {
-                if (v === "session" || v === "today") setViewScope(v);
-              }}
-              aria-label="Activity scope"
-            >
-              <ToggleGroupItem value="session" className="px-2 text-xs">Session</ToggleGroupItem>
-              <ToggleGroupItem value="today" className="px-2 text-xs">Today</ToggleGroupItem>
-            </ToggleGroup>
+              onChange={setViewScope}
+              options={[
+                ["session", "Session"],
+                ["today", "Today"],
+              ]}
+            />
           )}
           <Hint label={trackingOn ? "Pause app tracking" : "Resume app tracking"} side="left">
             <Button
@@ -157,15 +142,7 @@ export function SessionTab({
             </Button>
           </StateEmpty>
         ) : isIdle ? (
-          <StateEmpty
-            compact
-            title="No activity yet"
-          >
-            <Button size="sm" onClick={onStartFocus}>
-              <Play className="fill-current" />
-              Start focus
-            </Button>
-          </StateEmpty>
+          <StateEmpty compact title="No activity yet" />
         ) : (
           <StateEmpty
             compact
@@ -301,71 +278,6 @@ export function SessionTab({
           </ul>
         </>
       )}
-
-      <div className="mt-auto">
-        <TaskLinker tasks={tasks} activeTaskId={activeTaskId} onSelect={onSelectTask} />
-      </div>
     </div>
-  );
-}
-
-function TaskLinker({
-  tasks,
-  activeTaskId,
-  onSelect,
-}: {
-  tasks: TaskItem[];
-  activeTaskId: string | null;
-  onSelect: (id: string | null) => Promise<void>;
-}) {
-  const [open, setOpen] = useState(false);
-  const active = tasks.find((t) => t.id === activeTaskId);
-
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button variant="outline" className="w-full justify-between bg-transparent font-normal" aria-label="Link a task to this session">
-          <span className="flex min-w-0 items-center gap-2">
-            <Link2 className="text-muted-foreground" />
-            <span className={cn("truncate", !active && "text-muted-foreground")}>{active ? active.title : "Link a task to this session"}</span>
-          </span>
-          <ChevronsUpDown className="text-muted-foreground" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent side="top" align="center" className="w-(--radix-popover-trigger-width) p-0">
-        <Command>
-          <CommandInput placeholder="Search tasks…" />
-          <CommandList className="max-h-52">
-            <CommandEmpty>No matching tasks.</CommandEmpty>
-            <CommandGroup>
-              <CommandItem
-                value="__none__ no task unassigned"
-                onSelect={async () => {
-                  await onSelect(null);
-                  setOpen(false);
-                }}
-              >
-                <span className="text-muted-foreground">No task</span>
-                {activeTaskId === null && <Check className="ml-auto" />}
-              </CommandItem>
-              {tasks.map((t) => (
-                <CommandItem
-                  key={t.id}
-                  value={`${t.title} ${t.id}`}
-                  onSelect={async () => {
-                    await onSelect(t.id);
-                    setOpen(false);
-                  }}
-                >
-                  <span className="truncate">{t.title}</span>
-                  {t.status === "backlog" && <span className="ml-auto text-xs text-muted-foreground">Backlog</span>}
-                  {t.id === activeTaskId && <Check className={cn(t.status !== "backlog" && "ml-auto")} />}
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
   );
 }

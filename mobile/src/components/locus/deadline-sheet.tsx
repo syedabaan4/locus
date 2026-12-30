@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Text } from "@/components/ui/text";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { spacingToUnitParts, unitPartsToSec } from "@/format";
+import { laterTodaySlot, spacingToUnitParts, unitPartsToSec } from "@/format";
 import { useResolvedTheme } from "@/theme";
 import type { DeadlineDraft, ReminderMode } from "@/types";
 
@@ -62,16 +62,17 @@ export function DeadlineSheet({
     setTimeout(fn, 200);
   };
 
-  const setQuick = (kind: "1h" | "today5" | "tom9") => {
+  // The button sets exactly the time it shows
+  const laterToday = laterTodaySlot();
+
+  const setQuick = (kind: "1h" | "today" | "tom9") => {
     const now = new Date();
     if (kind === "1h") {
       const d = new Date(now.getTime() + 3600_000);
       d.setSeconds(0, 0);
       setDueDate(d);
-    } else if (kind === "today5") {
-      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 17, 0, 0);
-      if (d.getTime() <= now.getTime() + 300_000) d.setHours(Math.min(23, now.getHours() + 2), 0, 0);
-      setDueDate(d);
+    } else if (kind === "today") {
+      if (laterToday) setDueDate(laterToday);
     } else {
       setDueDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0));
     }
@@ -115,7 +116,8 @@ export function DeadlineSheet({
           {(
             [
               ["1h", "In 1 hour"],
-              ["today5", "Today 5 pm"],
+              // Always after noon
+              ...(laterToday ? [["today", `Today ${laterToday.getHours() - 12} pm`] as const] : []),
               ["tom9", "Tomorrow 9 am"],
             ] as const
           ).map(([k, label]) => (
@@ -220,31 +222,35 @@ export function DeadlineSheet({
         )}
 
         {mode === "custom" && (
-          <View className="flex-row flex-wrap gap-2">
-            {CUSTOM_OFFSETS.map((o) => {
-              const active = customOffsets.includes(o.sec);
-              return (
-                <Button
-                  key={o.sec}
-                  size="xs"
-                  variant={active ? "default" : "secondary"}
-                  className="rounded-full px-3"
-                  onPress={() =>
-                    setCustomOffsets((prev) =>
-                      active ? prev.filter((x) => x !== o.sec) : [...prev, o.sec].sort((a, b) => b - a),
-                    )
-                  }
-                >
-                  <Text>{o.label} before</Text>
-                </Button>
-              );
-            })}
+          <View className="gap-1">
+            <SheetLabel>Before the deadline</SheetLabel>
+            <View className="flex-row flex-wrap gap-2">
+              {CUSTOM_OFFSETS.map((o) => {
+                const active = customOffsets.includes(o.sec);
+                return (
+                  <Button
+                    key={o.sec}
+                    size="xs"
+                    variant={active ? "default" : "secondary"}
+                    className="min-w-12 rounded-full px-3"
+                    accessibilityLabel={`${o.label} before`}
+                    onPress={() =>
+                      setCustomOffsets((prev) =>
+                        active ? prev.filter((x) => x !== o.sec) : [...prev, o.sec].sort((a, b) => b - a),
+                      )
+                    }
+                  >
+                    <Text>{o.label}</Text>
+                  </Button>
+                );
+              })}
+            </View>
           </View>
         )}
 
         {mode !== "none" && (
           <View className="flex-row items-center justify-between">
-            <Text className="text-[15px]">Notify at deadline</Text>
+            <Text className="text-[15px]">At the deadline</Text>
             <Switch checked={remindAtDue} onCheckedChange={setRemindAtDue} />
           </View>
         )}

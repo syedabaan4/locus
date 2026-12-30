@@ -156,6 +156,15 @@ export function formatFireTimestamp(utcSec: number, dueAtUtc: number): string {
   return `${day} ${hhmm}`;
 }
 
+/** Today at 17:00 or, once that is close or past, on the hour about two hours from now. Null when that would be tomorrow. */
+export function laterTodaySlot(now = new Date()): Date | null {
+  const slot = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 17);
+  if (slot.getTime() > now.getTime() + 5 * 60_000) return slot;
+  if (now.getHours() + 2 > 23) return null;
+  slot.setHours(now.getHours() + 2);
+  return slot;
+}
+
 export function utcToLocalDateTimeInputs(utcSec: number): { date: string; time: string } {
   const d = new Date(utcSec * 1000);
   const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;

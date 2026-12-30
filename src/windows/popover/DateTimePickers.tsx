@@ -5,7 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils";
 
 const WEEKDAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
-const HOURS_12 = Array.from({ length: 12 }, (_, i) => i + 1); // 1..12
+const HOURS_24 = Array.from({ length: 24 }, (_, i) => i); // 0..23
 const MINUTES_60 = Array.from({ length: 60 }, (_, i) => i); // 0..59
 
 function parseIsoDate(iso: string): Date {
@@ -32,19 +32,16 @@ function formatDateButtonLabel(iso: string): string {
   }).format(dt);
 }
 
-function parse24h(timeStr: string): { hour12: number; minute: number; period: "am" | "pm" } {
+function parse24h(timeStr: string): { hour: number; minute: number } {
   const [hhRaw, mmRaw] = timeStr.split(":").map(Number);
-  const hh = Number.isFinite(hhRaw) ? Math.max(0, Math.min(23, hhRaw)) : 17;
-  const minute = Number.isFinite(mmRaw) ? Math.max(0, Math.min(59, mmRaw)) : 0;
-  const period: "am" | "pm" = hh >= 12 ? "pm" : "am";
-  const hour12 = hh % 12 === 0 ? 12 : hh % 12;
-  return { hour12, minute, period };
+  return {
+    hour: Number.isFinite(hhRaw) ? Math.max(0, Math.min(23, hhRaw)) : 17,
+    minute: Number.isFinite(mmRaw) ? Math.max(0, Math.min(59, mmRaw)) : 0,
+  };
 }
 
-function to24h(hour12: number, minute: number, period: "am" | "pm"): string {
-  let hh = hour12 % 12;
-  if (period === "pm") hh += 12;
-  return `${String(hh).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+function to24h(hour: number, minute: number): string {
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
 export function DatePickerField({
@@ -176,7 +173,7 @@ export function TimePickerField({
   onChange: (next24h: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const { hour12, minute, period } = parse24h(value);
+  const { hour, minute } = parse24h(value);
   const hourListRef = useRef<HTMLDivElement | null>(null);
   const minListRef = useRef<HTMLDivElement | null>(null);
 
@@ -193,7 +190,7 @@ export function TimePickerField({
     return () => window.cancelAnimationFrame(raf);
   }, [open]);
 
-  const displayLabel = `${String(hour12).padStart(2, "0")}:${String(minute).padStart(2, "0")} ${period.toUpperCase()}`;
+
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -204,26 +201,25 @@ export function TimePickerField({
           aria-label="Due time"
           className="h-9 w-full justify-between bg-transparent px-2.5 font-normal text-foreground hover:bg-accent/50"
         >
-          <span className="truncate tabular">{displayLabel}</span>
+          <span className="truncate tabular">{to24h(hour, minute)}</span>
           <Clock className="size-3.5 shrink-0 text-muted-foreground" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" sideOffset={6} collisionPadding={12} className="w-[184px] p-2">
-        <div className="mb-1.5 grid grid-cols-[1fr_1fr_52px] gap-1 px-1 text-center text-[11px] text-muted-foreground">
+      <PopoverContent align="end" sideOffset={6} collisionPadding={12} className="w-[136px] p-2">
+        <div className="mb-1.5 grid grid-cols-2 gap-1 px-1 text-center text-xs text-muted-foreground">
           <span>Hr</span>
           <span>Min</span>
-          <span>AM/PM</span>
         </div>
-        <div className="grid h-[184px] grid-cols-[1fr_1fr_52px] gap-1">
+        <div className="grid h-[184px] grid-cols-2 gap-1">
           <div ref={hourListRef} className="overflow-y-auto pr-0.5 space-y-0.5">
-            {HOURS_12.map((h) => {
-              const active = h === hour12;
+            {HOURS_24.map((h) => {
+              const active = h === hour;
               return (
                 <button
                   key={h}
                   type="button"
                   data-selected={active || undefined}
-                  onClick={() => onChange(to24h(h, minute, period))}
+                  onClick={() => onChange(to24h(h, minute))}
                   className={cn(
                     "flex h-7 w-full items-center justify-center rounded-md text-xs tabular transition-colors",
                     active
@@ -245,7 +241,7 @@ export function TimePickerField({
                   key={m}
                   type="button"
                   data-selected={active || undefined}
-                  onClick={() => onChange(to24h(hour12, m, period))}
+                  onClick={() => onChange(to24h(hour, m))}
                   className={cn(
                     "flex h-7 w-full items-center justify-center rounded-md text-xs tabular transition-colors",
                     active
@@ -254,27 +250,6 @@ export function TimePickerField({
                   )}
                 >
                   {String(m).padStart(2, "0")}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-col gap-1">
-            {(["am", "pm"] as const).map((p) => {
-              const active = p === period;
-              return (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => onChange(to24h(hour12, minute, p))}
-                  className={cn(
-                    "flex h-7 w-full items-center justify-center rounded-md text-xs font-medium uppercase transition-colors",
-                    active
-                      ? "bg-primary text-primary-foreground"
-                      : "text-foreground/85 hover:bg-accent/70",
-                  )}
-                >
-                  {p}
                 </button>
               );
             })}

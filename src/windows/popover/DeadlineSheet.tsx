@@ -1,14 +1,16 @@
 import { useMemo, useState } from "react";
 import { Minus, Plus, X } from "lucide-react";
+import { Segmented } from "@/components/locus/segmented";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   computeReminderOffsetsSec,
   formatFireTimestamp,
+  formatLocalTime,
   formatOffsetShort,
+  laterTodaySlot,
   localDateTimeInputsToUtc,
   spacingToUnitParts,
   unitPartsToSec,
@@ -16,7 +18,6 @@ import {
   type DeadlineDraft,
 } from "@/lib/deadlines";
 import type { ReminderMode } from "@/lib/types";
-import { cn } from "@/lib/utils";
 import { DatePickerField, TimePickerField } from "./DateTimePickers";
 
 interface DeadlineSheetProps {
@@ -36,18 +37,11 @@ const CUSTOM_PRESET_OFFSETS = [
   { label: "1d", sec: 86400 },
 ];
 
-function quickDateUtc(kind: "in1h" | "today5" | "tomorrow9" | "nextMon9"): number {
+function quickDateUtc(kind: "in1h" | "tomorrow9" | "nextMon9"): number {
   const now = new Date();
   if (kind === "in1h") {
     const d = new Date(now.getTime() + 3600_000);
     d.setSeconds(0, 0);
-    return Math.floor(d.getTime() / 1000);
-  }
-  if (kind === "today5") {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 17, 0, 0, 0);
-    if (d.getTime() <= now.getTime() + 5 * 60_000) {
-      d.setHours(Math.min(23, now.getHours() + 2), 0, 0, 0);
-    }
     return Math.floor(d.getTime() / 1000);
   }
   if (kind === "tomorrow9") {
@@ -85,6 +79,7 @@ export function DeadlineSheet({
   const [customOffsets, setCustomOffsets] = useState<number[]>(
     initial.reminderOffsetsSec.filter((v) => v > 0),
   );
+  const [addOpen, setAddOpen] = useState(false);
   const [addVal, setAddVal] = useState("2");
   const [addUnit, setAddUnit] = useState<"min" | "hr" | "day">("hr");
 
@@ -97,8 +92,8 @@ export function DeadlineSheet({
   );
 
   const preview = useMemo(() => {
-    if (!dueAtUtc || mode === "none" || offsets.length === 0) {
-      return { text: "No reminders scheduled", skippedPast: 0 };
+    if (!dueAtUtc || offsets.length === 0) {
+      return { text: "No reminders", skippedPast: 0 };
     }
     const nowSec = Math.floor(Date.now() / 1000);
     const future: number[] = [];
@@ -114,13 +109,25 @@ export function DeadlineSheet({
     if (future.length === 0) {
       return { text: "All reminder times are in the past", skippedPast };
     }
-    const shown = future.slice(0, 4).map((t) => formatFireTimestamp(t, dueAtUtc));
-    const extra = future.length > 4 ? ` +${future.length - 4} more` : "";
-    return { text: `Notifies at ${shown.join(", ")}${extra}`, skippedPast };
-  }, [dueAtUtc, mode, offsets]);
+    const times = future.map((t) => formatFireTimestamp(t, dueAtUtc));
+    const shown = times.length > 5 ? [...times.slice(0, 4), `${times.length - 4} more`] : times;
+    const list = shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : shown[0];
+    return { text: `Reminds you at ${list}`, skippedPast };
+  }, [dueAtUtc, offsets]);
 
-  const applyQuick = (kind: "in1h" | "today5" | "tomorrow9" | "nextMon9") => {
-    const next = utcToLocalDateTimeInputs(quickDateUtc(kind));
+  // The button sets exactly the time it shows
+  const laterToday = laterTodaySlot();
+  const quickDates: Array<{ label: string; utc: () => number }> = [
+    { label: "In 1h", utc: () => quickDateUtc("in1h") },
+    ...(laterToday
+      ? [{ label: `Today ${formatLocalTime(laterToday)}`, utc: () => Math.floor(laterToday.getTime() / 1000) }]
+      : []),
+    { label: "Tomorrow 09:00", utc: () => quickDateUtc("tomorrow9") },
+    { label: "Next Mon", utc: () => quickDateUtc("nextMon9") },
+  ];
+
+  const applyQuick = (utc: number) => {
+    const next = utcToLocalDateTimeInputs(utc);
     setDateStr(next.date);
     setTimeStr(next.time);
   };
@@ -140,6 +147,7 @@ export function DeadlineSheet({
     setCustomOffsets((prev) =>
       prev.includes(sec) ? prev : [...prev, sec].sort((a, b) => b - a).slice(0, 10),
     );
+    setAddOpen(false);
   };
 
   const handleSave = () => {
@@ -158,12 +166,12 @@ export function DeadlineSheet({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Deadline and reminders"
-      className="absolute inset-0 z-30 flex flex-col bg-background/95"
+      aria-label="Deadline"
+      className="absolute inset-0 z-30 flex flex-col bg-(--hud-surface)"
     >
-      <header className="flex items-center justify-between gap-2 border-b px-4 py-3">
+      <header className="flex items-center justify-between gap-2 border-b py-3 pr-2 pl-4">
         <div className="min-w-0">
-          <h2 className="text-sm font-medium leading-tight">Deadline & reminders</h2>
+          <h2 className="text-sm font-medium leading-tight">Deadline</h2>
           <p className="truncate text-xs text-muted-foreground">{title}</p>
         </div>
         <Button type="button" variant="ghost" size="icon-sm" aria-label="Close" onClick={onClose}>
@@ -171,20 +179,13 @@ export function DeadlineSheet({
         </Button>
       </header>
 
-      <div className="scroll-fade min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
+      <div className="scroll-fade min-h-0 flex-1 space-y-6 overflow-y-auto p-4">
         {/* Deadline picker */}
         <section className="space-y-2.5">
-          <div className="text-xs font-medium text-muted-foreground">Due date and time</div>
+          <div className="text-[13px] text-muted-foreground">Due</div>
           <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                ["in1h", "In 1h"],
-                ["today5", "Today 17:00"],
-                ["tomorrow9", "Tomorrow 09:00"],
-                ["nextMon9", "Next Mon"],
-              ] as const
-            ).map(([k, label]) => (
-              <Button key={k} type="button" size="xs" variant="secondary" onClick={() => applyQuick(k)}>
+            {quickDates.map(({ label, utc }) => (
+              <Button key={label} type="button" size="xs" variant="secondary" onClick={() => applyQuick(utc())}>
                 {label}
               </Button>
             ))}
@@ -196,30 +197,25 @@ export function DeadlineSheet({
         </section>
 
         {/* Reminders config */}
-        <section className="space-y-3 border-t pt-3.5">
+        <section className="space-y-4">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-muted-foreground">Reminders</span>
-            <ToggleGroup
-              type="single"
-              variant="outline"
-              size="sm"
-              className="h-7"
+            <span className="text-[13px] text-muted-foreground">Reminders</span>
+            <Segmented
+              label="Reminder schedule"
               value={mode}
-              onValueChange={(v) => {
-                if (v === "spaced" || v === "custom" || v === "none") setMode(v);
-              }}
-              aria-label="Reminder schedule mode"
-            >
-              <ToggleGroupItem value="spaced" className="px-2.5 text-xs">Spaced</ToggleGroupItem>
-              <ToggleGroupItem value="custom" className="px-2.5 text-xs">Custom</ToggleGroupItem>
-              <ToggleGroupItem value="none" className="px-2.5 text-xs">Off</ToggleGroupItem>
-            </ToggleGroup>
+              onChange={setMode}
+              options={[
+                ["spaced", "Spaced"],
+                ["custom", "Custom"],
+                ["none", "Off"],
+              ]}
+            />
           </div>
 
           {mode === "spaced" && (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">Before deadline</span>
+                <span className="text-sm">Before the deadline</span>
                 <div className="flex items-center gap-1">
                   <Button
                     type="button"
@@ -247,7 +243,7 @@ export function DeadlineSheet({
 
               {count > 0 && (
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs text-muted-foreground">Spaced every</span>
+                  <span className="text-sm">Spaced every</span>
                   <div className="flex items-center gap-1.5">
                     <Input
                       type="number"
@@ -278,7 +274,8 @@ export function DeadlineSheet({
           )}
 
           {mode === "custom" && (
-            <div className="space-y-2.5">
+            <div className="space-y-2">
+              <div className="text-[13px] text-muted-foreground">Before the deadline</div>
               <div className="flex flex-wrap gap-1.5">
                 {CUSTOM_PRESET_OFFSETS.map((preset) => {
                   const active = customOffsets.includes(preset.sec);
@@ -287,84 +284,90 @@ export function DeadlineSheet({
                       key={preset.sec}
                       type="button"
                       size="xs"
-                      variant={active ? "default" : "outline"}
+                      variant={active ? "default" : "secondary"}
+                      aria-pressed={active}
+                      aria-label={`${preset.label} before`}
+                      className="min-w-11"
                       onClick={() => toggleCustomOffset(preset.sec)}
                     >
-                      {preset.label} before
+                      {preset.label}
                     </Button>
                   );
                 })}
+                {customOffsets
+                  .filter((s) => !CUSTOM_PRESET_OFFSETS.some((p) => p.sec === s))
+                  .map((sec) => (
+                    <Button
+                      key={sec}
+                      type="button"
+                      size="xs"
+                      aria-label={`Remove ${formatOffsetShort(sec)} before`}
+                      onClick={() => toggleCustomOffset(sec)}
+                    >
+                      {formatOffsetShort(sec)}
+                      <X />
+                    </Button>
+                  ))}
+                {!addOpen && (
+                  <Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={() => setAddOpen(true)}>
+                    <Plus />
+                    Other
+                  </Button>
+                )}
               </div>
 
-              {customOffsets.some((s) => !CUSTOM_PRESET_OFFSETS.some((p) => p.sec === s)) && (
-                <div className="flex flex-wrap gap-1.5">
-                  {customOffsets
-                    .filter((s) => !CUSTOM_PRESET_OFFSETS.some((p) => p.sec === s))
-                    .map((sec) => (
-                      <Button
-                        key={sec}
-                        type="button"
-                        size="xs"
-                        variant="secondary"
-                        className="gap-1"
-                        onClick={() => toggleCustomOffset(sec)}
-                      >
-                        {formatOffsetShort(sec)} before
-                        <X className="size-3" />
-                      </Button>
-                    ))}
+              {addOpen && (
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={addUnit === "day" ? 30 : addUnit === "hr" ? 720 : 1440}
+                    value={addVal}
+                    onChange={(e) => setAddVal(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && addCustomOffset()}
+                    autoFocus
+                    aria-label="Custom reminder lead value"
+                    className="h-8 w-16 text-center tabular"
+                  />
+                  <Select value={addUnit} onValueChange={(v) => setAddUnit(v as "min" | "hr" | "day")}>
+                    <SelectTrigger className="h-8 w-20" aria-label="Custom reminder lead unit">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="end">
+                      <SelectItem value="min">min</SelectItem>
+                      <SelectItem value="hr">hr</SelectItem>
+                      <SelectItem value="day">day</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Button type="button" size="sm" variant="secondary" className="h-8" onClick={addCustomOffset}>
+                    Add
+                  </Button>
                 </div>
               )}
-
-              <div className="flex items-center gap-1.5">
-                <Input
-                  type="number"
-                  min={1}
-                  max={addUnit === "day" ? 30 : addUnit === "hr" ? 720 : 1440}
-                  value={addVal}
-                  onChange={(e) => setAddVal(e.target.value)}
-                  aria-label="Custom reminder lead value"
-                  className="h-8 w-16 text-center tabular"
-                />
-                <Select value={addUnit} onValueChange={(v) => setAddUnit(v as "min" | "hr" | "day")}>
-                  <SelectTrigger className="h-8 w-20" aria-label="Custom reminder lead unit">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent align="end">
-                    <SelectItem value="min">min</SelectItem>
-                    <SelectItem value="hr">hr</SelectItem>
-                    <SelectItem value="day">day</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Button type="button" size="sm" variant="secondary" className="h-8" onClick={addCustomOffset}>
-                  Add
-                </Button>
-              </div>
             </div>
           )}
 
           {mode !== "none" && (
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <span className="text-xs text-muted-foreground">Notify at deadline</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm">At the deadline</span>
               <Switch
                 checked={remindAtDue}
                 onCheckedChange={setRemindAtDue}
-                aria-label="Notify at deadline"
+                aria-label="Remind at the deadline"
               />
             </div>
           )}
 
-          {/* Live schedule preview */}
-          <div className="rounded-lg bg-muted/40 px-3 py-2 text-xs text-muted-foreground tabular">
-            <div className={cn(preview.text.startsWith("Notifies") && "text-foreground/90")}>
-              {preview.text}
+          {mode !== "none" && (
+            <div className="text-[13px] text-muted-foreground tabular">
+              <p>{preview.text}</p>
+              {preview.skippedPast > 0 && preview.text.startsWith("Reminds") && (
+                <p>
+                  {preview.skippedPast} earlier {preview.skippedPast === 1 ? "reminder has" : "reminders have"} already passed
+                </p>
+              )}
             </div>
-            {preview.skippedPast > 0 && preview.text.startsWith("Notifies") && (
-              <div className="mt-0.5 text-[11px] text-muted-foreground">
-                {preview.skippedPast} earlier {preview.skippedPast === 1 ? "reminder" : "reminders"} already passed
-              </div>
-            )}
-          </div>
+          )}
         </section>
       </div>
 

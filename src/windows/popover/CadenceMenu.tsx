@@ -6,7 +6,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -41,7 +40,9 @@ interface CadenceMenuProps {
 function presetDetail(p: Preset) {
   if (p.mode === "free") return "Count up, break when you like";
   const r = Math.max(2, p.roundsBeforeLong);
-  return `${Math.round(p.focusSec / 60)}m focus · ${Math.round(p.shortBreakSec / 60)}m break · ${r} rounds`;
+  // The built-in names already say the focus and break lengths
+  if (isBuiltInPreset(p)) return `${r} rounds, then a ${Math.round(p.longBreakSec / 60)} min break`;
+  return `${Math.round(p.focusSec / 60)}m focus, ${Math.round(p.shortBreakSec / 60)}m break, ${r} rounds`;
 }
 
 export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }: CadenceMenuProps) {
@@ -152,7 +153,7 @@ export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }:
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <PopoverAnchor asChild>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm" className="-ml-2 h-8 gap-1.5 px-2 font-medium">
+            <Button variant="ghost" size="sm" className="-ml-2 h-8 gap-1.5 px-2 font-medium has-[>svg]:px-2">
               <span>{label}</span>
               <ChevronDown className={cn("size-3.5 text-muted-foreground transition-transform duration-200", menuOpen && "rotate-180")} />
             </Button>
@@ -165,8 +166,7 @@ export function CadenceMenu({ presets, snapshot, onPresetsChanged, onSnapshot }:
             if (customOpen) e.preventDefault();
           }}
         >
-          <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Cadence</DropdownMenuLabel>
-          <DropdownMenuRadioGroup value={snapshot?.presetId ?? ""} onValueChange={(v) => void select(v)}>
+          <DropdownMenuRadioGroup aria-label="Cadence" value={snapshot?.presetId ?? ""} onValueChange={(v) => void select(v)}>
             {visiblePresets.map((p) => {
               const builtIn = isBuiltInPreset(p);
               return (
