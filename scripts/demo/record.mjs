@@ -91,6 +91,27 @@ async function play({ page, cdp }, { wanted, end = Infinity, onMark }) {
     await page?.mouse.click(at.x, at.y);
     await call("blur");
   };
+  /** Drags one element onto another's place, a mouse move per frame. */
+  const drag = async (name, selector, text, onto, ms) => {
+    await moveTo(await stage.locate(name, selector, text), 420);
+    const from = await stage.locate(name, selector, text);
+    const to = await stage.locate(name, selector, onto);
+    await call("to", { press: 1 }, 60);
+    await page?.mouse.down();
+    await run(120);
+    const steps = Math.round(ms / FRAME_MS);
+    for (let i = 1; i <= steps; i++) {
+      const p = i / steps;
+      const y = from.y + (to.y - from.y) * (p * p * (3 - 2 * p));
+      await call("to", { curY: y }, 1);
+      await page?.mouse.move(from.x, y);
+      await run(FRAME_MS);
+    }
+    await run(120);
+    await call("to", { press: 0 }, 140);
+    await page?.mouse.up();
+    await run(FRAME_MS);
+  };
   const type = async (text, ms) => {
     for (const ch of text) {
       await page?.keyboard.type(ch);
@@ -99,7 +120,7 @@ async function play({ page, cdp }, { wanted, end = Infinity, onMark }) {
   };
   const mark = (name) => onMark?.(name, frame);
   try {
-    await film({ stage, run, click, moveTo, type, press: (key) => page?.keyboard.press(key), mark });
+    await film({ stage, run, click, drag, moveTo, type, press: (key) => page?.keyboard.press(key), mark });
   } catch (e) {
     if (e !== DONE) throw e;
   }
@@ -113,6 +134,11 @@ async function open() {
   // The camera zooms in on the pill, so its canvas needs the pixels for that
   await context.addInitScript(() => {
     if (location.pathname === "/pill.html") Object.defineProperty(window, "devicePixelRatio", { value: 8 });
+    // Only the pill counts: the others copy its timer, and their own would tick at another moment
+    if (/^\/(popover|dashboard)\.html$/.test(location.pathname)) {
+      const every = window.setInterval;
+      window.setInterval = (fn, ms, ...rest) => (ms === 1000 && String(fn).includes("overtimeFocus") ? 0 : every(fn, ms, ...rest));
+    }
   });
   const page = await context.newPage();
   page.on("pageerror", (e) => console.error("page:", e.message));

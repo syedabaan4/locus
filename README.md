@@ -121,7 +121,7 @@ node scripts/demo/record.mjs
 
 It drives Microsoft Edge headlessly and needs `ffmpeg` on `PATH` (or in the `FFMPEG` environment variable). It writes `docs/demo.gif` and a full-quality `scripts/demo/out/demo.mp4`. Add `--stills` to save one picture per scene instead, or `--every 10` for a quick look at every tenth frame.
 
-The story is in `scripts/demo/film.mjs`. The pill, panel and analytics window are the real pages with sample data. The phone is drawn in `stage.html`, so update it there when the phone app's Focus screen changes.
+The story is in `scripts/demo/film.mjs`. The pill, panel and analytics window are the real pages with sample data. The phone is drawn in `stage.js`, so update it there when the phone app's Focus screen changes.
 
 ## Contributing
 

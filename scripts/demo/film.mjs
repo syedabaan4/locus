@@ -6,7 +6,7 @@
 const COLORS = { focus: "#a0e3bf", drift: "#ffa794", gold: "#ffe08f", rest: "#8fd6fb", night: "#44d89f", pearl: "#dce2f2" };
 const PILL = "#root > div > div";
 
-export async function film({ stage, run, click, moveTo, type, press, mark }) {
+export async function film({ stage, run, click, drag, moveTo, type, press, mark }) {
   // ── Dawn. Loco is the sun, then he isn't ──
   mark("title");
   await run(900);
@@ -38,7 +38,10 @@ export async function film({ stage, run, click, moveTo, type, press, mark }) {
   await run(420);
   await click("pill", '[aria-label="Start focus"]', null, 620);
   await stage.sky("focus", 1100, { glowX: 430, glowY: 540, glowR: 0.74 });
-  await run(1250);
+  // Off the buttons, which now take the place of the one just clicked
+  await run(240);
+  await moveTo({ x: 850, y: 178 }, 420);
+  await run(590);
   mark("focus");
 
   // ── The morning goes by ──
@@ -126,8 +129,12 @@ export async function film({ stage, run, click, moveTo, type, press, mark }) {
   await run(420);
   await click("popover", '[aria-label="Task list"] button', "Backlog", 460);
   await stage.say("Your thought\nis waiting there", { x: 72, y: 206, align: "left", size: 54, dot: COLORS.rest });
-  await run(1500);
+  await run(1300);
   mark("backlog");
+  await stage.say("Drag tasks\ninto order", { x: 72, y: 206, align: "left", size: 54, dot: COLORS.rest });
+  await drag("popover", "li[data-task-id]", "Benchmark", "Book the train", 560);
+  await run(900);
+  mark("order");
 
   // ── The dashboard, by night ──
   await stage.popover(false);

@@ -165,6 +165,8 @@ function hush() {
 // ── The phone ───────────────────────────────────────────────────────────────
 const icon = (type, size, props = {}) => renderToStaticMarkup(createElement(type, { size, strokeWidth: 2, ...props }));
 const MUTED = "#9c9ea5";
+/** The phone app's own pencil (mobile/src/components/locus/pencil-scribble.ts). */
+const SCRIBBLE = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="${MUTED}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.4 5.4a2.3 2.3 0 0 0-3.3-3.3L8.3 11.9a2 2 0 0 0-.5.8l-1 3.4a.4.4 0 0 0 .5.5l3.4-1a2 2 0 0 0 .8-.5Z"/><path d="M2.5 21.5c2.5-2.8 5.2-2.6 7-.8s4.6 2 6.6 0 3.9-1.7 5.4-.2"/></svg>`;
 const phoneTimer = { on: false, live: false, left: 1500 };
 $("phone").innerHTML = `
   <div class="screen">
@@ -172,7 +174,7 @@ $("phone").innerHTML = `
     <div class="body">
       <div class="row" style="height:40px">
         <span style="display:flex;align-items:center;gap:6px;font-size:15px;font-weight:500">Classic 25 / 5 <span id="p-chevron">${icon(ChevronDown, 16, { color: MUTED })}</span></span>
-        <span class="muted num">Round 3 of 4</span>
+        <span class="muted num" style="display:flex;align-items:center;gap:17px;margin-right:1px">Round 3 of 4${SCRIBBLE}</span>
       </div>
       <div class="row" style="padding-top:16px">
         <div class="clock"><span id="p-min">25</span><i>:</i><span id="p-sec">00</span></div>
@@ -198,14 +200,17 @@ $("phone").innerHTML = `
       </div>
       <div class="muted" id="p-where" style="margin-top:8px;font-size:12px">Starts on Workstation</div>
       <div style="padding-top:28px">
-        <div class="row"><span class="num" style="font-size:20px;font-weight:600;letter-spacing:-.02em">79%<span class="muted" style="font-size:16px;font-weight:400"> focused</span></span>${icon(Eye, 16, { color: MUTED })}</div>
-        <div class="muted num" style="font-size:12px;margin-top:2px">3h 14m of app activity today</div>
+        <div class="row" style="align-items:flex-start">
+          <div><div class="num" style="font-size:20px;line-height:28px;font-weight:600;letter-spacing:-.02em">79%<span class="muted" style="font-size:16px;font-weight:400"> focused</span></div>
+          <div class="muted num" style="font-size:12px;line-height:16px">3h 14m of app activity today</div></div>
+          <div style="display:flex;align-items:center;gap:16px;height:36px;margin-right:10px"><span class="scope" id="p-scope"><span>Session</span><span>Today</span></span>${icon(Eye, 16, { color: MUTED })}</div>
+        </div>
         <div style="display:flex;gap:2px;height:8px;border-radius:4px;overflow:hidden;margin:16px 0 10px"><span style="flex:154;background:#44d89f"></span><span style="flex:25;background:#4a4b50"></span><span style="flex:15;background:#f96f70"></span></div>
         <div class="num" style="display:flex;gap:16px;font-size:12px">${[["#44d89f", "Focused", "2h 34m"], ["#4a4b50", "Neutral", "25m"], ["#f96f70", "Distracting", "15m"]]
           .map(([c, n, d]) => `<span style="display:flex;align-items:center;gap:6px"><span class="dot" style="background:${c}"></span><span class="muted">${n}</span>${d}</span>`)
           .join("")}</div>
-        <div class="apps" style="margin-top:12px">${[["#44d89f", "VS Code", "1h 42m"], ["#44d89f", "Figma", "33m"], ["#4a4b50", "Slack", "25m"]]
-          .map(([c, n, d]) => `<div><span class="dot" style="width:6px;height:6px;background:${c}"></span><span style="flex:1">${n}</span><span class="muted num" style="font-size:13px">${d}</span></div>`)
+        <div class="apps" style="margin-top:16px">${[["#44d89f", "VS Code", "Focused", "1h 42m"], ["#44d89f", "Figma", "Focused", "33m"], ["#4a4b50", "Slack", "Neutral", "25m"]]
+          .map(([c, n, kind, d]) => `<div><span class="dot" style="width:6px;height:6px;background:${c}"></span><span class="app">${n[0]}</span><span style="flex:1">${n}<small class="muted">${kind}</small></span><span class="muted num" style="font-size:13px">${d}</span></div>`)
           .join("")}</div>
       </div>
     </div>
@@ -348,6 +353,7 @@ function draw() {
   $("p-idle").style.transform = `scale(${1 - 0.05 * S.press})`;
   $("p-run").style.opacity = 1 - S.phoneStart;
   $("p-chevron").style.opacity = S.phoneStart;
+  $("p-scope").style.opacity = 1 - S.phoneStart;
   $("p-where").textContent = phoneTimer.on ? "Running on Workstation · Phone distractions count" : "Starts on Workstation";
   $("p-fill").style.width = `${Math.max(phoneTimer.on ? 2 : 0, S.phoneBar)}%`;
 

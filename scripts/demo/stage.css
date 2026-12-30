@@ -349,8 +349,44 @@ kbd {
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 48px;
+  height: 52px;
   font-size: 14px;
+  line-height: 20px;
+}
+#phone .apps small {
+  display: block;
+  font-size: 12px;
+  line-height: 16px;
+}
+#phone .app {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: #202023;
+  color: #9c9ea5;
+  font-size: 12px;
+  font-weight: 600;
+}
+/* Session or Today, shown once a session runs */
+#phone .scope {
+  display: flex;
+  align-items: stretch;
+  height: 32px;
+  border: 1px solid rgb(255 255 255 / 0.11);
+  border-radius: 10px;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 500;
+}
+#phone .scope span {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+}
+#phone .scope span:last-child {
+  background: #222326;
 }
 #phone .dot {
   width: 8px;
