@@ -494,14 +494,13 @@ class FocusTimerService : Service() {
       builder.addAction(0, "Stop", controlPendingIntent("stop", 4014))
     }
 
-    if (cycle != null) {
-      builder.setStyle(cycle.style(this, System.currentTimeMillis(), mood))
-      // The status bar chip counts along with the clock above, or shows this text without one.
-      // Android turns the chip off without a word for a notification that isn't ongoing, has no
-      // title, is colorized, or uses custom views.
-      builder.setRequestPromotedOngoing(true)
-      intent.getStringExtra(EXTRA_CHIP_TEXT)?.let { builder.setShortCriticalText(it) }
-    }
+    if (cycle != null) builder.setStyle(cycle.style(this, System.currentTimeMillis(), mood))
+
+    // Also in Flow, which has no bar. The status bar chip counts along with the clock above, or
+    // shows this text without one. Android turns the chip off without a word for a notification
+    // that isn't ongoing, has no title, is colorized, or uses custom views.
+    builder.setRequestPromotedOngoing(true)
+    intent.getStringExtra(EXTRA_CHIP_TEXT)?.let { builder.setShortCriticalText(it) }
 
     return builder.build()
   }
