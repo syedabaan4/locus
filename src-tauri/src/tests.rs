@@ -2651,3 +2651,22 @@ fn week_picture_is_checked_and_never_overwrites() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_task_renamed_on_the_phone_is_renamed_on_the_running_timer() {
+    let db = Database::open_in_memory().unwrap();
+    let mut engine = TimerEngine::new(&db).unwrap();
+    let task = create_task(&db, "Write", None, None).unwrap();
+    let t0 = noon_yesterday();
+    engine
+        .start_focus(&db, None, Some(task.id.clone()), 0, t0)
+        .unwrap();
+    assert_eq!(engine.active_task_title.as_deref(), Some("Write"));
+
+    crate::db::queries::update_task(&db, &task.id, Some("Rewrite".to_string()), None, None, None)
+        .unwrap();
+    engine.refresh_active_task_title(&db);
+    assert_eq!(engine.active_task_title.as_deref(), Some("Rewrite"));
+    assert_eq!(engine.active_task_id.as_deref(), Some(task.id.as_str()));
+    assert_eq!(engine.focus_runs(), vec![(t0, None)]);
+}

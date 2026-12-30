@@ -6,6 +6,7 @@ import {
   Inbox,
   ListChecks,
   Pause,
+  Pencil,
   Play,
   Plus,
   Sun,
@@ -14,10 +15,11 @@ import {
 } from "lucide-react-native";
 import * as Haptics from "expo-haptics";
 import { useFocusEffect } from "expo-router";
-import { useCallback, useMemo, useState } from "react";
+import { Fragment, useCallback, useMemo, useState } from "react";
 import { BackHandler, Keyboard, Pressable, View } from "react-native";
 import Animated, { FadeOut, LinearTransition } from "react-native-reanimated";
 import { DeadlineSheet } from "@/components/locus/deadline-sheet";
+import { RenameSheet } from "@/components/locus/rename-sheet";
 import { PageHeader, Screen } from "@/components/locus/screen";
 import { Sheet, SheetOption } from "@/components/locus/sheet";
 import { StateEmpty } from "@/components/locus/state-empty";
@@ -26,7 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Text } from "@/components/ui/text";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { formatDeadlineChip, formatDuration, taskToDeadlineDraft } from "@/format";
+import { formatDeadlineChip, formatDuration, groupDoneByDay, localDateStr, taskToDeadlineDraft } from "@/format";
 import { cn } from "@/lib/utils";
 import { useNowSec } from "@/lib/use-now";
 import { useShallow } from "zustand/react/shallow";
@@ -57,6 +59,8 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
   const [actionsFor, setActionsFor] = useState<TaskItem | null>(null);
   const [deadlineFor, setDeadlineFor] = useState<TaskItem | null>(null);
+  const [renameFor, setRenameFor] = useState<TaskItem | null>(null);
+  const [renameOpen, setRenameOpen] = useState(false);
   // Tasks sent to Today from Backlog keep their row, marked, until the list is next opened
   const [plannedIds, setPlannedIds] = useState<string[]>([]);
   // Null when not selecting
@@ -79,6 +83,13 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
       return a.sortOrder - b.sortOrder;
     });
   }, [live, filter, autoSort, plannedIds]);
+
+  // Done is grouped by day, latest first. The other lists are one group without a label.
+  const today = localDateStr(new Date(nowUtc * 1000));
+  const groups = useMemo<{ label: string | null; tasks: TaskItem[] }[]>(
+    () => (filter === "done" ? groupDoneByDay(visible, today) : [{ label: null, tasks: visible }]),
+    [visible, filter, today],
+  );
 
   const selectable = visible.filter((t) => t.status === filter);
   const selecting = selectedIds != null;
@@ -295,14 +306,16 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
-        <Button
-          variant={autoSort ? "secondary" : "outline"}
-          size="icon-sm"
-          accessibilityLabel={autoSort ? "Sorted by deadline. Switch to manual order" : "Sort by deadline"}
-          onPress={() => updateSettings({ autoSortByDeadline: !autoSort })}
-        >
-          <Icon as={ArrowUpDown} className={cn("size-4", autoSort ? "text-foreground" : "text-muted-foreground")} />
-        </Button>
+        {filter !== "done" && (
+          <Button
+            variant={autoSort ? "secondary" : "outline"}
+            size="icon-sm"
+            accessibilityLabel={autoSort ? "Sorted by deadline. Switch to manual order" : "Sort by deadline"}
+            onPress={() => updateSettings({ autoSortByDeadline: !autoSort })}
+          >
+            <Icon as={ArrowUpDown} className={cn("size-4", autoSort ? "text-foreground" : "text-muted-foreground")} />
+          </Button>
+        )}
       </View>
 
       {/* List */}
@@ -310,122 +323,136 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
         <StateEmpty compact {...emptyCopy[filter]} />
       ) : (
         <View className="-mx-2">
-          {visible.map((t) => {
-            const done = t.status === "done";
-            const planned = filter === "backlog" && t.status === "today";
-            const picked = selectedIds?.includes(t.id) ?? false;
-            const inFocus = t.id === activeTaskId && focusing;
-            const play = playFor(t);
-            const deadline = t.dueAtUtc != null && !done ? formatDeadlineChip(t.dueAtUtc, nowUtc) : null;
-            const metaParts: { text: string; cls?: string }[] = [];
-            if (t.actualSec > 0) {
-              metaParts.push({ text: formatDuration(t.actualSec) });
-            }
-            if (deadline) {
-              metaParts.push({
-                text: deadline.label,
-                cls: deadline.urgency === "overdue" ? "text-distract" : deadline.urgency === "soon" ? "text-overtime" : undefined,
-              });
-            }
-            if (inFocus) metaParts.push({ text: "In focus", cls: "text-focus" });
+          {groups.map((group, i) => (
+            <Fragment key={group.label ?? filter}>
+              {group.label && (
+                <Animated.View layout={LinearTransition.duration(180)} exiting={FadeOut.duration(140)}>
+                  <Text className={cn("px-2 pb-1 text-xs text-muted-foreground", i > 0 && "pt-4")} accessibilityRole="header">
+                    {group.label}
+                  </Text>
+                </Animated.View>
+              )}
+              {group.tasks.map((t) => {
+                const done = t.status === "done";
+                const planned = filter === "backlog" && t.status === "today";
+                const picked = selectedIds?.includes(t.id) ?? false;
+                const inFocus = t.id === activeTaskId && focusing;
+                const play = playFor(t);
+                const deadline = t.dueAtUtc != null && !done ? formatDeadlineChip(t.dueAtUtc, nowUtc) : null;
+                const metaParts: { text: string; cls?: string }[] = [];
+                if (t.actualSec > 0 && !done) {
+                  metaParts.push({ text: formatDuration(t.actualSec) });
+                }
+                if (deadline) {
+                  metaParts.push({
+                    text: deadline.label,
+                    cls: deadline.urgency === "overdue" ? "text-distract" : deadline.urgency === "soon" ? "text-overtime" : undefined,
+                  });
+                }
+                if (inFocus && !done) metaParts.push({ text: "In focus", cls: "text-focus" });
 
-            return (
-              <Animated.View key={t.id} layout={LinearTransition.duration(180)} exiting={FadeOut.duration(140)}>
-                <Pressable
-                  className={cn(
-                    "min-h-14 flex-row items-center gap-3 rounded-lg px-2 py-2.5 active:bg-accent/50",
-                    picked && "bg-accent/60",
-                  )}
-                  disabled={selecting && planned}
-                  onPress={() => (selecting ? toggleSelected(t.id) : setActionsFor(t))}
-                  // Always set: without it, letting go after a long press would count as a tap too
-                  onLongPress={() => {
-                    if (planned) return;
-                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    if (selecting) toggleSelected(t.id);
-                    else startSelecting([t.id]);
-                  }}
-                  accessibilityRole={selecting ? "checkbox" : undefined}
-                  accessibilityState={selecting ? { checked: picked } : undefined}
-                  accessibilityHint={selecting ? undefined : "Opens actions for this task. Long press to select it"}
-                >
-                  {/* Round completes a task, square selects it */}
-                  {selecting ? (
-                    <View
-                      className={cn(
-                        "size-[22px] items-center justify-center rounded-[6px] border-[1.5px]",
-                        picked ? "border-primary bg-primary" : "border-muted-foreground/60",
-                        planned && "opacity-0",
-                      )}
-                    >
-                      {picked && <Icon as={Check} className="size-3.5 text-primary-foreground" strokeWidth={3} />}
-                    </View>
-                  ) : (
+                return (
+                  <Animated.View key={t.id} layout={LinearTransition.duration(180)} exiting={FadeOut.duration(140)}>
                     <Pressable
-                      hitSlop={10}
-                      onPress={() => setStatus(t, done ? "today" : "done")}
-                      accessibilityRole="checkbox"
-                      accessibilityState={{ checked: done }}
-                      accessibilityLabel={done ? "Mark as not done" : "Mark as done"}
                       className={cn(
-                        "size-[22px] items-center justify-center rounded-full border-[1.5px]",
-                        done ? "border-primary bg-primary" : "border-muted-foreground/60",
-                        planned && "opacity-50",
+                        "min-h-14 flex-row items-center gap-3 rounded-lg px-2 py-2.5 active:bg-accent/50",
+                            done && "min-h-12 py-2",
+                        picked && "bg-accent/60",
                       )}
+                      disabled={selecting && planned}
+                      onPress={() => (selecting ? toggleSelected(t.id) : setActionsFor(t))}
+                      // Always set: without it, letting go after a long press would count as a tap too
+                      onLongPress={() => {
+                        if (planned) return;
+                        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                        if (selecting) toggleSelected(t.id);
+                        else startSelecting([t.id]);
+                      }}
+                      accessibilityRole={selecting ? "checkbox" : undefined}
+                      accessibilityState={selecting ? { checked: picked } : undefined}
+                      accessibilityHint={selecting ? undefined : "Opens actions for this task. Long press to select it"}
                     >
-                      {done && <Icon as={Check} className="size-3.5 text-primary-foreground" strokeWidth={3} />}
-                    </Pressable>
-                  )}
-                  <View className={cn("min-w-0 flex-1 gap-0.5", planned && "opacity-50")}>
-                    <Text
-                      className={cn("text-[15px]", done && "text-muted-foreground line-through")}
-                      numberOfLines={2}
-                    >
-                      {t.title}
-                    </Text>
-                    {metaParts.length > 0 && (
-                      <Text className="text-xs text-muted-foreground tabular-nums" numberOfLines={1}>
-                        {metaParts.map((m, i) => (
-                          <Text key={i} className={cn("text-xs", m.cls ?? "text-muted-foreground")}>
-                            {i > 0 ? " · " : ""}
-                            {m.text}
+                      {/* Round completes a task, square selects it */}
+                      {selecting ? (
+                        <View
+                          className={cn(
+                            "size-[22px] items-center justify-center rounded-[6px] border-[1.5px]",
+                            picked ? "border-primary bg-primary" : "border-muted-foreground/60",
+                            planned && "opacity-0",
+                          )}
+                        >
+                          {picked && <Icon as={Check} className="size-3.5 text-primary-foreground" strokeWidth={3} />}
+                        </View>
+                      ) : (
+                        <Pressable
+                          hitSlop={10}
+                          onPress={() => setStatus(t, done ? "today" : "done")}
+                          accessibilityRole="checkbox"
+                          accessibilityState={{ checked: done }}
+                          accessibilityLabel={done ? "Mark as not done" : "Mark as done"}
+                          className={cn(
+                            "size-[22px] items-center justify-center rounded-full border-[1.5px]",
+                            done ? "border-primary bg-primary" : "border-muted-foreground/60",
+                            planned && "opacity-50",
+                          )}
+                        >
+                          {done && <Icon as={Check} className="size-3.5 text-primary-foreground" strokeWidth={3} />}
+                        </Pressable>
+                      )}
+                      <View className={cn("min-w-0 flex-1 gap-0.5", planned && "opacity-50")}>
+                        <Text
+                          className={cn("text-[15px]", done && "text-foreground/80")}
+                          numberOfLines={2}
+                        >
+                          {t.title}
+                        </Text>
+                        {metaParts.length > 0 && (
+                          <Text className="text-xs text-muted-foreground tabular-nums" numberOfLines={1}>
+                            {metaParts.map((m, i) => (
+                              <Text key={i} className={cn("text-xs", m.cls ?? "text-muted-foreground")}>
+                                {i > 0 ? " · " : ""}
+                                {m.text}
+                              </Text>
+                            ))}
                           </Text>
-                        ))}
-                      </Text>
-                    )}
-                  </View>
-                  {planned ? (
-                    <View className="h-8 flex-row items-center gap-1 px-1">
-                      <Icon as={Check} className="size-3.5 text-muted-foreground" />
-                      <Text className="text-xs font-medium text-muted-foreground">In Today</Text>
-                    </View>
-                  ) : selecting ? null : t.status === "backlog" ? (
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      className="h-8 gap-0.5 rounded-full pr-3 pl-2.5"
-                      accessibilityLabel={`Add ${t.title} to Today`}
-                      onPress={() => planForToday(t)}
-                    >
-                      <Icon as={Plus} className="size-3.5" />
-                      <Text>Today</Text>
-                    </Button>
-                  ) : !done ? (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="rounded-full"
-                      disabled={away}
-                      accessibilityLabel={`${play.label}: ${t.title}`}
-                      onPress={play.run}
-                    >
-                      <Icon as={play.pauses ? Pause : Play} className="size-4" fill="currentColor" />
-                    </Button>
-                  ) : null}
-                </Pressable>
-              </Animated.View>
-            );
-          })}
+                        )}
+                      </View>
+                      {planned ? (
+                        <View className="h-8 flex-row items-center gap-1 px-1">
+                          <Icon as={Check} className="size-3.5 text-muted-foreground" />
+                          <Text className="text-xs font-medium text-muted-foreground">In Today</Text>
+                        </View>
+                      ) : selecting && !done ? null : t.status === "backlog" ? (
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          className="h-8 gap-0.5 rounded-full pr-3 pl-2.5"
+                          accessibilityLabel={`Add ${t.title} to Today`}
+                          onPress={() => planForToday(t)}
+                        >
+                          <Icon as={Plus} className="size-3.5" />
+                          <Text>Today</Text>
+                        </Button>
+                      ) : !done ? (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          className="rounded-full"
+                          disabled={away}
+                          accessibilityLabel={`${play.label}: ${t.title}`}
+                          onPress={play.run}
+                        >
+                          <Icon as={play.pauses ? Pause : Play} className="size-4" fill="currentColor" />
+                        </Button>
+                      ) : t.actualSec > 0 ? (
+                        <Text className="text-xs text-muted-foreground tabular-nums">{formatDuration(t.actualSec)}</Text>
+                      ) : null}
+                    </Pressable>
+                  </Animated.View>
+                );
+              })}
+            </Fragment>
+          ))}
         </View>
       )}
 
@@ -444,6 +471,15 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
                 }}
               />
             )}
+            <SheetOption
+              label="Rename"
+              leading={<Icon as={Pencil} className="size-4" />}
+              onPress={() => {
+                setRenameFor(actionsFor);
+                setRenameOpen(true);
+                setActionsFor(null);
+              }}
+            />
             {actionsFor.status !== "done" && (
               <SheetOption
                 label={actionsFor.dueAtUtc != null ? "Edit deadline" : "Set deadline"}
@@ -495,6 +531,16 @@ export function TasksScreen({ onStartTask }: { onStartTask: (taskId: string) => 
           </View>
         )}
       </Sheet>
+
+      {renameFor && (
+        <RenameSheet
+          key={renameFor.id}
+          open={renameOpen}
+          title={renameFor.title}
+          onClose={() => setRenameOpen(false)}
+          onSave={(title) => editTask(renameFor.id, { title })}
+        />
+      )}
 
       {deadlineFor && (
         <DeadlineSheet

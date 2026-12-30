@@ -262,6 +262,16 @@ impl TimerEngine {
         self.today_focus_sec_cached = get_today_focus_sec(db, &today).unwrap_or(0);
     }
 
+    /// Picks up a new name for the task in focus after it was renamed on the phone.
+    pub fn refresh_active_task_title(&mut self, db: &Database) {
+        let Some(id) = self.active_task_id.as_deref() else {
+            return;
+        };
+        if let Ok(Some(task)) = get_task_by_id(db, id) {
+            self.active_task_title = Some(task.title);
+        }
+    }
+
     /// The phone controlled the timer and nobody has touched the computer since. The user is
     /// focusing somewhere else, so an idle computer doesn't mean they're away, and whatever window
     /// was left open isn't what they're doing.

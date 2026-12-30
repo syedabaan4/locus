@@ -36,6 +36,23 @@ export function localDateStr(date: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
+/** Finished tasks grouped by day, latest first. Days are named for the past week; the rest is "Earlier". */
+export function groupDoneByDay(tasks: TaskItem[], today = localDateStr()): { label: string; tasks: TaskItem[] }[] {
+  const yesterday = shiftDateStr(today, -1);
+  const weekAgo = shiftDateStr(today, -6);
+  const groups: { label: string; tasks: TaskItem[] }[] = [];
+  for (const t of [...tasks].sort((a, b) => (b.completedAtUtc ?? 0) - (a.completedAtUtc ?? 0))) {
+    const at = new Date((t.completedAtUtc ?? 0) * 1000);
+    const day = localDateStr(at);
+    const label =
+      day >= today ? "Today" : day === yesterday ? "Yesterday" : day >= weekAgo ? at.toLocaleDateString([], { weekday: "long" }) : "Earlier";
+    const last = groups[groups.length - 1];
+    if (last?.label === label) last.tasks.push(t);
+    else groups.push({ label, tasks: [t] });
+  }
+  return groups;
+}
+
 export function shiftDateStr(dateStr: string, deltaDays: number): string {
   const [y, m, d] = dateStr.split("-").map(Number);
   const dt = new Date(y, m - 1, d + deltaDays);

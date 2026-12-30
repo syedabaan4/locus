@@ -1324,6 +1324,7 @@ fn handle_sync_message(
                         if let Ok(mut guard) = timer.lock() {
                             guard.refresh_config(&db);
                             guard.refresh_today_cache(&db);
+                            guard.refresh_active_task_title(&db);
                         }
                         if applied.tasks_changed {
                             let _ = app.emit("locus:tasks-changed", ());
