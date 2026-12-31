@@ -32,6 +32,8 @@ import {
 } from "./pillMotion";
 import { CrossSolid, CupSolid, PencilSolid, SkipSolid } from "./pillIcons";
 import { useBotMood } from "./useBotMood";
+import { CAP_HEIGHT, useCentredLine } from "./useCentredLine";
+import { useDevicePixelRatio } from "./useDevicePixelRatio";
 import { finishSummary, useSessionFinish } from "./useSessionFinish";
 import { useThoughtCapture } from "./useThoughtCapture";
 
@@ -162,40 +164,42 @@ export function PillApp() {
   const idleStyle = settings?.idlePillStyle ?? "notch";
   const notchWhileActive = idleStyle === "notch" && (settings?.notchWhileActive ?? false);
   const isActiveNotch = notchWhileActive && !isExpanded && !heldOpen;
-  // Keep button and icon sizes even integers so icons sit on exact integer margins inside
-  // circular buttons and buttons sit on exact margins inside the even-height pill bar.
-  const btnPx = Math.round((18 * pillScale) / 2) * 2;
+  // Everything centred in the pill is an even number of *device* pixels, so the space left on each
+  // side of it is a whole number. On half a pixel, text and the bot blur and drift out of line.
+  const dpr = useDevicePixelRatio();
+  const evenPx = (v: number) => (Math.round((v * dpr) / 2) * 2) / dpr;
+  const wholePx = (v: number) => Math.round(v * dpr) / dpr;
+  const btnPx = evenPx(18 * pillScale);
   const chevBtnPx = btnPx;
-  const iconSmPx = Math.round((9 * pillScale) / 2) * 2;
-  const iconMdPx = Math.round((11.5 * pillScale) / 2) * 2;
-  const clockFontPx = +(12.5 * pillScale).toFixed(1);
-  // Even integer line-height so centered digits sit on an exact integer Y inside the even-height pill bar
-  const clockLineHeightPx = Math.round((clockFontPx * 1.24) / 2) * 2;
+  const iconSmPx = evenPx(9 * pillScale);
+  const iconMdPx = evenPx(11.5 * pillScale);
+  // Sized by the digits' height: an even number of pixels, like the pill's, or they can't be centred
+  const clockFontPx = +(evenPx(13.3 * pillScale * CAP_HEIGHT) / CAP_HEIGHT).toFixed(2);
   const labelFontPx = +(12 * pillScale).toFixed(1);
+  const pillBarH = evenPx(28 * pillScale);
+  const clockLine = useCentredLine(clockFontPx, pillBarH, dpr);
+  const labelLine = useCentredLine(labelFontPx, pillBarH, dpr);
   // Whole device pixels, or neighbouring dots come out different widths
-  const dpr = Math.max(1, window.devicePixelRatio || 1);
-  const dotPx = Math.round(3.5 * pillScale * dpr) / dpr;
-  const dotGapPx = Math.round(3 * dpr) / dpr;
+  const dotPx = wholePx(3.5 * pillScale);
+  const dotGapPx = wholePx(3);
 
   const isPomodoro = (finish?.mode ?? snapshot?.mode) === "pomodoro";
   const showPomodoroDots =
     !takenOver && isPomodoro && (isFocus || isBreakDone || (isPaused && snapshot?.kind === "focus"));
 
-  // Round floating widths/heights to even integers so centered half-widths land on exact pixel
-  // boundaries when settled at any pillScale/notchScale.
   const sc = (w: number, h: number) => ({
-    width: Math.round((w * pillScale) / 2) * 2,
-    height: Math.round((h * pillScale) / 2) * 2,
+    width: evenPx(w * pillScale),
+    height: evenPx(h * pillScale),
   });
   const scNotch = (w: number, h: number) => ({
-    width: Math.round((w * notchScale) / 2) * 2,
-    height: Math.round(h * notchScale),
+    width: evenPx(w * notchScale),
+    height: wholePx(h * notchScale),
   });
 
-  const activePadX = Math.round(9 * pillScale);
+  const activePadX = wholePx(9 * pillScale);
   // Even, like the bar's height, so the bot's canvas sits on whole pixels and stays sharp
-  const glyphSlotPx = Math.round((15 * pillScale) / 2) * 2;
-  const dotsLeft = activePadX + glyphSlotPx + Math.round(7 * pillScale);
+  const glyphSlotPx = evenPx(15 * pillScale);
+  const dotsLeft = activePadX + glyphSlotPx + wholePx(7 * pillScale);
   const roundsTotal = Math.min(12, Math.max(2, finish?.roundsTotal ?? snapshot?.roundsBeforeLong ?? 4));
   const roundIdx = finish?.roundIndex ?? snapshot?.roundIndex ?? 1;
 
@@ -221,8 +225,8 @@ export function PillApp() {
           detail: !capture.saved?.hint ? null : pillScale > 1.15 ? "Ctrl+Alt+N" : "Ctrl+Alt+N works too",
         };
     const fit = (dots: boolean) => {
-      const left = dotsLeft + (dots ? finishSize.dots + Math.round(9 * pillScale) : 0);
-      return { main, detail, dots, left, width: Math.ceil((left + finishSize.text + 12 * pillScale) / 2) * 2 };
+      const left = dotsLeft + (dots ? finishSize.dots + wholePx(9 * pillScale) : 0);
+      return { main, detail, dots, left, width: evenPx(left + finishSize.text + 12 * pillScale + 1 / dpr) };
     };
     const withDots = fit(finish !== null && isPomodoro);
     // A long line on a large pill needs the dots' room
@@ -266,7 +270,8 @@ export function PillApp() {
   const targetRadius = targetHeight / 2;
 
   useEffect(() => {
-    void api.setPillHitWidth(targetWidth, heldOpen);
+    // Rust takes whole pixels
+    void api.setPillHitWidth(Math.round(targetWidth), heldOpen);
   }, [targetWidth, heldOpen]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -471,7 +476,7 @@ export function PillApp() {
   const isNotchCollapsed = viewKey === "notch";
   const notchBottomRadius = Math.round(7 * notchScale);
   // Keep bar width even to match notchWidth (40 * 0.05k is always even) so left/right margins are exact integers
-  const notchBarWidth = Math.round((24 * notchScale) / 2) * 2;
+  const notchBarWidth = evenPx(24 * notchScale);
   const notchBarHeight = Math.max(1.5, +(2 * notchScale).toFixed(1));
   const deadline = (settings?.pillDeadlineIndicator ?? true) ? getPressingDeadline(tasks, nowSec) : null;
   const hasDeadline = deadline !== null;
@@ -483,18 +488,17 @@ export function PillApp() {
     .filter(Boolean)
     .join("\n");
 
-  const pillBarH = sc(28, 28).height;
   const dormantHoverW = sc(128, 28).width;
   const dormantOpenW = sc(98, 28).width;
   const dormantBarH = pillBarH;
-  const dormantPadL = Math.round(8 * pillScale);
+  const dormantPadL = wholePx(8 * pillScale);
   const dormantPadR = Math.max(2, (dormantBarH - chevBtnPx) / 2);
   const targetDormantW = popoverOpen ? dormantOpenW : dormantHoverW;
 
   // Smaller than the idle bar's button, so the gap around it sits closer to the bot's side padding
-  const activeChevPx = Math.round(7 * pillScale) * 2;
+  const activeChevPx = evenPx(14 * pillScale);
   const activeControlsRightInset = (pillBarH - activeChevPx) / 2;
-  const activeChevIconPx = Math.round(activeChevPx * 0.35) * 2;
+  const activeChevIconPx = evenPx(activeChevPx * 0.7);
   const activeControlsCount = isAway ? 2 : isOvertime || isBreak || isBreakDone ? 4 : 3;
   // Icons fill their buttons by different amounts, so equal button gaps look uneven. The pencil
   // shifts towards or away from its neighbours until the gaps you see match.
@@ -513,9 +517,9 @@ export function PillApp() {
   const targetActiveLayoutW = viewKey === "active" ? targetWidth : sc(194, 28).width;
   // Clock right edge relative to pill center, so it glides on hover and phase switches without
   // fighting the shell's own width change.
-  const targetClockRightX = targetActiveLayoutW / 2 - activeClockRightInset;
+  const targetClockRightX = wholePx(targetActiveLayoutW / 2 - activeClockRightInset);
 
-  const pillY = isDragging ? 12.5 : isNotchCollapsed ? 0 : 14;
+  const pillY = isDragging ? 12.5 : isNotchCollapsed ? 0 : wholePx(14);
   const targetRTop = isNotchCollapsed ? 0 : targetRadius;
   const targetRBot = isNotchCollapsed ? notchBottomRadius : targetRadius;
 
@@ -557,14 +561,19 @@ export function PillApp() {
     const snapPx = (v: number) => Math.round(v * dpr) / dpr;
     const halfBarH = pillBarHRef.current / 2;
 
+    // Whole device pixels on every frame, not only at rest: the browser draws a layer's text once
+    // and may keep that picture, so text first drawn on half a pixel mid-morph would stay blurred.
     const shellOuter = shellOuterRef.current;
     const shellSurface = shellSurfaceRef.current;
+    const centre = window.innerWidth / 2;
+    const dw = snapPx(s.w.value);
+    const dh = snapPx(s.h.value);
+    const shellLeft = snapPx(centre - dw / 2);
+    const barTop = snapPx(dh / 2 - halfBarH);
     if (shellOuter) {
-      const dw = snapPx(s.w.value);
-      const dh = snapPx(s.h.value);
       shellOuter.style.width = `${dw}px`;
       shellOuter.style.height = `${dh}px`;
-      shellOuter.style.transform = `translate3d(${-dw / 2}px, ${s.y.value}px, 0)`;
+      shellOuter.style.transform = `translate3d(${shellLeft - centre}px, ${snapPx(s.y.value)}px, 0)`;
     }
     if (shellSurface) {
       const rt = Math.max(0, s.rTop.value);
@@ -580,18 +589,19 @@ export function PillApp() {
     }
     const dormantInner = dormantInnerRef.current;
     if (dormantInner) {
-      const dw = snapPx(s.dormantW.value);
-      dormantInner.style.width = `${dw}px`;
-      dormantInner.style.transform = `translate3d(${-dw / 2}px, ${-halfBarH}px, 0)`;
+      const iw = snapPx(s.dormantW.value);
+      dormantInner.style.width = `${iw}px`;
+      dormantInner.style.transform = `translate3d(${snapPx(centre - iw / 2) - shellLeft}px, ${barTop}px, 0)`;
     }
     const activeInner = activeInnerRef.current;
     const activeClock = activeClockRef.current;
     if (activeInner) {
       const aw = snapPx(s.activeW.value);
       activeInner.style.width = `${aw}px`;
-      activeInner.style.transform = `translate3d(${-aw / 2}px, ${-halfBarH}px, 0)`;
+      const activeLeft = snapPx(centre - aw / 2);
+      activeInner.style.transform = `translate3d(${activeLeft - shellLeft}px, ${barTop}px, 0)`;
       if (activeClock) {
-        const clockTx = -(aw / 2 - s.clockRightX.value);
+        const clockTx = snapPx(centre + s.clockRightX.value) - (activeLeft + aw);
         activeClock.style.transform = `translate3d(${clockTx}px, 0, 0)`;
       }
     }
@@ -626,13 +636,15 @@ export function PillApp() {
   }, [applyDom]);
 
   useEffect(() => {
+    window.addEventListener("resize", applyDom);
     return () => {
+      window.removeEventListener("resize", applyDom);
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = 0;
       }
     };
-  }, []);
+  }, [applyDom]);
 
   useLayoutEffect(() => {
     const s = springsRef.current;
@@ -819,8 +831,8 @@ export function PillApp() {
                 ref={dormantInnerRef}
                 style={{
                   position: "absolute",
-                  left: "50%",
-                  top: "50%",
+                  left: 0,
+                  top: 0,
                   height: dormantBarH,
                   paddingLeft: dormantPadL,
                   paddingRight: dormantPadR,
@@ -828,11 +840,11 @@ export function PillApp() {
                 }}
                 className="flex items-center justify-between gap-1.5"
               >
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div style={{ gap: wholePx(6) }} className="flex h-full items-center shrink-0">
                   <IdleBot size="compact" scale={pillScale} />
                   <span
-                    style={{ fontSize: clockFontPx, lineHeight: `${clockLineHeightPx}px` }}
-                    className="inline-flex shrink-0 items-center whitespace-nowrap"
+                    style={{ fontSize: clockFontPx, lineHeight: clockLine.lineHeight, top: clockLine.top }}
+                    className="relative inline-flex shrink-0 self-start whitespace-nowrap"
                   >
                     <RollingDigits
                       value={presetLabel}
@@ -909,8 +921,8 @@ export function PillApp() {
                   ref={activeInnerRef}
                   style={{
                     position: "absolute",
-                    left: "50%",
-                    top: "50%",
+                    left: 0,
+                    top: 0,
                     height: pillBarH,
                     paddingLeft: activePadX,
                     paddingRight: activePadX,
@@ -1017,10 +1029,11 @@ export function PillApp() {
                           left: finishLayout.left,
                           gap: Math.round(6 * pillScale),
                           fontSize: labelFontPx,
-                          transform: "translate3d(0, 0, 0)",
+                          lineHeight: labelLine.lineHeight,
+                          transform: `translate3d(0, ${labelLine.top}px, 0)`,
                           willChange: "opacity",
                         }}
-                        className="pointer-events-none absolute top-0 bottom-0 flex items-center whitespace-nowrap leading-none font-medium tracking-tight select-none"
+                        className="pointer-events-none absolute top-0 flex whitespace-nowrap font-medium tracking-tight select-none"
                       >
                         <span className="text-white/90">{finishLayout.main}</span>
                         {finishLayout.detail && <span className="text-white/55">{finishLayout.detail}</span>}
@@ -1087,10 +1100,11 @@ export function PillApp() {
                           exit={swapMotion.exit}
                           style={{
                             fontSize: labelFontPx,
-                            transform: "translate3d(0, 0, 0)",
+                            lineHeight: labelLine.lineHeight,
+                            transform: `translate3d(0, ${labelLine.top}px, 0)`,
                             willChange: "opacity",
                           }}
-                          className="absolute right-0 top-0 bottom-0 inline-flex items-center whitespace-nowrap leading-none font-medium tracking-tight text-distract select-none"
+                          className="absolute right-0 top-0 inline-flex whitespace-nowrap font-medium tracking-tight text-distract select-none"
                         >
                           Not saved
                         </motion.span>
@@ -1102,10 +1116,11 @@ export function PillApp() {
                           exit={swapMotion.exit}
                           style={{
                             fontSize: labelFontPx,
-                            transform: "translate3d(0, 0, 0)",
+                            lineHeight: labelLine.lineHeight,
+                            transform: `translate3d(0, ${labelLine.top}px, 0)`,
                             willChange: "opacity",
                           }}
-                          className="absolute right-0 top-0 bottom-0 inline-flex items-center whitespace-nowrap leading-none font-medium tracking-tight text-overtime select-none"
+                          className="absolute right-0 top-0 inline-flex whitespace-nowrap font-medium tracking-tight text-overtime select-none"
                         >
                           Away
                         </motion.span>
@@ -1117,10 +1132,11 @@ export function PillApp() {
                           exit={swapMotion.exit}
                           style={{
                             fontSize: labelFontPx,
-                            transform: "translate3d(0, 0, 0)",
+                            lineHeight: labelLine.lineHeight,
+                            transform: `translate3d(0, ${labelLine.top}px, 0)`,
                             willChange: "opacity",
                           }}
-                          className={`absolute right-0 top-0 bottom-0 inline-flex items-center whitespace-nowrap leading-none font-medium tracking-tight text-break select-none ${
+                          className={`absolute right-0 top-0 inline-flex whitespace-nowrap font-medium tracking-tight text-break select-none ${
                             isExpanded ? "" : "break-done-breathe"
                           }`}
                         >
@@ -1134,11 +1150,11 @@ export function PillApp() {
                           exit={swapMotion.exit}
                           style={{
                             fontSize: clockFontPx,
-                            lineHeight: `${clockLineHeightPx}px`,
-                            transform: "translate3d(0, 0, 0)",
+                            lineHeight: clockLine.lineHeight,
+                            transform: `translate3d(0, ${clockLine.top}px, 0)`,
                             willChange: "opacity",
                           }}
-                          className="absolute right-0 top-0 bottom-0 inline-flex items-center whitespace-nowrap"
+                          className="absolute right-0 top-0 inline-flex whitespace-nowrap"
                         >
                           <RollingDigits
                             value={clockStr}

@@ -129,9 +129,11 @@ export function RollingDigits({
           return (
             <span
               key={`unit-${slotKey}`}
-              className="inline-block shrink-0 text-[0.82em] opacity-75 ml-[0.12em] leading-[inherit]"
+              className="inline-block shrink-0 opacity-75 ml-[0.1em] leading-[inherit]"
             >
-              {ch}
+              {/* Only this inner span is smaller, and it adds no height. A smaller slot has a higher
+                  baseline, which makes the row taller and centres all of it on half a pixel. */}
+              <span className="text-[0.82em] leading-[0]">{ch}</span>
             </span>
           );
         })
