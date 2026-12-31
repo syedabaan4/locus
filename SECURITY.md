@@ -12,6 +12,6 @@ Active window tracking runs locally through Win32 APIs when enabled. Turning on 
 
 ## Reporting a vulnerability
 
-Do not open a public issue for security bugs. Report them privately through GitHub Security Advisories at https://github.com/syedabaan4/locus/security/advisories/new.
+Do not open a public issue for security bugs. Report them privately through GitHub Security Advisories at https://github.com/locus-timer/locus/security/advisories/new.
 
 Include steps to reproduce the issue, the Locus and Windows versions you tested on, and any relevant logs. I will respond within a few days and coordinate a fix before public disclosure.

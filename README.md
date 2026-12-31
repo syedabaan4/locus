@@ -3,9 +3,9 @@
   <h1>Locus</h1>
   <p>A local-first focus timer, task list, and analytics app for Windows 11 and Android.</p>
   <p>
-    <a href="https://github.com/syedabaan4/locus/releases"><img src="https://img.shields.io/github/v/release/syedabaan4/locus?style=flat-square&color=18181b&labelColor=27272a" alt="Latest release" /></a>
-    <a href="https://github.com/syedabaan4/locus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/syedabaan4/locus/ci.yml?style=flat-square&label=CI&labelColor=27272a" alt="CI status" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/syedabaan4/locus?style=flat-square&color=18181b&labelColor=27272a" alt="MIT license" /></a>
+    <a href="https://github.com/locus-timer/locus/releases"><img src="https://img.shields.io/github/v/release/locus-timer/locus?style=flat-square&color=18181b&labelColor=27272a" alt="Latest release" /></a>
+    <a href="https://github.com/locus-timer/locus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/locus-timer/locus/ci.yml?style=flat-square&label=CI&labelColor=27272a" alt="CI status" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/locus-timer/locus?style=flat-square&color=18181b&labelColor=27272a" alt="MIT license" /></a>
     <img src="https://img.shields.io/badge/platform-Windows%2011%20%7C%20Android-18181b?style=flat-square&labelColor=27272a" alt="Windows 11 and Android" />
   </p>
 </div>
@@ -32,7 +32,7 @@ The Android app keeps you in the session when you're away from the keyboard. Pai
 
 ## Install
 
-Download from the [Releases](https://github.com/syedabaan4/locus/releases) page:
+Download from the [Releases](https://github.com/locus-timer/locus/releases) page:
 
 - **Windows 11 (x64):** `Locus_*_x64-setup.exe`
 - **Android 7.0 or newer (64-bit ARM):** `Locus_*_android_arm64.apk`. Open it on your phone and allow your browser or file manager to install apps when Android asks. To pair, choose Pair phone in the desktop app under Settings, then Sync. Then tap Pair in the phone app's Settings and scan the code.
@@ -72,7 +72,7 @@ Active window tracking uses local Win32 APIs (Android's usage access on the phon
 ### Run locally
 
 ```bash
-git clone https://github.com/syedabaan4/locus.git
+git clone https://github.com/locus-timer/locus.git
 cd locus
 pnpm install
 ```

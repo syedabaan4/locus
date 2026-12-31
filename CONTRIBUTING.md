@@ -12,7 +12,7 @@ You do not need Windows or Rust for frontend UI work. Browser preview mode mocks
 ## Local setup
 
 ```bash
-git clone https://github.com/syedabaan4/locus.git
+git clone https://github.com/locus-timer/locus.git
 cd locus
 pnpm install
 ```

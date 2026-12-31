@@ -5,7 +5,7 @@ import { locusNative, type UpdateProgressEvent } from "@/native/locusNative";
 // workflow publishes latest-android.json next to the APK on GitHub Releases; Locus checks
 // it on launch (when allowed) or on demand, downloads the APK, verifies it natively and
 // opens the system installer.
-const DEFAULT_MANIFEST_URL = "https://github.com/syedabaan4/locus/releases/latest/download/latest-android.json";
+const DEFAULT_MANIFEST_URL = "https://github.com/locus-timer/locus/releases/latest/download/latest-android.json";
 // EXPO_PUBLIC_LOCUS_UPDATE_URL points a test build at a local server. Plain HTTP is
 // accepted only in such a build; release builds don't set it and require HTTPS.
 const MANIFEST_URL = process.env.EXPO_PUBLIC_LOCUS_UPDATE_URL || DEFAULT_MANIFEST_URL;

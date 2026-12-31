@@ -1,10 +1,10 @@
 [package]
 name = "locus"
-version = "0.6.0"
+version = "0.6.1"
 description = "Local-first Windows 11 floating HUD focus timer, task tracker, and analytics engine"
 authors = ["Syed Abaan"]
 license = "MIT"
-repository = "https://github.com/syedabaan4/locus"
+repository = "https://github.com/locus-timer/locus"
 edition = "2021"
 
 [lib]
